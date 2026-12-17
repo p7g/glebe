@@ -1,0 +1,304 @@
+defmodule Glebe.Heap do
+  @moduledoc """
+  Holds one actor's lists, maps and boxes.
+
+  A list or map value is `{:obj, id}`, and its contents live here under
+  `id`. A box holds one captured local variable and never appears as a
+  value itself; a closure refers to it as `{:obj, id}` too. Every other
+  value is a plain term (see `Glebe.Ops`).
+
+  A heap is an immutable struct, so keeping the heap from before a turn
+  copies nothing, and a failed turn goes back to it.
+
+  Functions that read or change an object take its id and assume it names
+  an object of the right kind; the interpreter only passes ids it got from
+  values it has checked. Errors the program can cause are thrown with
+  `Glebe.Error.raise_error/2`.
+  """
+
+  import Glebe.Error, only: [raise_error: 2]
+
+  # `objects` maps an id to its contents:
+  #
+  #   {:list, array}               an :array of values
+  #   {:map, entries, next_order}  entries maps a normalized key to
+  #                                {key as first written, value, order}
+  #   {:box, value}
+  #
+  # `allocated` counts the size allocated since the last collection, and
+  # `kept` the size that collection traced. Both count one per object plus
+  # one per element or entry, because that is what tracing walks: a map
+  # with a million entries is one object but a million steps to trace.
+  defstruct objects: %{}, next: 0, allocated: 0, kept: 0
+
+  @type t :: %__MODULE__{}
+  @type id :: non_neg_integer
+
+  # Collect no more often than once per this much allocation, so a small
+  # heap isn't traced after every turn.
+  @min_allocated 1024
+
+  @doc "Returns an empty heap."
+  def new, do: %__MODULE__{}
+
+  @doc "Returns `:list`, `:map` or `:box` for the object `id`."
+  def kind(heap, id), do: elem(Map.fetch!(heap.objects, id), 0)
+
+  # ---------------------------------------------------------------------
+  # Lists
+
+  @doc "Allocates a list holding `items`, and returns its value."
+  def new_list(heap, items),
+    do: alloc(heap, {:list, :array.from_list(items, nil)}, 1 + length(items))
+
+  @doc "Returns the number of elements in the list `id`."
+  def list_size(heap, id), do: :array.size(list(heap, id))
+
+  @doc "Returns the elements of the list `id` as an Elixir list."
+  def list_items(heap, id), do: :array.to_list(list(heap, id))
+
+  @doc """
+  Returns element `index` of the list `id`. A negative index counts from
+  the end. Raises `index` when it is out of range, and `type` when it isn't
+  an integer.
+  """
+  def list_get(heap, id, index) do
+    array = list(heap, id)
+    :array.get(index!(index, :array.size(array), "list"), array)
+  end
+
+  @doc "Sets element `index` of the list `id` to `value`. Raises as `list_get/3`."
+  def list_set(heap, id, index, value) do
+    array = list(heap, id)
+    i = index!(index, :array.size(array), "list")
+    put(heap, id, {:list, :array.set(i, value, array)})
+  end
+
+  @doc "Appends `value` to the list `id`."
+  def list_push(heap, id, value) do
+    array = list(heap, id)
+    heap = put(heap, id, {:list, :array.set(:array.size(array), value, array)})
+    %{heap | allocated: heap.allocated + 1}
+  end
+
+  @doc """
+  Returns the position an index refers to in a sequence of `size`
+  elements. A negative index counts from the end. Raises `index` when it is
+  out of range, and `type` when it isn't an integer. `what` names the
+  sequence in the message.
+  """
+  def index!(index, size, what) when is_integer(index) do
+    i = if index < 0, do: index + size, else: index
+
+    if i >= 0 and i < size do
+      i
+    else
+      raise_error(:index, "index #{index} is out of range for a #{what} of #{size} elements")
+    end
+  end
+
+  def index!(_index, _size, what),
+    do: raise_error(:type, "a #{what} index must be an integer")
+
+  defp list(heap, id) do
+    {:list, array} = Map.fetch!(heap.objects, id)
+    array
+  end
+
+  # ---------------------------------------------------------------------
+  # Maps
+
+  @doc """
+  Allocates a map holding `pairs` in order, and returns its value. When two
+  keys are `==`, the map keeps the first key and the last value. Raises
+  `bad_key` for a key that can change.
+  """
+  def new_map(heap, pairs) do
+    {entries, next} =
+      Enum.reduce(pairs, {%{}, 0}, fn {k, v}, acc -> insert(acc, k, v) end)
+
+    alloc(heap, {:map, entries, next}, 1 + Kernel.map_size(entries))
+  end
+
+  @doc "Returns the number of entries in the map `id`."
+  def map_size(heap, id), do: Kernel.map_size(entries(heap, id))
+
+  @doc """
+  Returns `{:ok, value}` for `key` in the map `id`, or `:error`. Raises
+  `bad_key` for a key that can change.
+  """
+  def map_fetch(heap, id, key) do
+    case Map.fetch(entries(heap, id), key(key)) do
+      {:ok, {_key, value, _order}} -> {:ok, value}
+      :error -> :error
+    end
+  end
+
+  @doc """
+  Returns the value for `key` in the map `id`. Raises `missing_key` when
+  it is absent.
+  """
+  def map_get(heap, id, key) do
+    case map_fetch(heap, id, key) do
+      {:ok, value} -> value
+      :error -> raise_error(:missing_key, "the map has no key #{Glebe.Ops.show(key, heap)}")
+    end
+  end
+
+  @doc """
+  Sets `key` to `value` in the map `id`. A key already present keeps its
+  first-written form and its place in the order.
+  """
+  def map_put(heap, id, key, value) do
+    {:map, entries, next} = Map.fetch!(heap.objects, id)
+    size = Kernel.map_size(entries)
+    {entries, next} = insert({entries, next}, key, value)
+    heap = put(heap, id, {:map, entries, next})
+    %{heap | allocated: heap.allocated + Kernel.map_size(entries) - size}
+  end
+
+  @doc "Removes `key` from the map `id`, if present."
+  def map_delete(heap, id, key) do
+    {:map, entries, next} = Map.fetch!(heap.objects, id)
+    put(heap, id, {:map, Map.delete(entries, key(key)), next})
+  end
+
+  @doc "Returns the entries of the map `id` as `{key, value}` pairs in insertion order."
+  def map_entries(heap, id) do
+    entries(heap, id)
+    |> Map.values()
+    |> Enum.sort_by(fn {_key, _value, order} -> order end)
+    |> Enum.map(fn {key, value, _order} -> {key, value} end)
+  end
+
+  @doc """
+  Returns `{:ok, {key, value}}` with the entry for the normalized key
+  `norm` in the map `id`, or `:error`.
+  """
+  def map_fetch_normalized(heap, id, norm) do
+    case Map.fetch(entries(heap, id), norm) do
+      {:ok, {key, value, _order}} -> {:ok, {key, value}}
+      :error -> :error
+    end
+  end
+
+  @doc "Returns the normalized keys of the map `id`, in no particular order."
+  def map_normalized_keys(heap, id), do: Map.keys(entries(heap, id))
+
+  @doc """
+  Returns the form of `key` the map stores entries under, so keys that are
+  `==` have the same form. A float with a whole-number value becomes its
+  integer, inside tuples too. Raises `bad_key` for a list or map, or a
+  tuple holding one.
+  """
+  def key(key) when is_float(key) do
+    if key == Float.round(key), do: trunc(key), else: key
+  end
+
+  def key({:tup, items}),
+    do: {:tup, items |> Tuple.to_list() |> Enum.map(&key/1) |> List.to_tuple()}
+
+  def key({:obj, _}),
+    do: raise_error(:bad_key, "a list or map can't be a map key, because it can change")
+
+  def key(key), do: key
+
+  defp insert({entries, next}, key, value) do
+    norm = key(key)
+
+    case Map.fetch(entries, norm) do
+      {:ok, {first, _old, order}} -> {Map.put(entries, norm, {first, value, order}), next}
+      :error -> {Map.put(entries, norm, {key, value, next}), next + 1}
+    end
+  end
+
+  defp entries(heap, id) do
+    {:map, entries, _next} = Map.fetch!(heap.objects, id)
+    entries
+  end
+
+  # ---------------------------------------------------------------------
+  # Boxes
+
+  @doc "Allocates a box holding `value`, and returns its value."
+  def new_box(heap, value), do: alloc(heap, {:box, value}, 1)
+
+  @doc "Returns the value in the box `id`."
+  def box_get(heap, id) do
+    {:box, value} = Map.fetch!(heap.objects, id)
+    value
+  end
+
+  @doc "Sets the value in the box `id`."
+  def box_set(heap, id, value), do: put(heap, id, {:box, value})
+
+  # ---------------------------------------------------------------------
+  # Collection
+
+  @doc """
+  Returns true when enough was allocated since the last collection to make
+  tracing worth its cost: more than that collection traced, and at least a
+  fixed minimum. Each collection then costs about as much as the
+  allocation since the one before, however large the heap is. Sizes count
+  one per object plus one per element or entry.
+  """
+  def collect?(heap), do: heap.allocated > max(heap.kept, @min_allocated)
+
+  @doc """
+  Returns the heap with only the objects reachable from `roots`, a list of
+  values. Ids don't change.
+  """
+  def collect(heap, roots) do
+    {live, traced} = Enum.reduce(roots, {%{}, 0}, &mark(&1, heap.objects, &2))
+    %{heap | objects: live, allocated: 0, kept: traced}
+  end
+
+  # Adds the objects `value` reaches to `live`, and counts each object and
+  # each element or entry walked in `traced`.
+  defp mark({:obj, id}, objects, {live, traced} = acc) do
+    if Map.has_key?(live, id) do
+      acc
+    else
+      contents = Map.fetch!(objects, id)
+      acc = {Map.put(live, id, contents), traced + 1}
+
+      case contents do
+        {:list, array} ->
+          :array.foldl(fn _i, v, acc -> mark(v, objects, step(acc)) end, acc, array)
+
+        {:map, entries, _} ->
+          Enum.reduce(entries, acc, fn {_, {_, v, _}}, acc -> mark(v, objects, step(acc)) end)
+
+        {:box, value} ->
+          mark(value, objects, acc)
+      end
+    end
+  end
+
+  defp mark(value, objects, acc) when is_tuple(value) do
+    # Tuples, functions and anything else compound may hold objects, such
+    # as a function's captured boxes, so search their elements.
+    value |> Tuple.to_list() |> Enum.reduce(acc, &mark(&1, objects, &2))
+  end
+
+  defp mark(_value, _objects, acc), do: acc
+
+  defp step({live, traced}), do: {live, traced + 1}
+
+  # ---------------------------------------------------------------------
+
+  defp alloc(heap, contents, size) do
+    id = heap.next
+
+    heap = %{
+      heap
+      | objects: Map.put(heap.objects, id, contents),
+        next: id + 1,
+        allocated: heap.allocated + size
+    }
+
+    {{:obj, id}, heap}
+  end
+
+  defp put(heap, id, contents), do: %{heap | objects: Map.put(heap.objects, id, contents)}
+end

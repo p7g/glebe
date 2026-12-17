@@ -28,7 +28,7 @@ defmodule Glebe.Check do
   imported under. Local ids are described in `Glebe.Check.Function`.
   """
 
-  alias Glebe.{Builtins, Ops, Syntax, Version}
+  alias Glebe.{Builtins, Heap, Ops, Syntax, Version}
   alias Glebe.Check.{Actor, Function, Module}
 
   # Names of constant expressions in error messages.
@@ -70,10 +70,10 @@ defmodule Glebe.Check do
 
     # Check each module after the ones it imports, so their constants are
     # computed by the time this one uses them.
-    {modules, _values, errors} =
-      Enum.reduce(order, {%{}, %{}, errors}, fn path, {modules, values, errors} ->
-        {module, values, errors} = check_module(tops[path], tops, values, errors)
-        {Map.put(modules, path, module), values, errors}
+    {modules, _exprs, errors} =
+      Enum.reduce(order, {%{}, %{}, errors}, fn path, {modules, exprs, errors} ->
+        {module, exprs, errors} = check_module(tops[path], tops, exprs, errors)
+        {Map.put(modules, path, module), exprs, errors}
       end)
 
     if errors == [] do
@@ -217,9 +217,9 @@ defmodule Glebe.Check do
   # ---------------------------------------------------------------------
   # Modules and definitions
 
-  # `values` maps `{path, name}` to the value of each constant computed so
-  # far, in the form Glebe.Ops takes. A constant in a cycle has none.
-  defp check_module(top, tops, values, errors) do
+  # `exprs` maps `{path, name}` to the computed expression of each constant
+  # checked so far.
+  defp check_module(top, tops, exprs, errors) do
     path = top.path
 
     module = %Module{
@@ -246,31 +246,29 @@ defmodule Glebe.Check do
     by_name =
       Map.new(constants, fn {constant, resolved?} -> {constant.name, {constant, resolved?}} end)
 
-    {computed, values, errors} =
-      Enum.reduce(order, {%{}, values, errors}, fn name, {computed, values, errors} ->
+    {computed, exprs, errors} =
+      Enum.reduce(order, {%{}, exprs, errors}, fn name, {computed, exprs, errors} ->
         {constant, resolved?} = by_name[name]
-        env = %{path: path, values: values}
+        env = %{path: path, exprs: exprs}
         {constant, errors} = compute_value(constant, resolved?, @constant, env, errors)
+
+        # Keep the expression even when computing it failed: it then still
+        # holds an operator or a node that isn't a constant expression, so
+        # a constant that uses it gets no value and no second error.
         %Function{body: [{:return, _, expr}]} = constant
-
-        values =
-          case value_of(expr, env) do
-            {:ok, value} -> Map.put(values, {path, name}, value)
-            :unknown -> values
-          end
-
-        {Map.put(computed, name, constant), values, errors}
+        exprs = Map.put(exprs, {path, name}, expr)
+        {Map.put(computed, name, constant), exprs, errors}
       end)
 
     module = %{module | constants: Enum.map(constants, fn {c, _} -> computed[c.name] end)}
-    ctx = Map.put(ctx, :env, %{path: path, values: values})
+    ctx = Map.put(ctx, :env, %{path: path, exprs: exprs})
 
     {module, errors} =
       Enum.reduce(top.statements, {module, errors}, fn stmt, {module, errors} ->
         module_member(stmt, module, ctx, errors)
       end)
 
-    {module, values, errors}
+    {module, exprs, errors}
   end
 
   defp module_member(stmt, module, ctx, errors) do
@@ -486,7 +484,7 @@ defmodule Glebe.Check do
 
     case not_constant(expr) do
       nil ->
-        case compute(expr, env) do
+        case build(expr, env) do
           {:ok, expr} ->
             {%{value | body: [{:return, pos, expr}]}, errors}
 
@@ -501,6 +499,18 @@ defmodule Glebe.Check do
 
         {value, error(errors, path, at, message)}
     end
+  end
+
+  # Computes a constant expression's operators, then builds its value once,
+  # so anything that would raise when the value is built at run time, such
+  # as a list used as a map key, is an error now.
+  defp build(expr, env) do
+    with {:ok, expr} <- compute(expr, env) do
+      value_of(expr, env)
+      {:ok, expr}
+    end
+  catch
+    {:glebe_error, kind, message} -> {:error, elem(expr, 1), "raises `#{kind}`: #{message}"}
   end
 
   # Returns the position of the first node a constant expression can't
@@ -544,7 +554,7 @@ defmodule Glebe.Check do
       node = {:range, pos, from, to, inclusive?}
 
       case {value_of(from, env), value_of(to, env)} do
-        {{:ok, a}, {:ok, b}} when is_integer(a) and is_integer(b) -> {:ok, node}
+        {{:ok, a, _}, {:ok, b, _}} when is_integer(a) and is_integer(b) -> {:ok, node}
         {:unknown, _} -> {:ok, node}
         {_, :unknown} -> {:ok, node}
         _ -> {:error, pos, "raises `type`: a range's ends must be integers"}
@@ -554,7 +564,9 @@ defmodule Glebe.Check do
 
   defp compute({:unop, pos, op, operand}, env) do
     with {:ok, operand} <- compute(operand, env) do
-      operate({:unop, pos, op, operand}, [operand], env, fn [a] -> Ops.unary(op, a) end)
+      operate({:unop, pos, op, operand}, [operand], env, fn [a], heap ->
+        Ops.unary(op, a, heap)
+      end)
     end
   end
 
@@ -564,8 +576,8 @@ defmodule Glebe.Check do
   defp compute({:binop, pos, op, left, right}, env) when op in [:&&, :||] do
     with {:ok, left} <- compute(left, env) do
       case value_of(left, env) do
-        {:ok, a} ->
-          if Ops.short_circuits?(op, a), do: {:ok, left}, else: compute(right, env)
+        {:ok, a, heap} ->
+          if Ops.short_circuits?(op, a, heap), do: {:ok, left}, else: compute(right, env)
 
         :unknown ->
           with {:ok, right} <- compute(right, env), do: {:ok, {:binop, pos, op, left, right}}
@@ -576,8 +588,9 @@ defmodule Glebe.Check do
   defp compute({:binop, pos, op, left, right}, env) do
     with {:ok, left} <- compute(left, env),
          {:ok, right} <- compute(right, env) do
-      node = {:binop, pos, op, left, right}
-      operate(node, [left, right], env, fn [a, b] -> Ops.binary(op, a, b) end)
+      operate({:binop, pos, op, left, right}, [left, right], env, fn [a, b], heap ->
+        Ops.binary(op, a, b, heap)
+      end)
     end
   end
 
@@ -601,66 +614,82 @@ defmodule Glebe.Check do
   # returns a number, a string or a boolean.
   defp operate(node, operands, env, fun) do
     pos = elem(node, 1)
-    values = Enum.map(operands, &value_of(&1, env))
 
-    if :unknown in values do
-      {:ok, node}
-    else
-      case fun.(Enum.map(values, fn {:ok, v} -> v end)) do
-        {:ok, result} -> {:ok, {:lit, pos, result}}
-        {:error, kind, message} -> {:error, pos, "raises `#{kind}`: #{message}"}
-      end
+    case values_of(operands, env, Heap.new()) do
+      {:ok, values, heap} ->
+        try do
+          {:ok, {:lit, pos, fun.(values, heap)}}
+        catch
+          {:glebe_error, kind, message} -> {:error, pos, "raises `#{kind}`: #{message}"}
+        end
+
+      :unknown ->
+        {:ok, node}
     end
   end
 
-  # Returns `{:ok, value}` with a computed node's value in the form
-  # Glebe.Ops takes, or :unknown when it depends on a constant in a cycle.
-  defp value_of({:lit, _, value}, _env), do: {:ok, value}
-  defp value_of({:sym, _, name}, _env), do: {:ok, {:sym, name}}
+  # Returns `{:ok, value, heap}` with a computed node's value as Glebe.Ops
+  # takes it, its lists and maps allocated in `heap`, or :unknown when it
+  # depends on a constant in a cycle or one whose computing failed.
+  defp value_of(node, env, heap \\ Heap.new())
 
-  defp value_of({:const, _, path, name}, env) do
-    case Map.fetch(env.values, {path, name}) do
-      {:ok, value} -> {:ok, value}
+  defp value_of({:lit, _, value}, _env, heap), do: {:ok, value, heap}
+  defp value_of({:sym, _, name}, _env, heap), do: {:ok, {:sym, name}, heap}
+
+  defp value_of({:const, _, path, name}, env, heap) do
+    case Map.fetch(env.exprs, {path, name}) do
+      {:ok, expr} -> value_of(expr, env, heap)
       :error -> :unknown
     end
   end
 
-  defp value_of({kind, _, path, name}, _env) when kind in [:fn_ref, :def_ref],
-    do: {:ok, {kind, path, name}}
+  # Identify functions and definitions by name, since there are no
+  # compiled ones yet. Each lambda expression makes a distinct function, so
+  # identify one by where it is written.
+  defp value_of({kind, _, path, name}, _env, heap) when kind in [:fn_ref, :def_ref],
+    do: {:ok, {kind, path, name}, heap}
 
-  # Each lambda expression makes a distinct function, so identify one by
-  # where it is written.
-  defp value_of({:fn, pos, _, _, _}, env), do: {:ok, {:lambda, env.path, pos}}
+  defp value_of({:fn, pos, _, _, _}, env, heap), do: {:ok, {:lambda, env.path, pos}, heap}
 
-  defp value_of({kind, _, items}, env) when kind in [:tuple, :list] do
-    with {:ok, values} <- values_of(items, env), do: {:ok, {kind, values}}
+  defp value_of({:tuple, _, items}, env, heap) do
+    with {:ok, values, heap} <- values_of(items, env, heap),
+         do: {:ok, {:tup, List.to_tuple(values)}, heap}
   end
 
-  defp value_of({:map, _, pairs}, env) do
-    with {:ok, flat} <- values_of(Enum.flat_map(pairs, &Tuple.to_list/1), env) do
-      {:ok, {:map, flat |> Enum.chunk_every(2) |> Enum.map(&List.to_tuple/1)}}
+  defp value_of({:list, _, items}, env, heap) do
+    with {:ok, values, heap} <- values_of(items, env, heap) do
+      {value, heap} = Heap.new_list(heap, values)
+      {:ok, value, heap}
     end
   end
 
-  defp value_of({:range, _, from, to, inclusive?}, env) do
-    with {:ok, a} <- value_of(from, env),
-         {:ok, b} <- value_of(to, env),
-         do: {:ok, {:range, a, b, inclusive?}}
+  defp value_of({:map, _, pairs}, env, heap) do
+    with {:ok, flat, heap} <- values_of(Enum.flat_map(pairs, &Tuple.to_list/1), env, heap) do
+      pairs = flat |> Enum.chunk_every(2) |> Enum.map(&List.to_tuple/1)
+      {value, heap} = Heap.new_map(heap, pairs)
+      {:ok, value, heap}
+    end
+  end
+
+  defp value_of({:range, _, from, to, inclusive?}, env, heap) do
+    with {:ok, a, heap} <- value_of(from, env, heap),
+         {:ok, b, heap} <- value_of(to, env, heap),
+         do: {:ok, {:range, a, b, inclusive?}, heap}
   end
 
   # Any other node is an operator left in place, or an expression that
   # already has an error.
-  defp value_of(_node, _env), do: :unknown
+  defp value_of(_node, _env, _heap), do: :unknown
 
-  defp values_of(nodes, env) do
-    Enum.reduce_while(nodes, {:ok, []}, fn node, {:ok, acc} ->
-      case value_of(node, env) do
-        {:ok, value} -> {:cont, {:ok, [value | acc]}}
+  defp values_of(nodes, env, heap) do
+    Enum.reduce_while(nodes, {:ok, [], heap}, fn node, {:ok, acc, heap} ->
+      case value_of(node, env, heap) do
+        {:ok, value, heap} -> {:cont, {:ok, [value | acc], heap}}
         :unknown -> {:halt, :unknown}
       end
     end)
     |> case do
-      {:ok, acc} -> {:ok, Enum.reverse(acc)}
+      {:ok, acc, heap} -> {:ok, Enum.reverse(acc), heap}
       :unknown -> :unknown
     end
   end

@@ -176,6 +176,10 @@ defmodule Glebe.CheckTest do
       assert error("let N = (1, :a) < (1, :b)") ==
                {1, "a constant's value raises `type`: `<` can't order a symbol and a symbol"}
 
+      assert error("let M = {[1]: 2}") ==
+               {1,
+                "a constant's value raises `bad_key`: a list or map can't be a map key, because it can change"}
+
       assert error("let R = 1..2.5") ==
                {1, "a constant's value raises `type`: a range's ends must be integers"}
     end

@@ -1,0 +1,101 @@
+defmodule Glebe.HeapTest do
+  use ExUnit.Case, async: true
+
+  alias Glebe.Heap
+
+  defp run(fun) do
+    fun.()
+  catch
+    {:glebe_error, kind, message} -> {:error, kind, message}
+  end
+
+  test "lists read, write and grow, and count negative indexes from the end" do
+    {{:obj, id}, heap} = Heap.new_list(Heap.new(), [:a, :b])
+    heap = Heap.list_push(heap, id, :c)
+    heap = Heap.list_set(heap, id, -1, :z)
+    assert Heap.list_items(heap, id) == [:a, :b, :z]
+    assert Heap.list_get(heap, id, -3) == :a
+
+    assert run(fn -> Heap.list_get(heap, id, 3) end) ==
+             {:error, :index, "index 3 is out of range for a list of 3 elements"}
+
+    assert run(fn -> Heap.list_get(heap, id, "0") end) ==
+             {:error, :type, "a list index must be an integer"}
+  end
+
+  test "maps keep insertion order and the first-written key" do
+    {{:obj, id}, heap} = Heap.new_map(Heap.new(), [{1.0, "a"}, {"b", 2}])
+    heap = Heap.map_put(heap, id, 1, "c")
+    assert Heap.map_entries(heap, id) == [{1.0, "c"}, {"b", 2}]
+    assert Heap.map_get(heap, id, 1) == "c"
+
+    heap = Heap.map_delete(heap, id, 1.0)
+    heap = Heap.map_put(heap, id, 1, "d")
+    assert Heap.map_entries(heap, id) == [{"b", 2}, {1, "d"}]
+
+    assert run(fn -> Heap.map_get(heap, id, "x") end) ==
+             {:error, :missing_key, ~s(the map has no key "x")}
+  end
+
+  test "whole-number floats match integers as keys, inside tuples too" do
+    {{:obj, id}, heap} = Heap.new_map(Heap.new(), [{{:tup, {1, 2.0}}, :v}])
+    assert Heap.map_fetch(heap, id, {:tup, {1.0, 2}}) == {:ok, :v}
+    assert Heap.map_fetch(heap, id, 1.5) == :error
+  end
+
+  test "a list or map can't be a key" do
+    {list, heap} = Heap.new_list(Heap.new(), [])
+    {{:obj, id}, heap} = Heap.new_map(heap, [])
+
+    assert run(fn -> Heap.map_put(heap, id, {:tup, {1, list}}, 1) end) ==
+             {:error, :bad_key, "a list or map can't be a map key, because it can change"}
+  end
+
+  test "collect keeps what the roots reach, through lists, maps, boxes and tuples" do
+    heap = Heap.new()
+    {garbage, heap} = Heap.new_list(heap, [1])
+    {inner, heap} = Heap.new_list(heap, [2])
+    {map, heap} = Heap.new_map(heap, [{"k", {:tup, {inner}}}])
+    {box, heap} = Heap.new_box(heap, map)
+    {:obj, box_id} = box
+
+    heap = Heap.collect(heap, [{:fn, "v", 0, {box}}])
+    assert Map.keys(heap.objects) |> Enum.sort() == [1, 2, 3]
+    refute Map.has_key?(heap.objects, elem(garbage, 1))
+    assert Heap.box_get(heap, box_id) == map
+
+    # Three objects, one list element and one map entry.
+    assert heap.kept == 5 and heap.allocated == 0
+  end
+
+  test "collect? waits until allocation outgrows what the last collection traced" do
+    {big, heap} = Heap.new_list(Heap.new(), Enum.to_list(1..5000))
+    heap = Heap.collect(heap, [big])
+    assert heap.kept == 5001
+
+    # Many small lists don't trigger a trace of the big one until they add
+    # up to its size.
+    heap = Enum.reduce(1..2500, heap, fn i, h -> elem(Heap.new_list(h, [i]), 1) end)
+    {_, heap} = Heap.new_list(heap, [])
+    assert heap.allocated == 5001
+    refute Heap.collect?(heap)
+    {_, heap} = Heap.new_box(heap, nil)
+    assert Heap.collect?(heap)
+  end
+
+  test "a small heap waits for a minimum of allocation" do
+    {_, heap} = Heap.new_list(Heap.new(), Enum.to_list(1..1023))
+    refute Heap.collect?(heap)
+    {{:obj, id}, heap} = Heap.new_box(heap, nil)
+    assert heap.allocated == 1025
+    assert Heap.collect?(heap)
+    assert Heap.box_get(heap, id) == nil
+  end
+
+  test "a cyclic structure survives collection" do
+    {{:obj, id} = list, heap} = Heap.new_list(Heap.new(), [])
+    heap = Heap.list_push(heap, id, list)
+    heap = Heap.collect(heap, [list])
+    assert Heap.list_items(heap, id) == [list]
+  end
+end
