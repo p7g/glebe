@@ -25,6 +25,7 @@ defmodule Experiments.Harness.Reading do
   10. **Numbers.** `/` always returns a float: `7 / 2` is `3.5`. `Int.div(a, b)` divides integers and `a % b` gives the remainder; both round toward negative infinity. Dividing by zero raises `arithmetic`. `1 == 1.0` is true, and `m[1.0]` finds what `m[1]` stored.
   11. **Running out of fuel or memory can't be caught.** Each turn has a fuel budget. A turn that runs out ends at once: its state changes are undone, `catch` and `finally` don't run, and its caller gets `fuel`. The message isn't delivered again.
   12. **Loading new code doesn't change running actors.** Each actor keeps running the version it was spawned from until something holding its upgrade capability upgrades it: `call(cap, (:upgrade, Tasks.TaskList, params))`. An actor whose fields change declares `version 3` and `migrate(2, old, params)`, which returns the new fields as a map and can't `send`, `call`, `spawn` or `eval`, even through a function it calls. If the migration raises, or returns a key that names no field, the actor stays on its old version.
+  13. **Conditions follow Python.** `false`, `nil`, `0`, `""` and empty lists, maps and tuples count as false; everything else counts as true. `&&` and `||` return the operand that decided, so `name || "untitled"` gives `"untitled"` when `name` is `nil` or empty.
   """
 
   @doc """

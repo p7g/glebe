@@ -70,10 +70,10 @@ defmodule Glebe.Check do
 
     # Check each module after the ones it imports, so their constants are
     # computed by the time this one uses them.
-    {modules, _scalars, errors} =
-      Enum.reduce(order, {%{}, %{}, errors}, fn path, {modules, scalars, errors} ->
-        {module, scalars, errors} = check_module(tops[path], tops, scalars, errors)
-        {Map.put(modules, path, module), scalars, errors}
+    {modules, _values, errors} =
+      Enum.reduce(order, {%{}, %{}, errors}, fn path, {modules, values, errors} ->
+        {module, values, errors} = check_module(tops[path], tops, values, errors)
+        {Map.put(modules, path, module), values, errors}
       end)
 
     if errors == [] do
@@ -217,9 +217,9 @@ defmodule Glebe.Check do
   # ---------------------------------------------------------------------
   # Modules and definitions
 
-  # `scalars` maps `{path, name}` to the value of each constant computed so
-  # far that is a scalar, or to :none for one that isn't.
-  defp check_module(top, tops, scalars, errors) do
+  # `values` maps `{path, name}` to the value of each constant computed so
+  # far, in the form Glebe.Ops takes. A constant in a cycle has none.
+  defp check_module(top, tops, values, errors) do
     path = top.path
 
     module = %Module{
@@ -246,23 +246,31 @@ defmodule Glebe.Check do
     by_name =
       Map.new(constants, fn {constant, resolved?} -> {constant.name, {constant, resolved?}} end)
 
-    {computed, scalars, errors} =
-      Enum.reduce(order, {%{}, scalars, errors}, fn name, {computed, scalars, errors} ->
+    {computed, values, errors} =
+      Enum.reduce(order, {%{}, values, errors}, fn name, {computed, values, errors} ->
         {constant, resolved?} = by_name[name]
-        {constant, errors} = compute_value(constant, resolved?, @constant, path, scalars, errors)
-        scalars = Map.put(scalars, {path, name}, scalar_value(constant, scalars))
-        {Map.put(computed, name, constant), scalars, errors}
+        env = %{path: path, values: values}
+        {constant, errors} = compute_value(constant, resolved?, @constant, env, errors)
+        %Function{body: [{:return, _, expr}]} = constant
+
+        values =
+          case value_of(expr, env) do
+            {:ok, value} -> Map.put(values, {path, name}, value)
+            :unknown -> values
+          end
+
+        {Map.put(computed, name, constant), values, errors}
       end)
 
     module = %{module | constants: Enum.map(constants, fn {c, _} -> computed[c.name] end)}
-    ctx = Map.put(ctx, :scalars, scalars)
+    ctx = Map.put(ctx, :env, %{path: path, values: values})
 
     {module, errors} =
       Enum.reduce(top.statements, {module, errors}, fn stmt, {module, errors} ->
         module_member(stmt, module, ctx, errors)
       end)
 
-    {module, scalars, errors}
+    {module, values, errors}
   end
 
   defp module_member(stmt, module, ctx, errors) do
@@ -349,7 +357,7 @@ defmodule Glebe.Check do
               else: errors
 
           {value, resolved?, errors} = resolve_value(field, pos, expr, @field, ctx, errors)
-          {value, errors} = compute_value(value, resolved?, @field, path, ctx.scalars, errors)
+          {value, errors} = compute_value(value, resolved?, @field, ctx.env, errors)
           {value, {MapSet.put(seen, field), errors}}
       end)
 
@@ -471,19 +479,14 @@ defmodule Glebe.Check do
   # Checks that a resolved constant expression holds only what one may,
   # and computes its operators. An expression whose names didn't resolve
   # already has an error, so it gets no more.
-  defp compute_value(value, false, _what, _path, _scalars, errors), do: {value, errors}
+  defp compute_value(value, false, _what, _env, errors), do: {value, errors}
 
-  defp compute_value(
-         %Function{body: [{:return, pos, expr}]} = value,
-         true,
-         what,
-         path,
-         scalars,
-         errors
-       ) do
+  defp compute_value(%Function{body: [{:return, pos, expr}]} = value, true, what, env, errors) do
+    path = env.path
+
     case not_constant(expr) do
       nil ->
-        case compute(expr, scalars) do
+        case compute(expr, env) do
           {:ok, expr} ->
             {%{value | body: [{:return, pos, expr}]}, errors}
 
@@ -522,78 +525,67 @@ defmodule Glebe.Check do
   defp not_constant(node), do: elem(node, 1)
 
   # Returns `{:ok, expr}` with each operator replaced by its result, or
-  # `{:error, pos, message}`. An operand that names a constant in a cycle
-  # has no value; the cycle is already reported, so the operator is left
-  # as it is.
-  defp compute({kind, pos, items}, scalars) when kind in [:tuple, :list] do
-    with {:ok, items} <- compute_all(items, scalars), do: {:ok, {kind, pos, items}}
+  # `{:error, pos, message}`. An operand that depends on a constant in a
+  # cycle has no value; the cycle is already reported, so the operator is
+  # left as it is.
+  defp compute({kind, pos, items}, env) when kind in [:tuple, :list] do
+    with {:ok, items} <- compute_all(items, env), do: {:ok, {kind, pos, items}}
   end
 
-  defp compute({:map, pos, pairs}, scalars) do
-    with {:ok, flat} <- compute_all(Enum.flat_map(pairs, &Tuple.to_list/1), scalars) do
+  defp compute({:map, pos, pairs}, env) do
+    with {:ok, flat} <- compute_all(Enum.flat_map(pairs, &Tuple.to_list/1), env) do
       {:ok, {:map, pos, flat |> Enum.chunk_every(2) |> Enum.map(&List.to_tuple/1)}}
     end
   end
 
-  defp compute({:range, pos, from, to, inclusive?} = node, scalars) do
-    with {:ok, from} <- compute(from, scalars),
-         {:ok, to} <- compute(to, scalars) do
-      case {scalar(from, scalars), scalar(to, scalars)} do
-        {{:ok, a}, {:ok, b}} when is_integer(a) and is_integer(b) ->
-          {:ok, {:range, pos, from, to, inclusive?}}
+  defp compute({:range, pos, from, to, inclusive?}, env) do
+    with {:ok, from} <- compute(from, env),
+         {:ok, to} <- compute(to, env) do
+      node = {:range, pos, from, to, inclusive?}
 
-        {:unknown, _} ->
-          {:ok, node}
-
-        {_, :unknown} ->
-          {:ok, node}
-
-        _ ->
-          {:error, pos, "raises `type`: a range's ends must be integers"}
+      case {value_of(from, env), value_of(to, env)} do
+        {{:ok, a}, {:ok, b}} when is_integer(a) and is_integer(b) -> {:ok, node}
+        {:unknown, _} -> {:ok, node}
+        {_, :unknown} -> {:ok, node}
+        _ -> {:error, pos, "raises `type`: a range's ends must be integers"}
       end
     end
   end
 
-  defp compute({:unop, _pos, op, operand} = node, scalars) do
-    with {:ok, operand} <- compute(operand, scalars) do
-      operate(node, [operand], scalars, fn [a] -> Ops.unary(op, a) end)
+  defp compute({:unop, pos, op, operand}, env) do
+    with {:ok, operand} <- compute(operand, env) do
+      operate({:unop, pos, op, operand}, [operand], env, fn [a] -> Ops.unary(op, a) end)
     end
   end
 
-  defp compute({:binop, pos, op, left, right} = node, scalars) when op in [:&&, :||] do
-    with {:ok, left} <- compute(left, scalars) do
-      case scalar(left, scalars) do
-        {:ok, a} when is_boolean(a) ->
-          # Leave the right operand uncomputed when the left one decides
-          # the result, as running code does.
-          if Ops.short_circuits?(op, a) do
-            {:ok, {:lit, pos, a}}
-          else
-            with {:ok, right} <- compute(right, scalars) do
-              operate(node, [left, right], scalars, fn [a, b] -> Ops.logical(op, a, b) end)
-            end
-          end
+  # `&&` and `||` return the operand that decided the result, so the result
+  # is that operand's node. Leave the right operand uncomputed when the left
+  # one decides, as running code does.
+  defp compute({:binop, pos, op, left, right}, env) when op in [:&&, :||] do
+    with {:ok, left} <- compute(left, env) do
+      case value_of(left, env) do
+        {:ok, a} ->
+          if Ops.short_circuits?(op, a), do: {:ok, left}, else: compute(right, env)
 
-        _ ->
-          with {:ok, right} <- compute(right, scalars) do
-            operate(node, [left, right], scalars, fn [a, b] -> Ops.logical(op, a, b) end)
-          end
+        :unknown ->
+          with {:ok, right} <- compute(right, env), do: {:ok, {:binop, pos, op, left, right}}
       end
     end
   end
 
-  defp compute({:binop, _pos, op, left, right} = node, scalars) do
-    with {:ok, left} <- compute(left, scalars),
-         {:ok, right} <- compute(right, scalars) do
-      operate(node, [left, right], scalars, fn [a, b] -> Ops.binary(op, a, b) end)
+  defp compute({:binop, pos, op, left, right}, env) do
+    with {:ok, left} <- compute(left, env),
+         {:ok, right} <- compute(right, env) do
+      node = {:binop, pos, op, left, right}
+      operate(node, [left, right], env, fn [a, b] -> Ops.binary(op, a, b) end)
     end
   end
 
-  defp compute(node, _scalars), do: {:ok, node}
+  defp compute(node, _env), do: {:ok, node}
 
-  defp compute_all(nodes, scalars) do
+  defp compute_all(nodes, env) do
     Enum.reduce_while(nodes, {:ok, []}, fn node, {:ok, acc} ->
-      case compute(node, scalars) do
+      case compute(node, env) do
         {:ok, node} -> {:cont, {:ok, [node | acc]}}
         error -> {:halt, error}
       end
@@ -604,50 +596,72 @@ defmodule Glebe.Check do
     end
   end
 
-  # Applies `fun` to the operands' scalar values, and returns the result as
-  # a literal node at the operator's position.
-  defp operate(node, operands, scalars, fun) do
+  # Applies `fun` to the operands' values, and returns the result as a
+  # literal at the operator's position. Every operator but `&&` and `||`
+  # returns a number, a string or a boolean.
+  defp operate(node, operands, env, fun) do
     pos = elem(node, 1)
-    op = elem(node, 2)
-    values = Enum.map(operands, &scalar(&1, scalars))
+    values = Enum.map(operands, &value_of(&1, env))
 
-    cond do
-      :unknown in values ->
-        {:ok, node}
-
-      :not_scalar in values ->
-        {:error, pos,
-         "raises `type`: `#{op}` takes numbers, strings, booleans, nil or symbols, not a collection, function or definition"}
-
-      true ->
-        case fun.(Enum.map(values, fn {:ok, v} -> v end)) do
-          {:ok, {:sym, name}} -> {:ok, {:sym, pos, name}}
-          {:ok, result} -> {:ok, {:lit, pos, result}}
-          {:error, kind, message} -> {:error, pos, "raises `#{kind}`: #{message}"}
-        end
+    if :unknown in values do
+      {:ok, node}
+    else
+      case fun.(Enum.map(values, fn {:ok, v} -> v end)) do
+        {:ok, result} -> {:ok, {:lit, pos, result}}
+        {:error, kind, message} -> {:error, pos, "raises `#{kind}`: #{message}"}
+      end
     end
   end
 
-  # Returns `{:ok, value}` for a node whose value is a scalar, :not_scalar
-  # for any other value, or :unknown for a constant in a cycle.
-  defp scalar({:lit, _, value}, _scalars), do: {:ok, value}
-  defp scalar({:sym, _, name}, _scalars), do: {:ok, {:sym, name}}
+  # Returns `{:ok, value}` with a computed node's value in the form
+  # Glebe.Ops takes, or :unknown when it depends on a constant in a cycle.
+  defp value_of({:lit, _, value}, _env), do: {:ok, value}
+  defp value_of({:sym, _, name}, _env), do: {:ok, {:sym, name}}
 
-  defp scalar({:const, _, path, name}, scalars) do
-    case Map.fetch(scalars, {path, name}) do
-      {:ok, :none} -> :not_scalar
+  defp value_of({:const, _, path, name}, env) do
+    case Map.fetch(env.values, {path, name}) do
       {:ok, value} -> {:ok, value}
       :error -> :unknown
     end
   end
 
-  defp scalar(_node, _scalars), do: :not_scalar
+  defp value_of({kind, _, path, name}, _env) when kind in [:fn_ref, :def_ref],
+    do: {:ok, {kind, path, name}}
 
-  # Returns a computed constant's scalar value, or :none.
-  defp scalar_value(%Function{body: [{:return, _, expr}]}, scalars) do
-    case scalar(expr, scalars) do
-      {:ok, value} -> value
-      _ -> :none
+  # Each lambda expression makes a distinct function, so identify one by
+  # where it is written.
+  defp value_of({:fn, pos, _, _, _}, env), do: {:ok, {:lambda, env.path, pos}}
+
+  defp value_of({kind, _, items}, env) when kind in [:tuple, :list] do
+    with {:ok, values} <- values_of(items, env), do: {:ok, {kind, values}}
+  end
+
+  defp value_of({:map, _, pairs}, env) do
+    with {:ok, flat} <- values_of(Enum.flat_map(pairs, &Tuple.to_list/1), env) do
+      {:ok, {:map, flat |> Enum.chunk_every(2) |> Enum.map(&List.to_tuple/1)}}
+    end
+  end
+
+  defp value_of({:range, _, from, to, inclusive?}, env) do
+    with {:ok, a} <- value_of(from, env),
+         {:ok, b} <- value_of(to, env),
+         do: {:ok, {:range, a, b, inclusive?}}
+  end
+
+  # Any other node is an operator left in place, or an expression that
+  # already has an error.
+  defp value_of(_node, _env), do: :unknown
+
+  defp values_of(nodes, env) do
+    Enum.reduce_while(nodes, {:ok, []}, fn node, {:ok, acc} ->
+      case value_of(node, env) do
+        {:ok, value} -> {:cont, {:ok, [value | acc]}}
+        :unknown -> {:halt, :unknown}
+      end
+    end)
+    |> case do
+      {:ok, acc} -> {:ok, Enum.reverse(acc)}
+      :unknown -> :unknown
     end
   end
 

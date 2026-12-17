@@ -131,6 +131,29 @@ defmodule Glebe.CheckTest do
              }
     end
 
+    test "collections, truthiness and tuple ordering are computed" do
+      source = """
+      let L = [1, (2, {"a": 1})]
+      let SAME = L == [1.0, (2, {"a": 1})]
+      let NAME = nil || "untitled"
+      let LIST = [] || L
+      let EMPTY = !""
+      let FIRST = (1, "b") < (1, "c")
+      let F = fn(x) => x
+      let G = F == F && (fn(x) => x) != F
+      """
+
+      values =
+        Map.new(check!(source).constants, fn %{name: n, body: [{:return, _, e}]} -> {n, e} end)
+
+      assert values["SAME"] == {:lit, 2, true}
+      assert values["NAME"] == {:lit, 3, "untitled"}
+      assert values["LIST"] == {:const, 4, "m", "L"}
+      assert values["EMPTY"] == {:lit, 5, true}
+      assert values["FIRST"] == {:lit, 6, true}
+      assert values["G"] == {:lit, 8, true}
+    end
+
     test "a field's initial value is computed too" do
       a = check!("let MINUTE = 60\n" <> actor("timeout = 5 * MINUTE")).actors |> hd()
       assert [%{name: "timeout", body: [{:return, 3, {:lit, 3, 300}}]}] = a.fields
@@ -143,14 +166,15 @@ defmodule Glebe.CheckTest do
       assert message == "a constant's value raises `arithmetic`: division by zero"
 
       assert error(~s(let N = 1 + "a")) ==
-               {1, "a constant's value raises `type`: `+` takes numbers"}
+               {1,
+                "a constant's value raises `type`: `+` takes two numbers or two strings, not a number and a string"}
 
       assert error("let L = [1]\nlet N = L + 1") ==
                {2,
-                "a constant's value raises `type`: `+` takes numbers, strings, booleans, nil or symbols, not a collection, function or definition"}
+                "a constant's value raises `type`: `+` takes two numbers or two strings, not a list and a number"}
 
-      assert error("let N = 1 && true") ==
-               {1, "a constant's value raises `type`: `&&` takes booleans"}
+      assert error("let N = (1, :a) < (1, :b)") ==
+               {1, "a constant's value raises `type`: `<` can't order a symbol and a symbol"}
 
       assert error("let R = 1..2.5") ==
                {1, "a constant's value raises `type`: a range's ends must be integers"}
