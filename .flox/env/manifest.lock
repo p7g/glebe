@@ -1,0 +1,193 @@
+{
+  "lockfile-version": 1,
+  "manifest": {
+    "schema-version": "1.19.0",
+    "install": {
+      "elixir": {
+        "pkg-path": "elixir"
+      },
+      "erlang": {
+        "pkg-path": "erlang"
+      }
+    },
+    "hook": {},
+    "profile": {},
+    "options": {}
+  },
+  "packages": [
+    {
+      "attr_path": "elixir",
+      "broken": false,
+      "derivation": "/nix/store/n18rw70gq1c76c6cbf1zibg6xhhqfm3i-elixir-1.18.6.drv",
+      "description": "Functional, meta-programming aware language built on top of the Erlang VM",
+      "install_id": "elixir",
+      "license": "Apache-2.0",
+      "locked_url": "https://github.com/flox/nixpkgs?rev=0e38b80e89954d74990f056730ca713b6d95cdd6",
+      "name": "elixir-1.18.6",
+      "pname": "elixir",
+      "rev": "0e38b80e89954d74990f056730ca713b6d95cdd6",
+      "rev_count": 1143173,
+      "rev_date": "2026-12-15T11:16:27Z",
+      "scrape_date": "2026-12-17T05:48:54.791389Z",
+      "stabilities": [
+        "unstable"
+      ],
+      "unfree": false,
+      "version": "1.18.6",
+      "outputs_to_install": [
+        "out"
+      ],
+      "outputs": {
+        "out": "/nix/store/zps8im1rkb1i7ky7lc0sma32xmsnp6qr-elixir-1.18.6"
+      },
+      "system": "aarch64-darwin",
+      "group": "toplevel",
+      "priority": 5
+    },
+    {
+      "attr_path": "elixir",
+      "broken": false,
+      "derivation": "/nix/store/b9p56nz5sliaqw9k46z1i228d8mgalzw-elixir-1.18.6.drv",
+      "description": "Functional, meta-programming aware language built on top of the Erlang VM",
+      "install_id": "elixir",
+      "license": "Apache-2.0",
+      "locked_url": "https://github.com/flox/nixpkgs?rev=0e38b80e89954d74990f056730ca713b6d95cdd6",
+      "name": "elixir-1.18.6",
+      "pname": "elixir",
+      "rev": "0e38b80e89954d74990f056730ca713b6d95cdd6",
+      "rev_count": 1143173,
+      "rev_date": "2026-12-15T11:16:27Z",
+      "scrape_date": "2026-12-17T06:14:38.858857Z",
+      "stabilities": [
+        "unstable"
+      ],
+      "unfree": false,
+      "version": "1.18.6",
+      "outputs_to_install": [
+        "out"
+      ],
+      "outputs": {
+        "out": "/nix/store/2yvypmglc080qss8fk10mmrffpwzxm06-elixir-1.18.6"
+      },
+      "system": "aarch64-linux",
+      "group": "toplevel",
+      "priority": 5
+    },
+    {
+      "attr_path": "elixir",
+      "broken": false,
+      "derivation": "/nix/store/vr3krmhym8w3lmr8hi62hd8dxkgr07wm-elixir-1.18.6.drv",
+      "description": "Functional, meta-programming aware language built on top of the Erlang VM",
+      "install_id": "elixir",
+      "license": "Apache-2.0",
+      "locked_url": "https://github.com/flox/nixpkgs?rev=0e38b80e89954d74990f056730ca713b6d95cdd6",
+      "name": "elixir-1.18.6",
+      "pname": "elixir",
+      "rev": "0e38b80e89954d74990f056730ca713b6d95cdd6",
+      "rev_count": 1143173,
+      "rev_date": "2026-12-15T11:16:27Z",
+      "scrape_date": "2026-12-17T06:42:54.314888Z",
+      "stabilities": [
+        "unstable"
+      ],
+      "unfree": false,
+      "version": "1.18.6",
+      "outputs_to_install": [
+        "out"
+      ],
+      "outputs": {
+        "out": "/nix/store/ppnbjimjw8vnizd6n9hl0d7lsq1lnqha-elixir-1.18.6"
+      },
+      "system": "x86_64-linux",
+      "group": "toplevel",
+      "priority": 5
+    },
+    {
+      "attr_path": "erlang",
+      "broken": false,
+      "derivation": "/nix/store/kdkbazm82jl1s7a1hp4pm3lpfwka0z3z-erlang-28.5.0.10.drv",
+      "description": "Programming language used for massively scalable soft real-time systems",
+      "install_id": "erlang",
+      "license": "Apache-2.0",
+      "locked_url": "https://github.com/flox/nixpkgs?rev=0e38b80e89954d74990f056730ca713b6d95cdd6",
+      "name": "erlang-28.5.0.10",
+      "pname": "erlang",
+      "rev": "0e38b80e89954d74990f056730ca713b6d95cdd6",
+      "rev_count": 1143173,
+      "rev_date": "2026-12-15T11:16:27Z",
+      "scrape_date": "2026-12-17T05:48:54.791937Z",
+      "stabilities": [
+        "unstable"
+      ],
+      "unfree": false,
+      "version": "28.5.0.10",
+      "outputs_to_install": [
+        "out"
+      ],
+      "outputs": {
+        "out": "/nix/store/fz628gzn6dgir3i1hg4bikyzfwlras3k-erlang-28.5.0.10"
+      },
+      "system": "aarch64-darwin",
+      "group": "toplevel",
+      "priority": 5
+    },
+    {
+      "attr_path": "erlang",
+      "broken": false,
+      "derivation": "/nix/store/b7382pv3s48j21vddpizpq9vvsp2gi5m-erlang-28.5.0.10.drv",
+      "description": "Programming language used for massively scalable soft real-time systems",
+      "install_id": "erlang",
+      "license": "Apache-2.0",
+      "locked_url": "https://github.com/flox/nixpkgs?rev=0e38b80e89954d74990f056730ca713b6d95cdd6",
+      "name": "erlang-28.5.0.10",
+      "pname": "erlang",
+      "rev": "0e38b80e89954d74990f056730ca713b6d95cdd6",
+      "rev_count": 1143173,
+      "rev_date": "2026-12-15T11:16:27Z",
+      "scrape_date": "2026-12-17T06:14:38.859705Z",
+      "stabilities": [
+        "unstable"
+      ],
+      "unfree": false,
+      "version": "28.5.0.10",
+      "outputs_to_install": [
+        "out"
+      ],
+      "outputs": {
+        "out": "/nix/store/0d0fj270lami4mnq1cd8kj29azyjarb3-erlang-28.5.0.10"
+      },
+      "system": "aarch64-linux",
+      "group": "toplevel",
+      "priority": 5
+    },
+    {
+      "attr_path": "erlang",
+      "broken": false,
+      "derivation": "/nix/store/r98l86f9sarlnhgrpp3b9iqiscc5psza-erlang-28.5.0.10.drv",
+      "description": "Programming language used for massively scalable soft real-time systems",
+      "install_id": "erlang",
+      "license": "Apache-2.0",
+      "locked_url": "https://github.com/flox/nixpkgs?rev=0e38b80e89954d74990f056730ca713b6d95cdd6",
+      "name": "erlang-28.5.0.10",
+      "pname": "erlang",
+      "rev": "0e38b80e89954d74990f056730ca713b6d95cdd6",
+      "rev_count": 1143173,
+      "rev_date": "2026-12-15T11:16:27Z",
+      "scrape_date": "2026-12-17T06:42:54.315777Z",
+      "stabilities": [
+        "unstable"
+      ],
+      "unfree": false,
+      "version": "28.5.0.10",
+      "outputs_to_install": [
+        "out"
+      ],
+      "outputs": {
+        "out": "/nix/store/1kh5axyz5ar41005kjpyzk2kyzs8xrqd-erlang-28.5.0.10"
+      },
+      "system": "x86_64-linux",
+      "group": "toplevel",
+      "priority": 5
+    }
+  ]
+}
