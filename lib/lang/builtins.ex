@@ -108,7 +108,13 @@ defmodule Lang.Builtins do
 
   def methods(%{calls: :methods}) do
     for {_type, fns} <- @types, {name, arities} <- fns, reduce: %{} do
-      acc -> Map.update(acc, name, Enum.map(arities, &(&1 - 1)), &Enum.uniq(&1 ++ Enum.map(arities, fn a -> a - 1 end)))
+      acc ->
+        Map.update(
+          acc,
+          name,
+          Enum.map(arities, &(&1 - 1)),
+          &Enum.uniq(&1 ++ Enum.map(arities, fn a -> a - 1 end))
+        )
     end
   end
 

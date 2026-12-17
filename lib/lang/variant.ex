@@ -35,7 +35,12 @@ defmodule Lang.Variant do
   def fetch!(id), do: Enum.find(all(), &(&1.id == id)) || raise(ArgumentError, "no variant #{id}")
 
   defp id(%{style: style, calls: calls, messages: messages, tuples: tuples}) do
-    [style, calls, if(messages == :shorthand, do: "shorthand"), if(tuples == :braces, do: "curly")]
+    [
+      style,
+      calls,
+      if(messages == :shorthand, do: "shorthand"),
+      if(tuples == :braces, do: "curly")
+    ]
     |> Enum.reject(&is_nil/1)
     |> Enum.join("/")
   end

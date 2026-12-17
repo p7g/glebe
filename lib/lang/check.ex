@@ -11,7 +11,20 @@ defmodule Lang.Check do
   alias Lang.{Builtins, Syntax}
   alias Lang.Syntax.Forms
 
-  @value_kinds [:var, :lit, :binop, :unop, :index, :map, :list, :tuple, :sym, :msg, :range, :brace]
+  @value_kinds [
+    :var,
+    :lit,
+    :binop,
+    :unop,
+    :index,
+    :map,
+    :list,
+    :tuple,
+    :sym,
+    :msg,
+    :range,
+    :brace
+  ]
 
   defstruct [:variant, :context, :importable, issues: [], forms: %{}]
 
@@ -84,13 +97,18 @@ defmodule Lang.Check do
   end
 
   defp stmt(s, scopes, %{context: :module} = st, :top)
-       when elem(s, 0) not in [:let, :fn_def, :actor, :import] do
-    st = issue(st, elem(s, 1), :top_level_statement, "a module holds only imports and definitions")
-    stmt(s, scopes, %{st | context: :eval}, :top) |> then(fn {sc, st} -> {sc, %{st | context: :module}} end)
+       when elem(s, 0) not in [:let, :fn_def, :actor, :import, :comment] do
+    st =
+      issue(st, elem(s, 1), :top_level_statement, "a module holds only imports and definitions")
+
+    stmt(s, scopes, %{st | context: :eval}, :top)
+    |> then(fn {sc, st} -> {sc, %{st | context: :module}} end)
   end
 
-  defp stmt(s, scopes, st, :actor) when elem(s, 0) not in [:let, :fn_def, :on] do
-    st = issue(st, elem(s, 1), :actor_body, "an actor's body holds only let, functions and handlers")
+  defp stmt(s, scopes, st, :actor) when elem(s, 0) not in [:let, :fn_def, :on, :comment] do
+    st =
+      issue(st, elem(s, 1), :actor_body, "an actor's body holds only let, functions and handlers")
+
     stmt(s, scopes, st, :fn)
   end
 
@@ -136,10 +154,14 @@ defmodule Lang.Check do
   defp stmt({:return, _, e}, scopes, st, _where), do: {scopes, expr(st, e, scopes)}
   defp stmt({:raise, _, e}, scopes, st, _where), do: {scopes, expr(st, e, scopes)}
   defp stmt({kind, _}, scopes, st, _where) when kind in [:break, :continue], do: {scopes, st}
+  defp stmt({:comment, _, _}, scopes, st, _where), do: {scopes, st}
 
   defp stmt({:try, _, b, var, handler, finally}, scopes, st, _where) do
     st = block(st, b, scopes)
-    st = if handler, do: block(st, handler, declare([%{} | scopes], List.wrap(var), :var)), else: st
+
+    st =
+      if handler, do: block(st, handler, declare([%{} | scopes], List.wrap(var), :var)), else: st
+
     st = if finally, do: block(st, finally, scopes), else: st
     {scopes, st}
   end
@@ -166,11 +188,15 @@ defmodule Lang.Check do
   end
 
   defp stmt({:import, line, path, alias_name}, scopes, st, where) do
-    st = if where == :top, do: st, else: issue(st, line, :import_position, "imports go at top level")
+    st =
+      if where == :top, do: st, else: issue(st, line, :import_position, "imports go at top level")
 
     case Map.fetch(st.importable, path) do
-      {:ok, exports} -> {declare(scopes, [alias_name || default_alias(path)], {:module, exports}), st}
-      :error -> {scopes, issue(st, line, :unknown_import, "no module \"#{path}\"")}
+      {:ok, exports} ->
+        {declare(scopes, [alias_name || default_alias(path)], {:module, exports}), st}
+
+      :error ->
+        {scopes, issue(st, line, :unknown_import, "no module \"#{path}\"")}
     end
   end
 
@@ -192,39 +218,60 @@ defmodule Lang.Check do
   # bodies that end in a bare value, which a model used to implicit returns
   # writes expecting it to be returned.
   defp return_check(st, line, what, b) do
+    b = code(b)
+
     cond do
       returns_value?(b) and falls_through?(b) ->
         issue(st, line, :missing_return, "some paths through #{what} end without `return`")
 
       not returns_value?(b) and b != [] and elem(List.last(b), 0) in @value_kinds ->
-        issue(st, line, :implicit_return, "#{what} ends in a value it doesn't return; this style needs `return`")
+        issue(
+          st,
+          line,
+          :implicit_return,
+          "#{what} ends in a value it doesn't return; this style needs `return`"
+        )
 
       true ->
         st
     end
   end
 
+  defp code(stmts), do: Enum.reject(stmts, &match?({:comment, _, _}, &1))
+
   defp returns_value?(stmts) when is_list(stmts), do: Enum.any?(stmts, &returns_value?/1)
   defp returns_value?({:return, _, e}), do: e != nil
+
   defp returns_value?({:if, _, clauses, else_body}),
     do: Enum.any?(clauses, fn {_, b} -> returns_value?(b) end) or returns_value?(else_body || [])
 
   defp returns_value?({:while, _, _, b}), do: returns_value?(b)
   defp returns_value?({:for, _, _, _, b}), do: returns_value?(b)
-  defp returns_value?({:try, _, b, _, h, f}), do: Enum.any?([b, h || [], f || []], &returns_value?/1)
+
+  defp returns_value?({:try, _, b, _, h, f}),
+    do: Enum.any?([b, h || [], f || []], &returns_value?/1)
+
   defp returns_value?(_), do: false
 
-  defp falls_through?([]), do: true
-
   defp falls_through?(stmts) do
-    case List.last(stmts) do
-      {kind, _, _} when kind in [:return, :raise] -> false
+    case List.last(code(stmts)) do
+      nil ->
+        true
+
+      {kind, _, _} when kind in [:return, :raise] ->
+        false
+
       {:if, _, clauses, else_body} when else_body != nil ->
         Enum.any?(clauses, fn {_, b} -> falls_through?(b) end) or falls_through?(else_body)
 
-      {:while, _, {:lit, _, true}, _} -> false
-      {:try, _, b, _, h, _} -> falls_through?(b) or (h != nil and falls_through?(h))
-      _ -> true
+      {:while, _, {:lit, _, true}, _} ->
+        false
+
+      {:try, _, b, _, h, _} ->
+        falls_through?(b) or (h != nil and falls_through?(h))
+
+      _ ->
+        true
     end
   end
 
@@ -277,14 +324,21 @@ defmodule Lang.Check do
         issue(st, line, :map_literal, "maps are written %{k => v} in this variant")
 
       st.variant.tuples == :parens and plain != [] ->
-        issue(st, line, :tuple_literal, "tuples are written (a, b) in this variant; { } holds maps")
+        issue(
+          st,
+          line,
+          :tuple_literal,
+          "tuples are written (a, b) in this variant; { } holds maps"
+        )
 
       true ->
         st
     end
   end
 
-  defp expr(st, {:range, _, from, to, _}, scopes), do: st |> expr(from, scopes) |> expr(to, scopes)
+  defp expr(st, {:range, _, from, to, _}, scopes),
+    do: st |> expr(from, scopes) |> expr(to, scopes)
+
   defp expr(st, {:binop, _, _, l, r}, scopes), do: st |> expr(l, scopes) |> expr(r, scopes)
   defp expr(st, {:unop, _, _, e}, scopes), do: expr(st, e, scopes)
   defp expr(st, {:index, _, x, i}, scopes), do: st |> expr(x, scopes) |> expr(i, scopes)
@@ -306,7 +360,8 @@ defmodule Lang.Check do
     expr(st, e, declare([%{} | scopes], params, :var))
   end
 
-  defp expr(st, {:fn, line, params, b}, scopes), do: function(st, line, "this function", params, b, scopes)
+  defp expr(st, {:fn, line, params, b}, scopes),
+    do: function(st, line, "this function", params, b, scopes)
 
   defp expr(st, {:if, _, clauses, else_body}, scopes) do
     st =
@@ -329,17 +384,28 @@ defmodule Lang.Check do
         st
 
       :actor ->
-        issue(st, line, :call_actor, "#{name} is an actor definition; start one with spawn(#{name}, ...)")
+        issue(
+          st,
+          line,
+          :call_actor,
+          "#{name} is an actor definition; start one with spawn(#{name}, ...)"
+        )
 
       {:module, _} ->
         issue(st, line, :call_module, "#{name} is a module, not a function")
 
       nil ->
-        issue(st, line, :unknown_function, "#{name} is not defined" <> function_hint(st.variant, name))
+        issue(
+          st,
+          line,
+          :unknown_function,
+          "#{name} is not defined" <> function_hint(st.variant, name)
+        )
     end
   end
 
-  defp expr(st, {:call, _, callee, args}, scopes), do: st |> expr(callee, scopes) |> exprs(args, scopes)
+  defp expr(st, {:call, _, callee, args}, scopes),
+    do: st |> expr(callee, scopes) |> exprs(args, scopes)
 
   defp expr(st, {:dot_call, line, recv, name, args}, scopes) do
     st = exprs(st, args, scopes)
@@ -366,7 +432,11 @@ defmodule Lang.Check do
             arity(st, line, ".#{name}", arities, length(args))
 
           :error ->
-            hint = if Map.has_key?(Builtins.functions(), name), do: "; it's a function: #{name}(...)", else: ""
+            hint =
+              if Map.has_key?(Builtins.functions(), name),
+                do: "; it's a function: #{name}(...)",
+                else: ""
+
             issue(st, line, :unknown_method, "no method #{name}" <> hint)
         end
 
@@ -397,7 +467,9 @@ defmodule Lang.Check do
   defp unknown_module?(_, _), do: false
 
   defp function_hint(%{calls: :methods} = variant, name) do
-    if Map.has_key?(Builtins.methods(variant), name), do: "; it's a method: x.#{name}(...)", else: ""
+    if Map.has_key?(Builtins.methods(variant), name),
+      do: "; it's a method: x.#{name}(...)",
+      else: ""
   end
 
   defp function_hint(%{calls: :functions}, name) do
@@ -408,7 +480,9 @@ defmodule Lang.Check do
   end
 
   defp module_hint(%{calls: :methods} = variant, name) do
-    if Map.has_key?(Builtins.methods(variant), name), do: "; it's a method: x.#{name}(...)", else: ""
+    if Map.has_key?(Builtins.methods(variant), name),
+      do: "; it's a method: x.#{name}(...)",
+      else: ""
   end
 
   defp module_hint(_variant, _name), do: ""
@@ -427,7 +501,12 @@ defmodule Lang.Check do
   defp message_arg(st, name, [_ref, msg | _]) when name in ["call", "send"] do
     case msg do
       {:sym, line, n} ->
-        issue(st, line, :message_form, "a bare symbol isn't a message; write (:#{n},)")
+        issue(
+          st,
+          line,
+          :bare_symbol_message,
+          "a bare symbol isn't a message; write #{nullary(st.variant, n)}"
+        )
 
       {kind, _, [{:sym, _, _} | _]} when kind in [:tuple, :brace] ->
         form(st, :message, "tuple")
@@ -445,11 +524,16 @@ defmodule Lang.Check do
 
   defp message_arg(st, _name, _args), do: st
 
+  defp nullary(%{tuples: :braces}, n), do: "{:#{n}}"
+  defp nullary(%{messages: :shorthand}, n), do: ":#{n}() or (:#{n},)"
+  defp nullary(_variant, n), do: "(:#{n},)"
+
   ## Scopes and results
 
   defp lookup(scopes, name), do: Enum.find_value(scopes, &Map.get(&1, name))
 
-  defp declare([top | rest], names, info), do: [Map.merge(top, Map.new(names, &{&1, info})) | rest]
+  defp declare([top | rest], names, info),
+    do: [Map.merge(top, Map.new(names, &{&1, info})) | rest]
 
   defp issue(st, line, category, message),
     do: %{st | issues: [%{line: line, category: category, message: message} | st.issues]}

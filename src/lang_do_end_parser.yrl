@@ -17,7 +17,7 @@ int float string symbol ident
 'false' 'nil' 'and' 'or' 'not' 'is' 'do' 'end'
 '(' ')' '[' ']' '{' '}' '%{' ',' '.' ':' ';' '=' '+=' '-=' '*=' '/='
 '==' '!=' '<' '<=' '>' '>=' '+' '-' '*' '/' '%' '!' '&&' '||' '=>' '->'
-'..' '..=' nl.
+'..' '..=' nl comment.
 
 Rootsymbol body.
 
@@ -37,6 +37,7 @@ hsep -> sep : nil.
 stmt -> 'let' names '=' expr : {'let', line('$1'), '$2', '$4'}.
 stmt -> expr assign_op expr : {assign, line('$2'), element(1, '$2'), '$1', '$3'}.
 stmt -> expr : '$1'.
+stmt -> comment : {comment, line('$1'), element(2, value('$1'))}.
 stmt -> 'while' expr hsep body 'end' : {while, line('$1'), '$2', '$4'}.
 stmt -> 'for' names 'in' expr hsep body 'end' : {for, line('$1'), '$2', '$4', '$6'}.
 stmt -> 'return' : {return, line('$1'), nil}.
@@ -47,6 +48,9 @@ stmt -> 'raise' expr : {raise, line('$1'), '$2'}.
 stmt -> 'try' body catch_part finally_part 'end' :
     {Var, Handler} = '$3',
     {'try', line('$1'), '$2', Var, Handler, '$4'}.
+stmt -> 'try' 'do' body catch_part finally_part 'end' :
+    {Var, Handler} = '$4',
+    {'try', line('$1'), '$3', Var, Handler, '$5'}.
 stmt -> 'def' ident '(' params ')' hsep body 'end' : {fn_def, line('$1'), value('$2'), '$4', '$7'}.
 stmt -> 'def' ident hsep body 'end' : {fn_def, line('$1'), value('$2'), [], '$4'}.
 stmt -> 'actor' ident '(' params ')' hsep body 'end' : {actor, line('$1'), value('$2'), '$4', '$7'}.

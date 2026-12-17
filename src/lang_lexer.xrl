@@ -20,8 +20,8 @@ Rules.
 :{I}                       : {token, {symbol, TokenLine, list_to_binary(tl(TokenChars))}}.
 {I}                        : {token, word(TokenChars, TokenLine)}.
 
-//[^\n]* : {token, {comment, TokenLine, <<"//">>}}.
-#[^\n]*  : {token, {comment, TokenLine, <<"#">>}}.
+//[^\n]* : {token, {comment, TokenLine, {<<"//">>, comment_text(tl(tl(TokenChars)))}}}.
+#[^\n]*  : {token, {comment, TokenLine, {<<"#">>, comment_text(tl(TokenChars))}}}.
 \n       : {token, {nl, TokenLine}}.
 {WS}+    : skip_token.
 
@@ -59,6 +59,9 @@ word(Chars, Line) ->
         true -> {list_to_atom(Chars), Line};
         false -> {ident, Line, list_to_binary(Chars)}
     end.
+
+comment_text([$\s | Chars]) -> unicode:characters_to_binary(Chars);
+comment_text(Chars) -> unicode:characters_to_binary(Chars).
 
 unescape(Chars) -> unicode:characters_to_binary(unescape(Chars, [])).
 

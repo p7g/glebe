@@ -41,11 +41,25 @@ defmodule Lang.Syntax.Layout do
   """
   def run(tokens, style) do
     tokens
-    |> Enum.reject(&(kind(&1) == :comment))
+    |> own_line_comments(nil, [])
     |> Enum.flat_map(&words_for(&1, style))
     |> split_symbols([])
     |> newlines(style, [], [])
   end
+
+  # Keeps comments that start their own line, which the grammars accept as
+  # statements, and drops comments that follow code on the same line.
+  defp own_line_comments([], _prev_line, acc), do: Enum.reverse(acc)
+
+  defp own_line_comments([{:comment, line, _} = c | rest], prev_line, acc) do
+    acc = if prev_line == nil or prev_line < line, do: [c | acc], else: acc
+    own_line_comments(rest, prev_line, acc)
+  end
+
+  defp own_line_comments([token | rest], _prev_line, acc),
+    do: own_line_comments(rest, line_of(token), [token | acc])
+
+  defp line_of(token), do: elem(token, 1)
 
   defp words_for({word, line}, :braces) when word in @do_end_words,
     do: [{:ident, line, Atom.to_string(word)}]
@@ -79,6 +93,11 @@ defmodule Lang.Syntax.Layout do
     keep? = keep? and kind(next_token(rest)) not in @continues_before
     newlines(rest, style, stack, if(keep?, do: [nl | acc], else: acc))
   end
+
+  # A comment inside brackets or a literal isn't a statement; drop it.
+  defp newlines([{:comment, _, _} | rest], style, [ctx | _] = stack, acc)
+       when ctx in [:paren, :bracket, :literal],
+       do: newlines(rest, style, stack, acc)
 
   defp newlines([token | rest], style, stack, acc) do
     stack = track(kind(token), style, stack, acc)

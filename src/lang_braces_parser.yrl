@@ -16,7 +16,7 @@ int float string symbol ident
 'and' 'or' 'not' 'is'
 '(' ')' '[' ']' '{' '}' ',' '.' ':' ';' '=' '+=' '-=' '*=' '/='
 '==' '!=' '<' '<=' '>' '>=' '+' '-' '*' '/' '%' '!' '&&' '||' '=>' '..' '..='
-nl.
+nl comment.
 
 Rootsymbol body.
 
@@ -36,6 +36,7 @@ block -> '{' stmts '}' : '$2'.
 stmt -> 'let' names '=' expr : {'let', line('$1'), '$2', '$4'}.
 stmt -> expr assign_op expr : {assign, line('$2'), element(1, '$2'), '$1', '$3'}.
 stmt -> expr : '$1'.
+stmt -> comment : {comment, line('$1'), element(2, value('$1'))}.
 stmt -> 'if' expr block else_part :
     {Clauses, Else} = '$4',
     {'if', line('$1'), [{'$2', '$3'} | Clauses], Else}.

@@ -7,7 +7,7 @@ defmodule Lang.Syntax.Forms do
   maps, and a few more. The real language will accept one form per group.
   """
 
-  @header_words ~w(if elsif while for def actor on catch)a
+  @header_words ~w(if elsif while for def actor on try)a
 
   @doc """
   Returns, for each group of interchangeable forms that `source` uses, a map
@@ -19,12 +19,12 @@ defmodule Lang.Syntax.Forms do
     kinds = Enum.map(tokens, &elem(&1, 0))
 
     groups = %{
-      and: %{"&&" => n(kinds, :"&&"), "and" => n(kinds, :and)},
-      or: %{"||" => n(kinds, :"||"), "or" => n(kinds, :or)},
+      and: %{"&&" => n(kinds, :&&), "and" => n(kinds, :and)},
+      or: %{"||" => n(kinds, :||), "or" => n(kinds, :or)},
       not: %{"!" => n(kinds, :!), "not" => n(kinds, :not)},
       comment: %{
-        "//" => Enum.count(tokens, &match?({:comment, _, "//"}, &1)),
-        "#" => Enum.count(tokens, &match?({:comment, _, "#"}, &1))
+        "//" => Enum.count(tokens, &match?({:comment, _, {"//", _}}, &1)),
+        "#" => Enum.count(tokens, &match?({:comment, _, {"#", _}}, &1))
       },
       map_entry: %{
         ":" => n(kinds, :":"),

@@ -29,7 +29,9 @@ defmodule Lang.CheckTest do
   end
 
   test "issues carry hints toward the variant's own form" do
-    %{issues: [issue]} = Check.run("let xs = [1]\nxs.push(4)", Variant.fetch!("braces/functions"), context: :eval)
+    %{issues: [issue]} =
+      Check.run("let xs = [1]\nxs.push(4)", Variant.fetch!("braces/functions"), context: :eval)
+
     assert issue.message =~ "List.push(x, ...)"
     assert issue.line == 2
   end
@@ -41,8 +43,21 @@ defmodule Lang.CheckTest do
     assert categories("let c = 1\ncall(c, (:inc, 5))", "braces/methods") == []
   end
 
+  test "the hint for a bare symbol message uses the variant's form" do
+    hint = fn id ->
+      %{issues: [issue]} =
+        Check.run("let c = 1\nsend(c, :flush)", Variant.fetch!(id), context: :eval)
+
+      issue.message
+    end
+
+    assert hint.("braces/methods") =~ "(:flush,)"
+    assert hint.("braces/methods/shorthand") =~ ":flush()"
+    assert hint.("do_end/functions/curly") =~ "{:flush}"
+  end
+
   test "a message must be a tuple starting with a symbol" do
-    assert categories("let c = 1\ncall(c, :get)", "braces/methods") == [:message_form]
+    assert categories("let c = 1\ncall(c, :get)", "braces/methods") == [:bare_symbol_message]
     assert categories("let c = 1\nsend(c, \"get\")", "braces/methods") == [:message_form]
     assert categories("let c = 1\ncall(c, (1, 2))", "braces/methods") == [:message_form]
   end
@@ -95,7 +110,9 @@ defmodule Lang.CheckTest do
 
   test "names must be defined, and assignment without let is counted" do
     %{issues: issues, forms: forms} =
-      Check.run("total = 0\ntotal += 1\nlet x = y", Variant.fetch!("braces/methods"), context: :eval)
+      Check.run("total = 0\ntotal += 1\nlet x = y", Variant.fetch!("braces/methods"),
+        context: :eval
+      )
 
     assert Enum.map(issues, & &1.category) == [:unknown_name]
     assert forms.let == %{"bare assignment" => 1, "let" => 1}
