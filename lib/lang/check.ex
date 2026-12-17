@@ -26,7 +26,18 @@ defmodule Lang.Check do
     :brace
   ]
 
-  defstruct [:variant, :context, :importable, issues: [], forms: %{}]
+  # `actor_state` and `actor_locals` are set while checking an actor in a
+  # variant whose state is written `@x` or `self.x`: the state its body
+  # assigns, and the names its body sees that its handlers don't.
+  defstruct [
+    :variant,
+    :context,
+    :importable,
+    actor_state: nil,
+    actor_locals: MapSet.new(),
+    issues: [],
+    forms: %{}
+  ]
 
   @doc """
   Parses and checks `source` written in `variant`.
@@ -97,7 +108,7 @@ defmodule Lang.Check do
   end
 
   defp stmt(s, scopes, %{context: :module} = st, :top)
-       when elem(s, 0) not in [:let, :fn_def, :actor, :import, :comment] do
+       when elem(s, 0) not in [:let, :assign, :multi_assign, :fn_def, :actor, :import, :comment] do
     st =
       issue(st, elem(s, 1), :top_level_statement, "a module holds only imports and definitions")
 
@@ -120,10 +131,23 @@ defmodule Lang.Check do
     {declare(scopes, names, :var), st}
   end
 
+  defp stmt({:multi_assign, _, names, e}, scopes, st, _where) do
+    st = expr(st, e, scopes)
+    new = Enum.reject(names, &lookup(scopes, &1))
+    st = if new == [], do: st, else: form(st, :let, "bare assignment")
+    {declare(scopes, new, :var), st}
+  end
+
   defp stmt({:assign, line, op, target, e}, scopes, st, _where) do
     st = expr(st, e, scopes)
 
     case target do
+      {:ivar, l, name} ->
+        {scopes, state_ref(st, l, name, :ivars)}
+
+      {:dot, l, {:var, _, "self"}, name} ->
+        {scopes, state_ref(st, l, name, :self)}
+
       {:var, _, name} ->
         cond do
           lookup(scopes, name) != nil -> {scopes, st}
@@ -172,6 +196,38 @@ defmodule Lang.Check do
   defp stmt({:fn_def, line, name, params, b}, scopes, st, _where) do
     scopes = declare(scopes, [name], {:fn, [length(params)]})
     {scopes, function(st, line, "#{name}", params, b, scopes)}
+  end
+
+  # With state written `@x` or `self.x`, the body sees the parameters and
+  # its own locals, and functions and handlers see neither.
+  defp stmt({:actor, _, name, params, b}, scopes, %{variant: %{state: written}} = st, _where)
+       when written != :let do
+    scopes = declare(scopes, [name], :actor)
+    outer = [%{} | scopes] |> declare(["self"], :var) |> then(&hoist(b, &1))
+    inner = declare([%{} | outer], params, :var)
+
+    saved = {st.actor_state, st.actor_locals}
+    locals = for {kind, _, names, _} <- b, kind in [:let, :multi_assign], n <- names, do: n
+    locals = locals ++ for({:assign, _, :=, {:var, _, n}, _} <- b, do: n)
+
+    st = %{
+      st
+      | actor_state: assigned_state(b, written),
+        actor_locals: MapSet.new(params ++ locals)
+    }
+
+    {_inner, st} =
+      Enum.reduce(b, {inner, st}, fn s, {sc, st} ->
+        if elem(s, 0) in [:fn_def, :on] do
+          {_, st} = stmt(s, outer, st, :actor)
+          {sc, st}
+        else
+          stmt(s, sc, st, :actor)
+        end
+      end)
+
+    {state, locals} = saved
+    {scopes, %{st | actor_state: state, actor_locals: locals}}
   end
 
   defp stmt({:actor, _, name, params, b}, scopes, st, _where) do
@@ -229,13 +285,69 @@ defmodule Lang.Check do
     for stmt <- body, reduce: %{} do
       acc ->
         case stmt do
-          {:fn_def, _, name, params, _} -> Map.put(acc, name, [length(params)])
-          {:actor, _, name, _, _} -> Map.put(acc, name, :actor)
-          {:let, _, names, _} -> Enum.reduce(names, acc, &Map.put(&2, &1, :const))
-          _ -> acc
+          {:fn_def, _, name, params, _} ->
+            Map.put(acc, name, [length(params)])
+
+          {:actor, _, name, _, _} ->
+            Map.put(acc, name, :actor)
+
+          {kind, _, names, _} when kind in [:let, :multi_assign] ->
+            Enum.reduce(names, acc, &Map.put(&2, &1, :const))
+
+          {:assign, _, :=, {:var, _, name}, _} ->
+            Map.put(acc, name, :const)
+
+          _ ->
+            acc
         end
     end
   end
+
+  # Returns the names of the state an actor's body `b` assigns, written
+  # `@x` (`:ivars`) or `self.x` (`:self`). Assignments inside functions,
+  # handlers and lambdas don't count, since they don't run at spawn.
+  defp assigned_state(b, written) do
+    b |> collect_state(written) |> MapSet.new()
+  end
+
+  defp collect_state(list, written) when is_list(list),
+    do: Enum.flat_map(list, &collect_state(&1, written))
+
+  defp collect_state({kind, _, _, _, _}, _written) when kind in [:fn_def, :on], do: []
+  defp collect_state({:fn, _, _, _}, _written), do: []
+  defp collect_state({:assign, _, _, {:ivar, _, n}, _}, :ivars), do: [n]
+  defp collect_state({:assign, _, _, {:dot, _, {:var, _, "self"}, n}, _}, :self), do: [n]
+
+  defp collect_state(tuple, written) when is_tuple(tuple),
+    do: tuple |> Tuple.to_list() |> collect_state(written)
+
+  defp collect_state(_other, _written), do: []
+
+  # Checks a use of actor state written `@name` (`written` is `:ivars`) or
+  # `self.name` (`:self`).
+  defp state_ref(st, line, name, written) do
+    shown = if written == :ivars, do: "@#{name}", else: "self.#{name}"
+
+    cond do
+      st.variant.state != written ->
+        issue(st, line, :state_syntax, "#{shown}: " <> state_hint(st.variant, name))
+
+      st.actor_state == nil ->
+        issue(st, line, :state_outside_actor, "#{shown} is only valid inside an actor")
+
+      MapSet.member?(st.actor_state, name) ->
+        st
+
+      true ->
+        issue(st, line, :unknown_state, "#{shown} is never assigned in the actor's body")
+    end
+  end
+
+  defp state_hint(%{state: :let}, _name),
+    do: "actor state is declared with let in the actor's body"
+
+  defp state_hint(%{state: :ivars}, name), do: "actor state is written @#{name}"
+  defp state_hint(%{state: :self}, name), do: "actor state is written self.#{name}"
 
   # Returns the name `import "path"` binds: the last segment in CamelCase,
   # so "mail/task_list" binds TaskList.
@@ -321,11 +433,29 @@ defmodule Lang.Check do
   defp expr(st, {kind, _, _}, _scopes) when kind in [:lit, :sym], do: st
 
   defp expr(st, {:var, line, name}, scopes) do
-    case lookup(scopes, name) do
-      nil -> issue(st, line, :unknown_name, "#{name} is not defined")
-      _ -> st
+    cond do
+      lookup(scopes, name) != nil ->
+        st
+
+      MapSet.member?(st.actor_locals, name) ->
+        shown = if st.variant.state == :ivars, do: "@#{name}", else: "self.#{name}"
+
+        issue(
+          st,
+          line,
+          :handler_scope,
+          "#{name} belongs to the actor's body; to use it here, keep it as #{shown}"
+        )
+
+      true ->
+        issue(st, line, :unknown_name, "#{name} is not defined")
     end
   end
+
+  defp expr(st, {:ivar, line, name}, _scopes), do: state_ref(st, line, name, :ivars)
+
+  defp expr(st, {:dot, line, {:var, _, "self"}, name}, _scopes),
+    do: state_ref(st, line, name, :self)
 
   defp expr(st, {:tuple, line, items}, scopes) do
     st = exprs(st, items, scopes)

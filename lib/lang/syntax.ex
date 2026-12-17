@@ -9,6 +9,7 @@ defmodule Lang.Syntax do
 
       {:let, line, names, expr}
       {:assign, line, op, target, expr}       op is :=, :"+=", :"-=", :"*=" or :"/="
+      {:multi_assign, line, names, expr}      a, b = expr
       {:if, line, [{cond, body}], else_body}  else_body is nil when absent
       {:while, line, cond, body}
       {:for, line, names, iterable, body}
@@ -27,6 +28,7 @@ defmodule Lang.Syntax do
       {:lit, line, value}                     integers, floats, strings, booleans, nil
       {:sym, line, name}
       {:var, line, name}
+      {:ivar, line, name}                     @name (do/end only)
       {:tuple, line, exprs}
       {:list, line, exprs}
       {:map, line, [{key, value}]}

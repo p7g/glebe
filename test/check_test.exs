@@ -10,10 +10,12 @@ defmodule Lang.CheckTest do
     Enum.map(issues, & &1.category)
   end
 
-  test "there are nine variants with distinct ids" do
+  test "there are eleven variants with distinct ids" do
     ids = Enum.map(Variant.all(), & &1.id)
-    assert length(ids) == 9
-    assert length(Enum.uniq(ids)) == 9
+    assert length(ids) == 11
+    assert length(Enum.uniq(ids)) == 11
+    assert "do_end/methods/ivars" in ids
+    assert "braces/methods/self" in ids
     assert "do_end/functions/curly" in ids
   end
 

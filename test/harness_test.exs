@@ -139,6 +139,8 @@ defmodule Lang.HarnessTest do
     assert curly =~ "last expression"
     assert curly =~ "{:name, a, b}"
     assert shorthand =~ ":name(a, b), short for (:name, a, b)"
+    assert Judge.reference(Variant.fetch!("do_end/methods/ivars")) =~ "written `@name`"
+    assert Judge.reference(Variant.fetch!("braces/methods/self")) =~ "written `self.name`"
   end
 
   test "the judge sees criteria and spec_only criteria numbered" do

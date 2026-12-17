@@ -29,12 +29,15 @@ defmodule Lang.Print do
     do: body |> convert(variant) |> print(variant, opts)
 
   @doc """
-  Returns `body`, a canonical tree, converted to `variant`: built-in module
-  functions become methods, messages use the shorthand, and returns in tail
-  position become implicit, as the variant requires.
+  Returns `body`, a canonical tree, converted to `variant`: actor state
+  becomes `@x` or `self.x`, locals lose `let`, built-in module functions
+  become methods, messages use the shorthand, and returns in tail position
+  become implicit, as the variant requires.
   """
   def convert(body, variant) do
     body
+    |> Enum.map(&to_state(&1, variant))
+    |> then(&if(variant.state == :ivars, do: walk(&1, fn n -> drop_let(n) end), else: &1))
     |> walk(&to_methods(&1, variant))
     |> walk(&to_shorthand(&1, variant))
     |> then(
@@ -71,6 +74,145 @@ defmodule Lang.Print do
   defp walk(other, _f), do: other
 
   defp node?(t), do: tuple_size(t) >= 2 and is_atom(elem(t, 0)) and is_integer(elem(t, 1))
+
+  # Rewrites an actor whose state is declared with `let` so that its state
+  # is written `@x` or `self.x`. The body assigns the state, and copies the
+  # parameters that functions and handlers use, as Ruby's `initialize`
+  # does. Lines are 0 for the copies, which have no place in the source.
+  defp to_state({:actor, l, name, params, b}, %{state: written}) when written != :let do
+    ref =
+      case written do
+        :ivars -> fn line, n -> {:ivar, line, n} end
+        :self -> fn line, n -> {:dot, line, {:var, line, "self"}, n} end
+      end
+
+    lets =
+      for {:let, _, names, _} <- b, n <- names do
+        if length(names) > 1,
+          do: raise(ArgumentError, "can't convert `let #{Enum.join(names, ", ")}` to state")
+
+        n
+      end
+
+    state = MapSet.new(params ++ lets)
+
+    {b, used} =
+      Enum.map_reduce(b, MapSet.new(), fn
+        {kind, sl, n, ps, fb}, used when kind in [:fn_def, :on] ->
+          {fb, u} = rewrite_block(fb, MapSet.new(ps), state, ref)
+          {{kind, sl, n, ps, fb}, MapSet.union(used, u)}
+
+        {:let, sl, [n], e}, used ->
+          {e, _} = rewrite(e, MapSet.new(), MapSet.new(lets), ref)
+          {{:assign, sl, :=, ref.(sl, n), e}, used}
+
+        s, used ->
+          {[s], _} = rewrite_block([s], MapSet.new(), MapSet.new(lets), ref)
+          {s, used}
+      end)
+
+    copies =
+      for p <- params, MapSet.member?(used, p), do: {:assign, 0, :=, ref.(0, p), {:var, 0, p}}
+
+    {:actor, l, name, params, copies ++ b}
+  end
+
+  defp to_state(node, _variant), do: node
+
+  # Rewrites the statements `stmts`, replacing each name in `state` that
+  # isn't shadowed by a local with `ref.(line, name)`. Returns the new
+  # statements and the state names used.
+  defp rewrite_block(stmts, shadow, state, ref) do
+    {stmts, {_shadow, used}} =
+      Enum.map_reduce(stmts, {shadow, MapSet.new()}, fn s, {shadow, used} ->
+        {s, u, shadow} = rewrite_stmt(s, shadow, state, ref)
+        {s, {shadow, MapSet.union(used, u)}}
+      end)
+
+    {stmts, used}
+  end
+
+  defp rewrite_stmt({:let, l, names, e}, shadow, state, ref) do
+    {e, used} = rewrite(e, shadow, state, ref)
+    {{:let, l, names, e}, used, MapSet.union(shadow, MapSet.new(names))}
+  end
+
+  defp rewrite_stmt({:for, l, names, e, b}, shadow, state, ref) do
+    {e, u1} = rewrite(e, shadow, state, ref)
+    {b, u2} = rewrite_block(b, MapSet.union(shadow, MapSet.new(names)), state, ref)
+    {{:for, l, names, e, b}, MapSet.union(u1, u2), shadow}
+  end
+
+  defp rewrite_stmt({:try, l, b, var, h, f}, shadow, state, ref) do
+    {b, u1} = rewrite_block(b, shadow, state, ref)
+
+    {h, u2} =
+      if h,
+        do: rewrite_block(h, MapSet.union(shadow, MapSet.new(List.wrap(var))), state, ref),
+        else: {nil, MapSet.new()}
+
+    {f, u3} = if f, do: rewrite_block(f, shadow, state, ref), else: {nil, MapSet.new()}
+    {{:try, l, b, var, h, f}, Enum.reduce([u2, u3], u1, &MapSet.union/2), shadow}
+  end
+
+  defp rewrite_stmt(s, shadow, state, ref) do
+    {s, used} = rewrite(s, shadow, state, ref)
+    {s, used, shadow}
+  end
+
+  defp rewrite({:var, l, n} = node, shadow, state, ref) do
+    if MapSet.member?(state, n) and not MapSet.member?(shadow, n),
+      do: {ref.(l, n), MapSet.new([n])},
+      else: {node, MapSet.new()}
+  end
+
+  defp rewrite({:fn, l, params, {:arrow, e}}, shadow, state, ref) do
+    {e, used} = rewrite(e, MapSet.union(shadow, MapSet.new(params)), state, ref)
+    {{:fn, l, params, {:arrow, e}}, used}
+  end
+
+  defp rewrite({:fn, l, params, b}, shadow, state, ref) do
+    {b, used} = rewrite_block(b, MapSet.union(shadow, MapSet.new(params)), state, ref)
+    {{:fn, l, params, b}, used}
+  end
+
+  defp rewrite({:if, l, clauses, else_body}, shadow, state, ref) do
+    {clauses, used} =
+      Enum.map_reduce(clauses, MapSet.new(), fn {c, b}, used ->
+        {c, u1} = rewrite(c, shadow, state, ref)
+        {b, u2} = rewrite_block(b, shadow, state, ref)
+        {{c, b}, used |> MapSet.union(u1) |> MapSet.union(u2)}
+      end)
+
+    {else_body, u} =
+      if else_body, do: rewrite_block(else_body, shadow, state, ref), else: {nil, MapSet.new()}
+
+    {{:if, l, clauses, else_body}, MapSet.union(used, u)}
+  end
+
+  defp rewrite({:while, l, c, b}, shadow, state, ref) do
+    {c, u1} = rewrite(c, shadow, state, ref)
+    {b, u2} = rewrite_block(b, shadow, state, ref)
+    {{:while, l, c, b}, MapSet.union(u1, u2)}
+  end
+
+  defp rewrite(list, shadow, state, ref) when is_list(list) do
+    Enum.map_reduce(list, MapSet.new(), fn x, used ->
+      {x, u} = rewrite(x, shadow, state, ref)
+      {x, MapSet.union(used, u)}
+    end)
+  end
+
+  defp rewrite(tuple, shadow, state, ref) when is_tuple(tuple) do
+    {items, used} = tuple |> Tuple.to_list() |> rewrite(shadow, state, ref)
+    {List.to_tuple(items), used}
+  end
+
+  defp rewrite(other, _shadow, _state, _ref), do: {other, MapSet.new()}
+
+  defp drop_let({:let, l, [name], e}), do: {:assign, l, :=, {:var, l, name}, e}
+  defp drop_let({:let, l, names, e}), do: {:multi_assign, l, names, e}
+  defp drop_let(node), do: node
 
   defp to_methods({:dot_call, line, {:var, _, type}, name, [recv | args]}, %{calls: :methods})
        when type in @types,
@@ -151,6 +293,9 @@ defmodule Lang.Print do
   defp definition?(node), do: elem(node, 0) in [:fn_def, :actor, :on]
 
   defp stmt({:comment, _, text}, _ind, v), do: [marker(v), " ", text]
+
+  defp stmt({:multi_assign, _, names, e}, ind, v),
+    do: [Enum.join(names, ", "), " = ", expr(e, 0, ind, v)]
 
   defp stmt({:let, _, names, e}, ind, v),
     do: ["let ", Enum.join(names, ", "), " = ", expr(e, 0, ind, v)]
@@ -275,6 +420,7 @@ defmodule Lang.Print do
   defp expr({:lit, _, s}, _ind, _v), do: string(s)
   defp expr({:sym, _, name}, _ind, _v), do: [":", name]
   defp expr({:var, _, name}, _ind, _v), do: name
+  defp expr({:ivar, _, name}, _ind, _v), do: ["@", name]
 
   defp expr({:binop, _, op, l, r} = e, ind, v) do
     p = prec(e, v)

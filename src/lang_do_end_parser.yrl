@@ -17,7 +17,7 @@ int float string symbol ident
 'false' 'nil' 'and' 'or' 'not' 'is' 'do' 'end'
 '(' ')' '[' ']' '{' '}' '%{' ',' '.' ':' ';' '=' '+=' '-=' '*=' '/='
 '==' '!=' '<' '<=' '>' '>=' '+' '-' '*' '/' '%' '!' '&&' '||' '=>' '->'
-'..' '..=' nl comment.
+'..' '..=' '@' nl comment.
 
 Rootsymbol body.
 
@@ -36,6 +36,7 @@ hsep -> sep : nil.
 
 stmt -> 'let' names '=' expr : {'let', line('$1'), '$2', '$4'}.
 stmt -> expr assign_op expr : {assign, line('$2'), element(1, '$2'), '$1', '$3'}.
+stmt -> expr ',' exprs '=' expr : multi_assign('$1', '$3', '$5').
 stmt -> expr : '$1'.
 stmt -> comment : {comment, line('$1'), element(2, value('$1'))}.
 stmt -> 'while' expr hsep body 'end' : {while, line('$1'), '$2', '$4'}.
@@ -145,6 +146,7 @@ primary -> 'false' : {lit, line('$1'), false}.
 primary -> 'nil' : {lit, line('$1'), nil}.
 primary -> symbol : {sym, line('$1'), value('$1')}.
 primary -> ident : {var, line('$1'), value('$1')}.
+primary -> '@' ident : {ivar, line('$1'), value('$2')}.
 primary -> '(' expr ')' : '$2'.
 primary -> '(' ')' : {tuple, line('$1'), []}.
 primary -> '(' expr ',' ')' : {tuple, line('$1'), ['$2']}.
@@ -192,6 +194,15 @@ line(Token) -> element(2, Token).
 value({_, _, Value}) -> Value.
 
 binop({Op, Line}, Left, Right) -> {binop, Line, Op, Left, Right}.
+
+% Returns the statement `a, b = expr`, which unpacks a tuple into names.
+multi_assign(First, Rest, Expr) ->
+    Targets = [First | Rest],
+    Names = [N || {var, _, N} <- Targets],
+    case length(Names) =:= length(Targets) of
+        true -> {multi_assign, element(2, First), Names, Expr};
+        false -> return_error(element(2, First), "only names can be unpacked into")
+    end.
 
 call({dot, Line, Receiver, Name}, Args, _) -> {dot_call, Line, Receiver, Name, Args};
 call({sym, Line, Name}, Args, _) -> {msg, Line, Name, Args};

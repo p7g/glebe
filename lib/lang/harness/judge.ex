@@ -168,9 +168,7 @@ defmodule Lang.Harness.Judge do
     done.
 
     Actors: `actor Name(params)` defines an actor; `spawn(Name, args...)` \
-    starts one and returns a reference. Variables declared with `let` in \
-    the actor's body (and its parameters) are its state and persist between \
-    messages. The body runs as the actor's first turn: `spawn` waits for it, \
+    starts one and returns a reference. #{state_reference(variant)} The body runs as the actor's first turn: `spawn` waits for it, \
     and if it raises, `spawn` raises the same error and the actor never \
     exists. `on name(params)` is a handler: the message `#{msg(variant, "name", "a, b")}` \
     runs it with those arguments. A message is a tuple whose first element \
@@ -198,6 +196,18 @@ defmodule Lang.Harness.Judge do
     the epoch; `:after(seconds, ref, message)` sends `message` to `ref` \
     later); the owner (`:notify(title, text)`); a model provider.\
     """
+  end
+
+  defp state_reference(%{state: :let}) do
+    "Variables declared with `let` directly in the actor's body, and its parameters, are its state and persist between messages."
+  end
+
+  defp state_reference(%{state: :ivars}) do
+    "The actor's state is written `@name`, as in Ruby: the `@` variables its body assigns, which persist between messages. Assigning an `@` variable the body never assigns is an error. Handlers and functions see neither the actor's parameters nor the body's locals, so the body copies the ones they need (`@store = store`). Local variables need no declaration."
+  end
+
+  defp state_reference(%{state: :self}) do
+    "The actor's state is written `self.name`: the fields its body assigns, which persist between messages. Assigning a field the body never assigns is an error. Handlers and functions see neither the actor's parameters nor the body's locals, so the body copies the ones they need (`self.store = store`). `self` alone is the actor's reference."
   end
 
   defp calls_reference(%{calls: :methods}) do
