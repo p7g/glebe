@@ -128,6 +128,118 @@ defmodule Lang.Exercises do
       spec_only: []
     },
     %{
+      id: :age_labels,
+      kind: :change,
+      prompt: """
+      In the digest, mark each task's line with "stale" if the task has been \
+      open for more than 14 days, with "aging" if more than 7, and with \
+      nothing otherwise. Put the choice of label in a function `age_label` \
+      in the digest module that takes the age in days.\
+      """,
+      requires: [{"digest", "age_label"}],
+      criteria: [
+        "age_label returns \"stale\" for more than 14 days, \"aging\" for more than 7 up to 14, and no label (nil or an empty string) otherwise.",
+        "Exactly 7 days gets no label, and exactly 14 days gets \"aging\".",
+        "Each task's line in the digest shows its label when it has one, and is unchanged when it has none.",
+        "The rest of the digest's behavior is unchanged."
+      ],
+      spec_only: []
+    },
+    %{
+      id: :add_many,
+      kind: :change,
+      prompt: """
+      Add a handler `add_many` to TaskList that takes a list of titles and a \
+      list of tags, and adds a task with those tags for each title, in order. \
+      It stops at the first title that is empty after trimming: that title \
+      and every title after it are not added, and no error is raised. It \
+      returns the ids of the tasks it added.\
+      """,
+      requires: [{"tasks", "TaskList.add_many"}],
+      criteria: [
+        "Tasks are added in the order of the titles, each with the given tags cleaned as other tags are.",
+        "Adding stops at the first title that is empty after trimming; it and the titles after it aren't added.",
+        "No error is raised for the empty title.",
+        "Each added task gets its own id from next_id, is written to the store, and is dated by the clock, as add does.",
+        "It returns the list of the added tasks' ids, in order."
+      ],
+      spec_only: []
+    },
+    %{
+      id: :trim_done,
+      kind: :change,
+      prompt: """
+      Add a handler `trim_done` to TaskList that takes a number and deletes \
+      the oldest done tasks until at most that many done tasks remain. It \
+      returns how many tasks it deleted.\
+      """,
+      requires: [{"tasks", "TaskList.trim_done"}],
+      criteria: [
+        "Only done tasks are deleted, oldest first by \"created\".",
+        "Afterwards at most the given number of done tasks remain, and no more are deleted than needed.",
+        "Each deleted task is removed from the store and from the task list, as remove does.",
+        "It returns the number of tasks deleted.",
+        "When the given number is at or above the number of done tasks, nothing is deleted and it returns 0."
+      ],
+      spec_only: []
+    },
+    %{
+      id: :handler_error_question,
+      kind: :question,
+      prompt: """
+      Suppose that in TaskList's `add`, the store fails while the new task is \
+      being saved, so `save` raises an error. What does the caller of `add` \
+      see, what is `next_id` afterwards, and does the TaskList keep working?\
+      """,
+      requires: [],
+      criteria: [
+        "The caller of add gets the error the store raised, and no id.",
+        "Nothing in add or save catches the error."
+      ],
+      spec_only: [
+        "next_id goes back to the value it had before the message, because a failed turn's state changes are undone.",
+        "The TaskList keeps running and handles later messages normally."
+      ]
+    },
+    %{
+      id: :digest_error_question,
+      kind: :question,
+      prompt: """
+      Suppose the model gateway has already spent today's budget when the \
+      digest runs. What happens in the Daily actor, and does tomorrow's \
+      digest still go out?\
+      """,
+      requires: [],
+      criteria: [
+        "The gateway raises an error of kind \"budget\", which reaches the digest's call to the model.",
+        "run doesn't catch it, so no digest is sent to the owner today.",
+        "Tomorrow's run is still scheduled, because the message to the clock was sent before the call."
+      ],
+      spec_only: [
+        "The Daily actor survives the error and handles tomorrow's run.",
+        "last_digest keeps its previous value."
+      ]
+    },
+    %{
+      id: :spawn_error_question,
+      kind: :question,
+      prompt: """
+      Suppose the store fails while a new TaskList is loading its tasks, so \
+      `load` raises. What happens in App's `start`, and what state is App \
+      left in?\
+      """,
+      requires: [],
+      criteria: [
+        "Neither load, the TaskList, spawn_tasks nor start catches the error, so start fails.",
+        "The gateway and the digest are never spawned, because the task list is spawned first."
+      ],
+      spec_only: [
+        "spawn raises the error from the TaskList's body, and no TaskList exists afterwards.",
+        "App's state goes back to what it was before start: task_list, model and digest stay nil.",
+        "App keeps running and can handle later messages."
+      ]
+    },
+    %{
       id: :restart_question,
       kind: :question,
       prompt: """
