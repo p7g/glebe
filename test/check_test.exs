@@ -79,7 +79,7 @@ defmodule Lang.CheckTest do
   test "the hint for a bare symbol message uses the variant's form" do
     hint = fn id ->
       %{issues: [issue]} =
-        Check.run("let c = 1\nsend(c, :flush)", Variant.fetch!(id), context: :eval)
+        Check.run("let c = 1\nsend(c, :flush, nil)", Variant.fetch!(id), context: :eval)
 
       issue.message
     end
@@ -91,7 +91,7 @@ defmodule Lang.CheckTest do
 
   test "a message must be a tuple starting with a symbol" do
     assert categories("let c = 1\ncall(c, :get)", "braces/methods") == [:bare_symbol_message]
-    assert categories("let c = 1\nsend(c, \"get\")", "braces/methods") == [:message_form]
+    assert categories("let c = 1\nsend(c, \"get\", nil)", "braces/methods") == [:message_form]
     assert categories("let c = 1\ncall(c, (1, 2))", "braces/methods") == [:message_form]
   end
 

@@ -39,12 +39,12 @@ actor Daily {
 
   // Sends the first digest now, and one a day after that.
   on start() {
-    send(this, (:run,))
+    send(this, (:run,), nil)
   }
 
   // Sends today's digest and schedules tomorrow's.
   on run() {
-    send(this.clock, (:after, SECONDS_PER_DAY, this, (:run,)))
+    send(this.clock, (:after, SECONDS_PER_DAY, this, (:run,), nil), nil)
     let open = call(this.tasks, (:open, nil))
     if List.is_empty(open) {
       return
@@ -56,7 +56,7 @@ actor Daily {
       {"role": "user", "content": format_tasks(open, now)},
     ]
     let text = call(this.model, (:complete, messages, {"max_tokens": 400}), 60)
-    send(this.owner, (:notify, "Today's tasks", text))
+    send(this.owner, (:notify, "Today's tasks", text), nil)
     this.last_digest = text
   }
 

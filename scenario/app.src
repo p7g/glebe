@@ -28,14 +28,14 @@ actor App(store, clock, provider, owner) {
     task_list = spawn_tasks()
     model = spawn(Gateway.Metered, provider, clock, 2.0)
     digest = spawn(Digest.Daily, task_list, model, owner, clock)
-    send(digest, (:start,))
+    send(digest, (:start,), nil)
   }
 
   // Replaces the task list after it ends. Its tasks reload from the
   // store.
   on tasks_ended() {
     task_list = spawn_tasks()
-    send(digest, (:use_tasks, task_list))
+    send(digest, (:use_tasks, task_list), nil)
   }
 
   // Returns the references the owner's agent works with.

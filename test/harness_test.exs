@@ -11,7 +11,7 @@ defmodule Lang.HarnessTest do
   test "the system prompt includes the required reading only when asked" do
     refute Prompt.system() =~ "Required reading"
     assert Prompt.system(reading: true) =~ "# Required reading"
-    assert Prompt.system(reading: true) =~ "is logged for the actor's owner"
+    assert Prompt.system(reading: true) =~ "the host's error handler instead"
   end
 
   test "an answer's files are read with their code block tags" do

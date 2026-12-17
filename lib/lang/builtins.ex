@@ -71,7 +71,7 @@ defmodule Lang.Builtins do
     "spawn" => {:min, 1},
     "spawn_at" => {:min, 2},
     "call" => [2, 3],
-    "send" => [2],
+    "send" => [3],
     "monitor" => [2],
     "revocable" => [1],
     "describe" => [1],

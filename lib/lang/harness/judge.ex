@@ -165,9 +165,7 @@ defmodule Lang.Harness.Judge do
     and caught with try/catch/finally. An uncaught error ends the actor's \
     current turn: the actor's state goes back to what it was before the \
     message, but messages it already sent and calls it already made stay \
-    done. The actor keeps running and handles its next message. An error \
-    from a handler that `send` started has no caller; it is logged for the \
-    actor's owner.
+    done. The actor keeps running and handles its next message.
 
     #{actors_reference(variant)} `on name(params)` is a handler: the message `#{msg(variant, "name", "a, b")}` \
     runs it with those arguments. A message is a tuple whose first element \
@@ -179,8 +177,12 @@ defmodule Lang.Harness.Judge do
     inherits what remains of its caller's deadline and can only shorten it. \
     A call that misses its deadline raises an error of kind "timeout"; the \
     callee's work may still finish, and its result is dropped. Errors raised \
-    by the handler reach the caller as raised. `send(ref, message)` delivers \
-    a message and returns at once. `call(#{me(variant)}, ...)` raises deadlock. \
+    by the handler reach the caller as raised. `send(ref, message, on_error)` \
+    delivers a message and returns at once. If the handler raises, or the \
+    message can't be delivered, the runtime sends `on_error` back to the \
+    sender with the error appended as one more element; with `nil`, the \
+    error goes to the host's error handler instead and the sender never \
+    sees it. `call(#{me(variant)}, ...)` raises deadlock. \
     `monitor(ref, message)` sends `message` to the current actor when the \
     actor behind `ref` ends. An actor ends when nothing holds its \
     reference, when its owner ends, or when it exceeds its memory limit.
@@ -192,8 +194,8 @@ defmodule Lang.Harness.Judge do
     The host's references: a store (`:keys`, `:get(key)`, `:put(key, value)`, \
     `:delete(key)`, `:scope(prefix)` returns a store limited to that \
     prefix) whose writes are durable; a clock (`:now` returns seconds since \
-    the epoch; `:after(seconds, ref, message)` sends `message` to `ref` \
-    later); the owner (`:notify(title, text)`); a model provider.\
+    the epoch; `:after(seconds, ref, message, on_error)` sends `message` to \
+    `ref` later, as `send` would); the owner (`:notify(title, text)`); a model provider.\
     """
   end
 

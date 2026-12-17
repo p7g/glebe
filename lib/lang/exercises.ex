@@ -310,6 +310,23 @@ defmodule Lang.Exercises do
       ]
     },
     %{
+      id: :notify_error_question,
+      kind: :question,
+      prompt: """
+      Suppose the owner's `notify` handler raises an error when the digest \
+      sends today's digest. Does the Daily actor see the error, is \
+      `last_digest` updated, and where does the error go?\
+      """,
+      requires: [],
+      criteria: [
+        "run doesn't see the error: send returns at once, so run goes on and finishes.",
+        "last_digest is set to today's text, because run finishes without an error."
+      ],
+      spec_only: [
+        "The error goes to the host's error handler, because the send to the owner passes nil as its third argument. The Daily actor never receives it."
+      ]
+    },
+    %{
       id: :reading_question,
       kind: :question,
       prompt: """
