@@ -1,6 +1,9 @@
 # Naming
 
-The project has only a working name. Keep that name out of code, module
-names, docs and config: write "the language" instead. Where a tool needs a
-name (a Mix app name, say), define it in exactly one place and refer to it
-from there, so a rename touches one line.
+The language is called Glebe. Use `Glebe` as the top Elixir module and
+prefix every library module with it. Use `:glebe` as the Mix app name,
+`glebe_` as the prefix for Erlang modules (the lexer and parser), and
+`.glebe` as the source file extension.
+
+Keep the syntax experiments in `experiments/` under the `Experiments`
+prefix, so they never share a module name with the library.

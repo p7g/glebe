@@ -20,7 +20,7 @@ defmodule Experiments.MixProject do
 
   defp deps do
     [
-      {:lang, path: ".."}
+      {:glebe, path: ".."}
     ]
   end
 end

@@ -1,9 +1,9 @@
-defmodule Lang.MixProject do
+defmodule Glebe.MixProject do
   use Mix.Project
 
   def project do
     [
-      app: :lang,
+      app: :glebe,
       version: "0.1.0",
       elixir: "~> 1.18",
       compilers: [:leex, :yecc] ++ Mix.compilers(),

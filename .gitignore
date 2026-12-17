@@ -17,14 +17,13 @@ erl_crash.dump
 *.ez
 
 # Ignore package tarball (built via "mix hex.build").
-lang-*.tar
+glebe-*.tar
 
 # Temporary files, for example, from tests.
 /tmp/
 
 # Erlang sources generated from the .xrl and .yrl files.
-/src/lang_lexer.erl
-/src/lang_*_parser.erl
+/src/glebe_*.erl
 /experiments/src/experiments_*.erl
 
 # The experiments project's build output and trial results.
