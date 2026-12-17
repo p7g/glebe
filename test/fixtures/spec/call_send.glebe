@@ -1,0 +1,4 @@
+let n = call(c, (:inc, 1))                          // waits; returns 1 or raises
+send(store, (:put, k, v), (:save_failed, task_id))  // on an error: (:save_failed, task_id, error)
+send(audit, (:record, "inc"), nil)                  // on an error: only logged
+let r = call(search, (:query, terms), 120)          // deadline: 120 seconds

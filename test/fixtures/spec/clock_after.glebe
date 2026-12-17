@@ -1,0 +1,7 @@
+// clock.src
+fn after(clock, seconds, target, msg, on_error) {
+  send(clock, (:after, seconds, target, msg, on_error), nil)
+}
+
+// in the digest
+Clock.after(this.clock, SECONDS_PER_DAY, this, (:run,), (:run_failed,))

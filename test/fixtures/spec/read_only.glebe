@@ -1,0 +1,14 @@
+actor ReadOnly {
+  store = nil
+
+  on initialize(store) {
+    this.store = store
+  }
+
+  on get(key) {
+    return call(this.store, (:get, key))
+  }
+}
+
+let ro = spawn(ReadOnly)
+call(ro, (:initialize, store))

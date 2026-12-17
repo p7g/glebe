@@ -1,0 +1,112 @@
+defmodule Glebe.Builtins do
+  @moduledoc """
+  The names Glebe provides without an import: global functions, and
+  modules of functions on built-in types.
+
+  Arities are lists of the argument counts a function accepts.
+  """
+
+  @modules %{
+    "List" => %{
+      "push" => [2],
+      "pop" => [1],
+      "insert" => [3],
+      "remove_at" => [2],
+      "len" => [1],
+      "is_empty" => [1],
+      "first" => [1],
+      "last" => [1],
+      "contains" => [2],
+      "index_of" => [2],
+      "sort" => [1, 2],
+      "reverse" => [1],
+      "slice" => [3],
+      "concat" => [2],
+      "join" => [2],
+      "map" => [2],
+      "filter" => [2],
+      "find" => [2],
+      "any" => [2],
+      "all" => [2],
+      "count" => [2],
+      "reduce" => [3],
+      "sum" => [1],
+      "enumerate" => [1]
+    },
+    "Map" => %{
+      "get" => [2, 3],
+      "has" => [2],
+      "delete" => [2],
+      "keys" => [1],
+      "values" => [1],
+      "items" => [1],
+      "len" => [1],
+      "is_empty" => [1],
+      "merge" => [2]
+    },
+    "String" => %{
+      "len" => [1],
+      "is_empty" => [1],
+      "upper" => [1],
+      "lower" => [1],
+      "trim" => [1],
+      "split" => [2],
+      "contains" => [2],
+      "starts_with" => [2],
+      "ends_with" => [2],
+      "replace" => [3],
+      "slice" => [3],
+      "repeat" => [2]
+    },
+    "Int" => %{"div" => [2]},
+    "Tuple" => %{"len" => [1]},
+    "JSON" => %{"encode" => [1], "decode" => [1]}
+  }
+
+  @functions %{
+    "spawn" => [1, 2],
+    "spawn_at" => [2, 3],
+    "call" => [2, 3],
+    "send" => [3],
+    "monitor" => [2],
+    "revocable" => [1],
+    "describe" => [1],
+    "bindings" => [0],
+    "eval" => [2],
+    "exit" => [0],
+    "copy" => [1],
+    "type" => [1],
+    "inspect" => [1],
+    "string" => [1],
+    "int" => [1],
+    "float" => [1],
+    "min" => [2],
+    "max" => [2]
+  }
+
+  # Global functions that act on other actors. A migration runs with no
+  # references, so it can't use these.
+  @effects ~w(spawn spawn_at call send monitor revocable eval exit)
+
+  @doc """
+  Returns the arities of the global function `name`, or nil if there is
+  none.
+  """
+  def function(name), do: Map.get(@functions, name)
+
+  @doc """
+  Returns true when `module` is a built-in module.
+  """
+  def module?(module), do: Map.has_key?(@modules, module)
+
+  @doc """
+  Returns the arities of `module`'s function `name`, or nil if there is
+  none.
+  """
+  def function(module, name), do: @modules |> Map.get(module, %{}) |> Map.get(name)
+
+  @doc """
+  Returns true when the global function `name` acts on other actors.
+  """
+  def effect?(name), do: name in @effects
+end

@@ -1,0 +1,4 @@
+import "mail/client" as Mail
+
+let draft = Mail.compose(to, subject, body)
+let result = eval("call(counter, (:inc, 1))", {"counter": c})

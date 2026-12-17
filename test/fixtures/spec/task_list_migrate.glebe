@@ -1,0 +1,10 @@
+actor TaskList {
+  version 3
+  tasks = {}
+  next_id = 1
+  owner = nil
+
+  migrate(2, old, params) {
+    return {"tasks": old["tasks"], "next_id": old["next_id"], "owner": params["owner"]}
+  }
+}

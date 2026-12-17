@@ -1,0 +1,12 @@
+fn area(w, h) {
+  return w * h
+}
+
+let double = fn(x) => x * 2
+let lengths = List.map(words, String.len)
+
+let count = 0
+let inc = fn() { count = count + 1 }
+inc()
+inc()
+count      // 2

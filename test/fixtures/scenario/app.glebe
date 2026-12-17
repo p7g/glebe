@@ -1,0 +1,59 @@
+// The root of the application. The host spawns one App, calls its
+// initialize with the references below, then sends it :start().
+
+import "tasks"
+import "gateway"
+import "digest"
+
+// Starts the task list, the model gateway and the daily digest, and
+// restarts the task list if it ends.
+//
+// `store` is the application's store, `clock` its clock, `provider` the
+// model provider, and `owner` reaches the person who owns it.
+actor App {
+  store = nil
+  clock = nil
+  provider = nil
+  owner = nil
+  task_list = nil
+  model = nil
+  digest = nil
+
+  on initialize(store, clock, provider, owner) {
+    this.store = store
+    this.clock = clock
+    this.provider = provider
+    this.owner = owner
+  }
+
+  // Spawns a task list on its part of the store, and asks to be told
+  // when it ends.
+  fn spawn_tasks() {
+    let ref = spawn(Tasks.TaskList)
+    call(ref, (:initialize, call(this.store, (:scope, "tasks")), this.clock))
+    monitor(ref, (:tasks_ended,))
+    return ref
+  }
+
+  // Starts everything.
+  on start() {
+    this.task_list = spawn_tasks()
+    this.model = spawn(Gateway.Metered)
+    call(this.model, (:initialize, this.provider, this.clock, 2.0))
+    this.digest = spawn(Digest.Daily)
+    call(this.digest, (:initialize, this.task_list, this.model, this.owner, this.clock))
+    send(this.digest, (:start,), nil)
+  }
+
+  // Replaces the task list after it ends. Its tasks reload from the
+  // store.
+  on tasks_ended() {
+    this.task_list = spawn_tasks()
+    send(this.digest, (:use_tasks, this.task_list), nil)
+  }
+
+  // Returns the references the owner's agent works with.
+  on agent_bindings() {
+    return {"tasks": this.task_list, "model": this.model}
+  }
+}

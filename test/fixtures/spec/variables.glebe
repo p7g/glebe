@@ -1,0 +1,14 @@
+let xs = [1, 2, 3]
+let ys = xs
+List.push(xs, 4)              // ys is [1, 2, 3, 4] too: it is the same list
+
+for task in tasks {
+  task["done"] = true         // updates the maps in the list
+}
+
+fn add_tag(user, tag) {
+  List.push(user["tags"], tag) // the caller sees the change
+}
+
+send(worker, (:process, xs), nil)  // the worker gets a copy
+List.push(xs, 5)              // the worker's copy is unchanged
