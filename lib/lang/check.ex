@@ -105,12 +105,15 @@ defmodule Lang.Check do
     |> then(fn {sc, st} -> {sc, %{st | context: :module}} end)
   end
 
-  defp stmt(s, scopes, st, :actor) when elem(s, 0) not in [:let, :fn_def, :on, :comment] do
-    st =
-      issue(st, elem(s, 1), :actor_body, "an actor's body holds only let, functions and handlers")
-
+  # An actor's body runs when the actor is spawned, so it may hold any
+  # statement except `return`.
+  defp stmt({:return, line, _} = s, scopes, st, :actor) do
+    st = issue(st, line, :actor_body, "an actor's body can't return")
     stmt(s, scopes, st, :fn)
   end
+
+  defp stmt(s, scopes, st, :actor) when elem(s, 0) not in [:let, :fn_def, :on, :comment],
+    do: stmt(s, scopes, st, :fn)
 
   defp stmt({:let, _, names, e}, scopes, st, _where) do
     st = st |> expr(e, scopes) |> form(:let, "let")
@@ -173,8 +176,23 @@ defmodule Lang.Check do
 
   defp stmt({:actor, _, name, params, b}, scopes, st, _where) do
     scopes = declare(scopes, [name], :actor)
-    inner = declare([%{} | scopes], ["self" | params], :var)
-    {_inner, st} = body(b, inner, st, :actor)
+    inner = [%{} | scopes] |> declare(["self" | params], :var) |> then(&hoist(b, &1))
+
+    # The body's statements run in order, so each sees only the state
+    # declared before it. Functions and handlers run later, so they see all
+    # of the state, whatever its order.
+    state = for {:let, _, names, _} <- b, n <- names, do: n
+
+    {_inner, st} =
+      Enum.reduce(b, {inner, st}, fn s, {sc, st} ->
+        if elem(s, 0) in [:fn_def, :on] do
+          {_, st} = stmt(s, declare(sc, state, :var), st, :actor)
+          {sc, st}
+        else
+          stmt(s, sc, st, :actor)
+        end
+      end)
+
     {scopes, st}
   end
 

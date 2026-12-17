@@ -118,6 +118,36 @@ defmodule Lang.CheckTest do
     assert forms.let == %{"bare assignment" => 1, "let" => 1}
   end
 
+  test "an actor's body runs at spawn, in order, and can't return" do
+    source = """
+    actor Pool(size) {
+      if size < 1 {
+        raise {"kind": "invalid_input", "message": "empty pool"}
+      }
+      let workers = []
+      for i in 0..size {
+        List.push(workers, spawn_one(i))
+      }
+
+      fn spawn_one(i) {
+        return (i, next)
+      }
+
+      let next = 0
+      log(next)
+    }
+    """
+
+    assert categories(source, "braces/functions") == [:unknown_function]
+
+    assert categories(String.replace(source, "log(next)", "return next"), "braces/functions") ==
+             [:actor_body]
+
+    # A statement can't use state declared after it.
+    early = String.replace(source, "let workers = []", "let workers = [next]")
+    assert categories(early, "braces/functions") == [:unknown_name, :unknown_function]
+  end
+
   test "string interpolation is reported" do
     assert categories(~S(let s = "count: #{n}"), "braces/methods") == [:string_interpolation]
   end

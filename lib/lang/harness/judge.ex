@@ -170,7 +170,9 @@ defmodule Lang.Harness.Judge do
     Actors: `actor Name(params)` defines an actor; `spawn(Name, args...)` \
     starts one and returns a reference. Variables declared with `let` in \
     the actor's body (and its parameters) are its state and persist between \
-    messages. `on name(params)` is a handler: the message `#{msg(variant, "name", "a, b")}` \
+    messages. The body runs as the actor's first turn: `spawn` waits for it, \
+    and if it raises, `spawn` raises the same error and the actor never \
+    exists. `on name(params)` is a handler: the message `#{msg(variant, "name", "a, b")}` \
     runs it with those arguments. A message is a tuple whose first element \
     is a symbol naming the handler. An actor handles one message at a time, \
     each to completion. `self` is the current actor's reference.
