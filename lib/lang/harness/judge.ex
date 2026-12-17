@@ -56,7 +56,7 @@ defmodule Lang.Harness.Judge do
     with {:ok, reply} <-
            CLI.ask(model, message,
              system: @system,
-             json_schema: @schema,
+             json_schema: schema(exercise),
              effort: opts[:effort],
              dir: opts[:dir]
            ) do
@@ -65,6 +65,24 @@ defmodule Lang.Harness.Judge do
         nil -> {:error, "no structured output: #{String.slice(reply.text || "", 0, 500)}"}
       end
     end
+  end
+
+  # Returns the schema with each list of verdicts fixed at its number of
+  # criteria. Without the bounds, the judge sometimes adds a verdict for a
+  # criterion that doesn't exist.
+  defp schema(exercise) do
+    sized = fn n ->
+      %{
+        "type" => "array",
+        "items" => %{"$ref" => "#/$defs/verdict"},
+        "minItems" => n,
+        "maxItems" => n
+      }
+    end
+
+    @schema
+    |> put_in(["properties", "criteria"], sized.(length(exercise.criteria)))
+    |> put_in(["properties", "spec_only"], sized.(length(exercise.spec_only)))
   end
 
   @doc """

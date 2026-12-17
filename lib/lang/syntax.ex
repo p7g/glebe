@@ -68,8 +68,16 @@ defmodule Lang.Syntax do
         {:ok, body}
 
       {:error, {line, module, message}} ->
-        {:error, %{line: line, message: module.format_error(message) |> to_string()}}
+        {:error, %{line: line, message: readable(module.format_error(message))}}
     end
+  end
+
+  # yecc prints a token's binary value as Erlang source, such as
+  # <<"error">>. Print the text alone.
+  defp readable(message) do
+    message
+    |> to_string()
+    |> String.replace(~r/<<"((?:[^"\\]|\\.)*)">>/, "\\1")
   end
 
   @doc """

@@ -4,13 +4,16 @@ defmodule Lang.Harness.Answer do
   """
 
   # A line that names a file: a markdown heading, a bold line or a bare
-  # line, holding only the file name, optionally in backticks.
+  # line, holding only the file name, optionally in backticks. A heading
+  # or bold line may leave out the extension.
   @name_line ~r/^\s*(?:\#{1,6}\s*|\*\*)?`?([A-Za-z0-9_\/]+)\.src`?(?:\*\*)?:?\s*$/
+  @bare_name_line ~r/^\s*(?:\#{1,6}\s*`?([a-z0-9_]+)`?|\*\*`?([a-z0-9_]+)`?\*\*)\s*$/
 
   @doc """
   Returns the files in `text`.
 
-  A file is a line naming `name.src` followed by a fenced code block. The
+  A file is a line naming `name.src` (or a heading naming `name`) followed
+  by a fenced code block. The
   result is a map with:
 
     * `:files` - a list of `%{module, source, fence}`, where `fence` is the
@@ -38,6 +41,9 @@ defmodule Lang.Harness.Answer do
 
       match = Regex.run(@name_line, line) ->
         walk(rest, Enum.at(match, 1), acc)
+
+      match = Regex.run(@bare_name_line, line) ->
+        walk(rest, match |> tl() |> Enum.find(&(&1 != "")), acc)
 
       String.trim(line) == "" ->
         walk(rest, name, acc)

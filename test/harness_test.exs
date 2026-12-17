@@ -23,6 +23,12 @@ defmodule Lang.HarnessTest do
     let y = 2
     ```
 
+    ## pool
+
+    ```
+    let p = 3
+    ```
+
     Some notes, then a stray block:
 
     ```
@@ -33,7 +39,8 @@ defmodule Lang.HarnessTest do
     assert Answer.parse(text) == %{
              files: [
                %{module: "tasks", source: "let x = 1\n", fence: "ruby"},
-               %{module: "limits", source: "let y = 2\n", fence: ""}
+               %{module: "limits", source: "let y = 2\n", fence: ""},
+               %{module: "pool", source: "let p = 3\n", fence: ""}
              ],
              stray_blocks: 1
            }

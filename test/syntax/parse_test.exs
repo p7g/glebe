@@ -195,4 +195,9 @@ defmodule Lang.SyntaxTest do
 
     assert message =~ "do"
   end
+
+  test "a syntax error prints a token's text without Erlang quoting" do
+    {:error, %{message: message}} = Lang.Syntax.parse("try\n  x\nrescue error\n  y\nend", :do_end)
+    assert message == "syntax error before: error"
+  end
 end
