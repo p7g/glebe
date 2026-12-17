@@ -79,7 +79,8 @@ defmodule Lang.Print do
   # is written `@x` or `self.x`. The body assigns the state, and copies the
   # parameters that functions and handlers use, as Ruby's `initialize`
   # does. Lines are 0 for the copies, which have no place in the source.
-  defp to_state({:actor, l, name, params, b}, %{state: written}) when written != :let do
+  defp to_state({:actor, l, name, params, b}, %{state: written})
+       when written in [:ivars, :self] do
     ref =
       case written do
         :ivars -> fn line, n -> {:ivar, line, n} end
@@ -292,6 +293,7 @@ defmodule Lang.Print do
 
   defp definition?(node), do: elem(node, 0) in [:fn_def, :actor, :on]
 
+  defp stmt({:comment, _, ""}, _ind, v), do: marker(v)
   defp stmt({:comment, _, text}, _ind, v), do: [marker(v), " ", text]
 
   defp stmt({:multi_assign, _, names, e}, ind, v),

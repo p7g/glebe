@@ -6,19 +6,31 @@ defmodule Lang.Scenario do
   canonical variant (`braces/functions`). Each module's name is its file
   name without the `.src` extension, and other modules import it by that
   name.
+
+  Variants whose actors declare fields and are set up by an `initialize`
+  handler (state `:this`) read the same application from
+  `scenario_fields/`, because no conversion turns code that runs in an
+  actor's body into a handler.
   """
 
   alias Lang.{Check, Print, Syntax, Variant}
 
   @dir Path.expand("../../scenario", __DIR__)
+  @fields_dir Path.expand("../../scenario_fields", __DIR__)
   @canonical "braces/functions"
 
   @doc """
-  Returns the scenario's modules, sorted by name. Each is a map with
+  Returns the scenario's modules, sorted by name, from `dir` or for a
+  variant. Each is a map with
   `:name`, `:body` (its syntax tree) and `:blank_lines`. Raises if a module
   doesn't parse.
   """
-  def modules(dir \\ @dir) do
+  def modules(dir \\ @dir)
+
+  def modules(%Variant{state: :this}), do: modules(@fields_dir)
+  def modules(%Variant{}), do: modules(@dir)
+
+  def modules(dir) do
     for path <- dir |> Path.join("*.src") |> Path.wildcard() |> Enum.sort() do
       source = File.read!(path)
 

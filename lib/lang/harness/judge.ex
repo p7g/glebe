@@ -145,7 +145,7 @@ defmodule Lang.Harness.Judge do
     """
     A procedural language with actors. Inside an actor, lists and maps are \
     mutable and shared by reference, as in Python. Anything sent to another \
-    actor (message arguments, replies, spawn arguments) is deep-copied; \
+    actor (#{copied(variant)}) is deep-copied; \
     references to actors are not copied and keep naming the same actor.
 
     Values: nil, booleans, integers, floats, immutable strings, symbols \
@@ -165,15 +165,14 @@ defmodule Lang.Harness.Judge do
     and caught with try/catch/finally. An uncaught error ends the actor's \
     current turn: the actor's state goes back to what it was before the \
     message, but messages it already sent and calls it already made stay \
-    done.
+    done. The actor keeps running and handles its next message. An error \
+    from a handler that `send` started has no caller; it is logged for the \
+    actor's owner.
 
-    Actors: `actor Name(params)` defines an actor; `spawn(Name, args...)` \
-    starts one and returns a reference. #{state_reference(variant)} The body runs as the actor's first turn: `spawn` waits for it, \
-    and if it raises, `spawn` raises the same error and the actor never \
-    exists. `on name(params)` is a handler: the message `#{msg(variant, "name", "a, b")}` \
+    #{actors_reference(variant)} `on name(params)` is a handler: the message `#{msg(variant, "name", "a, b")}` \
     runs it with those arguments. A message is a tuple whose first element \
     is a symbol naming the handler. An actor handles one message at a time, \
-    each to completion. `self` is the current actor's reference.
+    each to completion. `#{me(variant)}` is the current actor's reference.
 
     `call(ref, message, seconds)` sends a message and waits for the \
     handler's result; the deadline in seconds is optional. A nested call \
@@ -181,7 +180,7 @@ defmodule Lang.Harness.Judge do
     A call that misses its deadline raises an error of kind "timeout"; the \
     callee's work may still finish, and its result is dropped. Errors raised \
     by the handler reach the caller as raised. `send(ref, message)` delivers \
-    a message and returns at once. `call(self, ...)` raises deadlock. \
+    a message and returns at once. `call(#{me(variant)}, ...)` raises deadlock. \
     `monitor(ref, message)` sends `message` to the current actor when the \
     actor behind `ref` ends. An actor ends when nothing holds its \
     reference, when its owner ends, or when it exceeds its memory limit.
@@ -197,6 +196,20 @@ defmodule Lang.Harness.Judge do
     later); the owner (`:notify(title, text)`); a model provider.\
     """
   end
+
+  defp actors_reference(%{state: :this}) do
+    "Actors: `actor Name { ... }` defines an actor. Its body declares fields with literal initial values (`count = 0`, `store = nil`), `fn` helpers and `on` handlers, and runs no code. Handlers and helpers read and assign fields as `this.name`; a bare name is never a field, and using an undeclared field is an error. `spawn(Name)` starts an actor and returns its reference at once, running no code in it; its fields hold their declared values. Setup is an ordinary handler the spawner calls next, by convention `initialize`, so an error in setup reaches the caller of that `call`."
+  end
+
+  defp actors_reference(variant) do
+    "Actors: `actor Name(params)` defines an actor; `spawn(Name, args...)` starts one and returns a reference. #{state_reference(variant)} The body runs as the actor's first turn: `spawn` waits for it, and if it raises, `spawn` raises the same error and the actor never exists."
+  end
+
+  defp copied(%{state: :this}), do: "message arguments, replies"
+  defp copied(_variant), do: "message arguments, replies, spawn arguments"
+
+  defp me(%{state: :this}), do: "this"
+  defp me(_variant), do: "self"
 
   defp state_reference(%{state: :let}) do
     "Variables declared with `let` directly in the actor's body, and its parameters, are its state and persist between messages."

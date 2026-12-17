@@ -36,7 +36,8 @@ defmodule Lang.Variant do
              tuples: :braces
            }),
            Map.merge(@base, %{style: :do_end, calls: :methods, messages: :tuples, state: :ivars}),
-           Map.merge(@base, %{style: :braces, calls: :methods, messages: :tuples, state: :self})
+           Map.merge(@base, %{style: :braces, calls: :methods, messages: :tuples, state: :self}),
+           Map.merge(@base, %{style: :braces, calls: :methods, messages: :tuples, state: :this})
          ]
 
   @doc """

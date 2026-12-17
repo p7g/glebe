@@ -1,0 +1,72 @@
+// The daily digest: once a day, a model summarizes the open tasks and
+// the summary goes to the owner.
+
+let SECONDS_PER_DAY = 86400
+
+let INSTRUCTIONS = "Summarize this to-do list in under 150 words. Group related tasks, and point out any task open for more than a week."
+
+// Returns `tasks` as a numbered list, one task per line, with each task's
+// age in days and its tags.
+fn format_tasks(tasks, now) {
+  let lines = []
+  for i, task in List.enumerate(tasks) {
+    let age = int((now - task["created"]) / SECONDS_PER_DAY)
+    let line = string(i + 1) + ". " + task["title"]
+    line += " (" + string(age) + " days old"
+    if !List.is_empty(task["tags"]) {
+      line += "; " + List.join(task["tags"], ", ")
+    }
+    List.push(lines, line + ")")
+  }
+  return List.join(lines, "\n")
+}
+
+// Sends `owner` a digest of the open tasks in `tasks` once a day, written
+// by `model`.
+actor Daily {
+  tasks = nil
+  model = nil
+  owner = nil
+  clock = nil
+  last_digest = nil
+
+  on initialize(tasks, model, owner, clock) {
+    this.tasks = tasks
+    this.model = model
+    this.owner = owner
+    this.clock = clock
+  }
+
+  // Sends the first digest now, and one a day after that.
+  on start() {
+    send(this, (:run,))
+  }
+
+  // Sends today's digest and schedules tomorrow's.
+  on run() {
+    send(this.clock, (:after, SECONDS_PER_DAY, this, (:run,)))
+    let open = call(this.tasks, (:open, nil))
+    if List.is_empty(open) {
+      return
+    }
+
+    let now = call(this.clock, (:now,))
+    let messages = [
+      {"role": "system", "content": INSTRUCTIONS},
+      {"role": "user", "content": format_tasks(open, now)},
+    ]
+    let text = call(this.model, (:complete, messages, {"max_tokens": 400}), 60)
+    send(this.owner, (:notify, "Today's tasks", text))
+    this.last_digest = text
+  }
+
+  // Replaces the task list the digest reads from.
+  on use_tasks(ref) {
+    this.tasks = ref
+  }
+
+  // Returns the last digest sent, or nil if none was.
+  on last() {
+    return this.last_digest
+  }
+}

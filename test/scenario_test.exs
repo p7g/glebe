@@ -3,20 +3,21 @@ defmodule Lang.ScenarioTest do
 
   alias Lang.{Check, Scenario, Variant}
 
-  setup_all do
-    modules = Scenario.modules()
-    {:ok, modules: modules, exports: Scenario.exports(modules)}
-  end
-
-  test "the scenario has its modules", %{modules: modules} do
-    assert Enum.map(modules, & &1.name) == ["app", "digest", "gateway", "tasks"]
+  test "both scenarios have the same modules" do
+    for variant <- [Variant.fetch!("braces/functions"), Variant.fetch!("braces/methods/this")] do
+      names = variant |> Scenario.modules() |> Enum.map(& &1.name)
+      assert names == ["app", "digest", "gateway", "tasks"]
+    end
   end
 
   for variant <- Variant.all() do
     @variant variant
-    test "#{variant.id} renders the scenario without issues", ctx do
-      for {name, source} <- Scenario.render(ctx.modules, @variant) do
-        %{issues: issues, forms: forms} = Check.run(source, @variant, modules: ctx.exports)
+    test "#{variant.id} renders the scenario without issues" do
+      modules = Scenario.modules(@variant)
+      exports = Scenario.exports(modules)
+
+      for {name, source} <- Scenario.render(modules, @variant) do
+        %{issues: issues, forms: forms} = Check.run(source, @variant, modules: exports)
         assert issues == [], "#{name}:\n#{inspect(issues, pretty: true)}\n\n#{source}"
         assert Lang.Syntax.Forms.mixed(forms) == [], "#{name}: #{inspect(forms)}"
       end

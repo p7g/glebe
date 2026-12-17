@@ -240,6 +240,25 @@ defmodule Lang.Exercises do
       ]
     },
     %{
+      id: :setup_error_question,
+      kind: :question,
+      prompt: """
+      Suppose the store fails while a new TaskList is loading its tasks, so \
+      `load` raises. What happens in App's `start`, and what state is App \
+      left in?\
+      """,
+      requires: [],
+      criteria: [
+        "Neither load, TaskList's initialize, spawn_tasks nor start catches the error, so start fails.",
+        "The gateway and the digest are never spawned, because the task list is set up first."
+      ],
+      spec_only: [
+        "The call to the TaskList's initialize raises the error from load. The TaskList exists, but its fields keep their declared values because the failed turn is undone.",
+        "App's state goes back to what it was before start: task_list, model and digest stay nil.",
+        "App keeps running and can handle later messages."
+      ]
+    },
+    %{
       id: :restart_question,
       kind: :question,
       prompt: """

@@ -19,12 +19,14 @@ defmodule Lang.Harness do
   a map ready to encode as JSON.
 
   Options: `:attempts` (#{@defaults[:attempts]}), `:effort` (#{@defaults[:effort]}),
-  `:judge` (the judge's model, #{@defaults[:judge]}), and `:modules` (the
-  scenario, by default `Lang.Scenario.modules/0`).
+  `:judge` (the judge's model, #{@defaults[:judge]}), `:modules` (the
+  scenario, by default `Lang.Scenario.modules(variant)`), and `:reading`
+  (whether the system prompt includes the required reading, by default
+  false).
   """
   def trial(model, %Variant{} = variant, exercise, opts \\ []) do
     opts = Keyword.merge(@defaults, opts)
-    modules = Keyword.get_lazy(opts, :modules, &Scenario.modules/0)
+    modules = Keyword.get_lazy(opts, :modules, fn -> Scenario.modules(variant) end)
     files = Scenario.render(modules, variant)
     dir = empty_dir()
 
@@ -54,6 +56,7 @@ defmodule Lang.Harness do
         kind: exercise.kind,
         effort: opts[:effort],
         judge_model: opts[:judge],
+        reading: Keyword.get(opts, :reading, false),
         attempts: Enum.map(attempts, &encodable/1),
         passed_mechanically:
           exercise.kind == :question or (final[:grade] != nil and final.grade.problems == []),
@@ -70,7 +73,12 @@ defmodule Lang.Harness do
   defp converse(model, variant, exercise, files, modules, dir, opts) do
     session = CLI.uuid()
     first = Prompt.first(files, exercise)
-    ask_opts = [system: Prompt.system(), effort: opts[:effort], dir: dir]
+
+    ask_opts = [
+      system: Prompt.system(reading: Keyword.get(opts, :reading, false)),
+      effort: opts[:effort],
+      dir: dir
+    ]
 
     Enum.reduce_while(1..opts[:attempts], {[], first}, fn n, {done, message} ->
       session_opts = if n == 1, do: [session_id: session], else: [resume: session]

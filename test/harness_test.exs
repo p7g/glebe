@@ -8,6 +8,12 @@ defmodule Lang.HarnessTest do
     {:ok, modules: Scenario.modules()}
   end
 
+  test "the system prompt includes the required reading only when asked" do
+    refute Prompt.system() =~ "Required reading"
+    assert Prompt.system(reading: true) =~ "# Required reading"
+    assert Prompt.system(reading: true) =~ "is logged for the actor's owner"
+  end
+
   test "an answer's files are read with their code block tags" do
     text = """
     Here is the change.
@@ -141,6 +147,8 @@ defmodule Lang.HarnessTest do
     assert shorthand =~ ":name(a, b), short for (:name, a, b)"
     assert Judge.reference(Variant.fetch!("do_end/methods/ivars")) =~ "written `@name`"
     assert Judge.reference(Variant.fetch!("braces/methods/self")) =~ "written `self.name`"
+    assert Judge.reference(Variant.fetch!("braces/methods/this")) =~ "as `this.name`"
+    refute Judge.reference(Variant.fetch!("braces/methods/this")) =~ "spawn` waits"
   end
 
   test "the judge sees criteria and spec_only criteria numbered" do

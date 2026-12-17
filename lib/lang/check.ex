@@ -126,8 +126,14 @@ defmodule Lang.Check do
   defp stmt(s, scopes, st, :actor) when elem(s, 0) not in [:let, :fn_def, :on, :comment],
     do: stmt(s, scopes, st, :fn)
 
-  defp stmt({:let, _, names, e}, scopes, st, _where) do
+  defp stmt({:let, line, names, e}, scopes, st, where) do
     st = st |> expr(e, scopes) |> form(:let, "let")
+
+    st =
+      if where == :top and st.variant.state == :this and not literal?(e),
+        do: issue(st, line, :module_constant, "a module's constants must be literals"),
+        else: st
+
     {declare(scopes, names, :var), st}
   end
 
@@ -148,11 +154,22 @@ defmodule Lang.Check do
       {:dot, l, {:var, _, "self"}, name} ->
         {scopes, state_ref(st, l, name, :self)}
 
+      {:dot, l, {:var, _, "this"}, name} ->
+        {scopes, state_ref(st, l, name, :this)}
+
       {:var, _, name} ->
         cond do
-          lookup(scopes, name) != nil -> {scopes, st}
-          op == := -> {declare(scopes, [name], :var), form(st, :let, "bare assignment")}
-          true -> {scopes, issue(st, line, :unknown_name, "#{name} is not defined")}
+          lookup(scopes, name) != nil ->
+            {scopes, st}
+
+          st.variant.state == :this and MapSet.member?(st.actor_locals, name) ->
+            {scopes, issue(st, line, :handler_scope, "#{name} is a field; write this.#{name}")}
+
+          op == := ->
+            {declare(scopes, [name], :var), form(st, :let, "bare assignment")}
+
+          true ->
+            {scopes, issue(st, line, :unknown_name, "#{name} is not defined")}
         end
 
       {:index, _, x, i} ->
@@ -200,8 +217,59 @@ defmodule Lang.Check do
 
   # With state written `@x` or `self.x`, the body sees the parameters and
   # its own locals, and functions and handlers see neither.
+  # With fields declared in the body and written `this.x`, the body holds
+  # only field declarations, functions and handlers, and runs no code.
+  defp stmt({:actor, line, name, params, b}, scopes, %{variant: %{state: :this}} = st, _where) do
+    scopes = declare(scopes, [name], :actor)
+    inner = [%{} | scopes] |> declare(["this"], :var) |> then(&hoist(b, &1))
+
+    st =
+      if params == [],
+        do: st,
+        else:
+          issue(
+            st,
+            line,
+            :actor_body,
+            "an actor takes no parameters; pass setup values to a handler such as initialize"
+          )
+
+    fields = for {:assign, _, :=, {:var, _, n}, _} <- b, do: n
+    saved = {st.actor_state, st.actor_locals}
+    st = %{st | actor_state: MapSet.new(fields), actor_locals: MapSet.new(fields)}
+
+    st =
+      Enum.reduce(b, st, fn
+        {kind, _, _, _, _} = s, st when kind in [:fn_def, :on] ->
+          {_, st} = stmt(s, inner, st, :actor)
+          st
+
+        {:comment, _, _}, st ->
+          st
+
+        {:assign, l, :=, {:var, _, _}, e}, st ->
+          if literal?(e),
+            do: st,
+            else: issue(st, l, :actor_body, "a field's initial value must be a literal")
+
+        {:let, l, _, _}, st ->
+          issue(st, l, :actor_body, "declare a field as name = value, without let")
+
+        s, st ->
+          issue(
+            st,
+            elem(s, 1),
+            :actor_body,
+            "an actor's body only declares fields, functions and handlers"
+          )
+      end)
+
+    {state, locals} = saved
+    {scopes, %{st | actor_state: state, actor_locals: locals}}
+  end
+
   defp stmt({:actor, _, name, params, b}, scopes, %{variant: %{state: written}} = st, _where)
-       when written != :let do
+       when written in [:ivars, :self] do
     scopes = declare(scopes, [name], :actor)
     outer = [%{} | scopes] |> declare(["self"], :var) |> then(&hoist(b, &1))
     inner = declare([%{} | outer], params, :var)
@@ -326,7 +394,12 @@ defmodule Lang.Check do
   # Checks a use of actor state written `@name` (`written` is `:ivars`) or
   # `self.name` (`:self`).
   defp state_ref(st, line, name, written) do
-    shown = if written == :ivars, do: "@#{name}", else: "self.#{name}"
+    shown =
+      case written do
+        :ivars -> "@#{name}"
+        :self -> "self.#{name}"
+        :this -> "this.#{name}"
+      end
 
     cond do
       st.variant.state != written ->
@@ -339,7 +412,8 @@ defmodule Lang.Check do
         st
 
       true ->
-        issue(st, line, :unknown_state, "#{shown} is never assigned in the actor's body")
+        what = if written == :this, do: "declared", else: "assigned"
+        issue(st, line, :unknown_state, "#{shown} is never #{what} in the actor's body")
     end
   end
 
@@ -348,6 +422,18 @@ defmodule Lang.Check do
 
   defp state_hint(%{state: :ivars}, name), do: "actor state is written @#{name}"
   defp state_hint(%{state: :self}, name), do: "actor state is written self.#{name}"
+  defp state_hint(%{state: :this}, name), do: "actor state is written this.#{name}"
+
+  # Returns whether `e` is a literal: a constant, or a list, tuple or map of
+  # literals.
+  defp literal?({kind, _, _}) when kind in [:lit, :sym], do: true
+  defp literal?({:unop, _, :-, {:lit, _, n}}) when is_number(n), do: true
+  defp literal?({kind, _, items}) when kind in [:list, :tuple], do: Enum.all?(items, &literal?/1)
+
+  defp literal?({:map, _, pairs}),
+    do: Enum.all?(pairs, fn {k, v} -> literal?(k) and literal?(v) end)
+
+  defp literal?(_e), do: false
 
   # Returns the name `import "path"` binds: the last segment in CamelCase,
   # so "mail/task_list" binds TaskList.
@@ -437,6 +523,9 @@ defmodule Lang.Check do
       lookup(scopes, name) != nil ->
         st
 
+      MapSet.member?(st.actor_locals, name) and st.variant.state == :this ->
+        issue(st, line, :handler_scope, "#{name} is a field; write this.#{name}")
+
       MapSet.member?(st.actor_locals, name) ->
         shown = if st.variant.state == :ivars, do: "@#{name}", else: "self.#{name}"
 
@@ -456,6 +545,9 @@ defmodule Lang.Check do
 
   defp expr(st, {:dot, line, {:var, _, "self"}, name}, _scopes),
     do: state_ref(st, line, name, :self)
+
+  defp expr(st, {:dot, line, {:var, _, "this"}, name}, _scopes),
+    do: state_ref(st, line, name, :this)
 
   defp expr(st, {:tuple, line, items}, scopes) do
     st = exprs(st, items, scopes)
@@ -569,7 +661,10 @@ defmodule Lang.Check do
         arity(st, line, name, spec, length(args))
 
       {:global, spec} ->
-        st |> arity(line, name, spec, length(args)) |> message_arg(name, args)
+        st
+        |> arity(line, name, spec, length(args))
+        |> message_arg(name, args)
+        |> spawn_args(line, name, args)
 
       :var ->
         st
@@ -728,6 +823,17 @@ defmodule Lang.Check do
   end
 
   defp message_arg(st, _name, _args), do: st
+
+  defp spawn_args(%{variant: %{state: :this}} = st, line, "spawn", [_def, _ | _]),
+    do:
+      issue(
+        st,
+        line,
+        :spawn_args,
+        "spawn takes only the definition; pass setup values to a handler such as initialize"
+      )
+
+  defp spawn_args(st, _line, _name, _args), do: st
 
   defp nullary(%{tuples: :braces}, n), do: "{:#{n}}"
   defp nullary(%{messages: :shorthand}, n), do: ":#{n}() or (:#{n},)"

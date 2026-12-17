@@ -3,18 +3,30 @@ defmodule Lang.Harness.Prompt do
   Builds the messages a model under test receives.
 
   Every variant gets the same wording; only the rendered scenario differs.
-  The model gets no description of the language.
+  The model gets no description of the language, except the required
+  reading when a trial asks for it.
   """
+
+  alias Lang.Harness.Reading
 
   @system """
   You work on a codebase written in a small programming language. The only \
   documentation is the code itself.\
   """
 
-  @doc """
-  Returns the system prompt.
+  @system_with_reading """
+  You work on a codebase written in a small programming language. The only \
+  documentation is the code itself and the required reading below.
+
+  #{Reading.text()}\
   """
-  def system, do: @system
+
+  @doc """
+  Returns the system prompt. With `reading: true`, it includes the required
+  reading (see `Lang.Harness.Reading`).
+  """
+  def system(opts \\ []),
+    do: if(Keyword.get(opts, :reading, false), do: @system_with_reading, else: @system)
 
   @doc """
   Returns the first message of a trial: the scenario's files as `files`

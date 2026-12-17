@@ -10,10 +10,41 @@ defmodule Lang.CheckTest do
     Enum.map(issues, & &1.category)
   end
 
-  test "there are eleven variants with distinct ids" do
+  test "fields written this.x are declared with literals and set up by a handler" do
+    v = Variant.fetch!("braces/methods/this")
+
+    source = """
+    actor A(x) {
+      count = 0
+      bad = len(x)
+      let y = 1
+
+      on inc(by) {
+        count = by
+        this.cont += by
+        self.count = 1
+        let r = spawn(A, 1)
+        return this.count
+      }
+    }
+    """
+
+    assert Enum.map(Check.run(source, v).issues, & &1.category) == [
+             :actor_body,
+             :actor_body,
+             :actor_body,
+             :handler_scope,
+             :unknown_state,
+             :state_syntax,
+             :spawn_args
+           ]
+  end
+
+  test "there are twelve variants with distinct ids" do
     ids = Enum.map(Variant.all(), & &1.id)
-    assert length(ids) == 11
-    assert length(Enum.uniq(ids)) == 11
+    assert length(ids) == 12
+    assert length(Enum.uniq(ids)) == 12
+    assert "braces/methods/this" in ids
     assert "do_end/methods/ivars" in ids
     assert "braces/methods/self" in ids
     assert "do_end/functions/curly" in ids

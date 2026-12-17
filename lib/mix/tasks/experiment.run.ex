@@ -20,7 +20,7 @@ defmodule Mix.Tasks.Experiment.Run do
 
   use Mix.Task
 
-  alias Lang.{Exercises, Harness, Scenario, Variant}
+  alias Lang.{Exercises, Harness, Variant}
 
   @switches [
     run: :string,
@@ -31,7 +31,8 @@ defmodule Mix.Tasks.Experiment.Run do
     concurrency: :integer,
     effort: :string,
     judge: :string,
-    attempts: :integer
+    attempts: :integer,
+    reading: :boolean
   ]
 
   @impl true
@@ -51,10 +52,7 @@ defmodule Mix.Tasks.Experiment.Run do
         &Exercises.fetch!(String.to_existing_atom(&1))
       )
 
-    trial_opts =
-      opts
-      |> Keyword.take([:effort, :judge, :attempts])
-      |> Keyword.put(:modules, Scenario.modules())
+    trial_opts = Keyword.take(opts, [:effort, :judge, :attempts, :reading])
 
     trials =
       for rep <- 1..(opts[:reps] || 1), v <- variants, e <- exercises do
