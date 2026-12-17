@@ -25,6 +25,9 @@ lang-*.tar
 # Erlang sources generated from the .xrl and .yrl files.
 /src/lang_lexer.erl
 /src/lang_*_parser.erl
+/experiments/src/experiments_*.erl
 
-# Results of experiment runs.
-/runs/
+# The experiments project's build output and trial results.
+/experiments/_build/
+/experiments/deps/
+/experiments/runs/
