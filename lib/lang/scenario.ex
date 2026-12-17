@@ -1,0 +1,51 @@
+defmodule Lang.Scenario do
+  @moduledoc """
+  The scenario code models read and change.
+
+  The scenario is a set of modules in `scenario/`, written once in the
+  canonical variant (`braces/functions`). Each module's name is its file
+  name without the `.src` extension, and other modules import it by that
+  name.
+  """
+
+  alias Lang.{Check, Print, Syntax, Variant}
+
+  @dir Path.expand("../../scenario", __DIR__)
+  @canonical "braces/functions"
+
+  @doc """
+  Returns the scenario's modules, sorted by name. Each is a map with
+  `:name`, `:body` (its syntax tree) and `:blank_lines`. Raises if a module
+  doesn't parse.
+  """
+  def modules(dir \\ @dir) do
+    for path <- dir |> Path.join("*.src") |> Path.wildcard() |> Enum.sort() do
+      source = File.read!(path)
+
+      case Syntax.parse(source, Variant.fetch!(@canonical).style) do
+        {:ok, body} ->
+          %{
+            name: Path.basename(path, ".src"),
+            body: body,
+            blank_lines: Syntax.blank_lines(source)
+          }
+
+        {:error, e} ->
+          raise "#{path}:#{e.line}: #{e.message}"
+      end
+    end
+  end
+
+  @doc """
+  Returns what each module exports, keyed by import path, in the form the
+  checker's `:modules` option takes.
+  """
+  def exports(modules), do: Map.new(modules, &{&1.name, Check.exports(&1.body)})
+
+  @doc """
+  Returns each module's source in `variant`, as `{name, source}` pairs.
+  """
+  def render(modules, variant) do
+    Enum.map(modules, &{&1.name, Print.render(&1.body, variant, blank_lines: &1.blank_lines)})
+  end
+end

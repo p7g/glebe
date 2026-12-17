@@ -202,6 +202,23 @@ defmodule Lang.Check do
 
   defp stmt(e, scopes, st, _where), do: {scopes, expr(st, e, scopes)}
 
+  @doc """
+  Returns what a module whose top level is `body` exports: a map from name
+  to an arity spec for each function, `:actor` for each actor definition,
+  and `:const` for each constant.
+  """
+  def exports(body) do
+    for stmt <- body, reduce: %{} do
+      acc ->
+        case stmt do
+          {:fn_def, _, name, params, _} -> Map.put(acc, name, [length(params)])
+          {:actor, _, name, _, _} -> Map.put(acc, name, :actor)
+          {:let, _, names, _} -> Enum.reduce(names, acc, &Map.put(&2, &1, :const))
+          _ -> acc
+        end
+    end
+  end
+
   # Returns the name `import "path"` binds: the last segment in CamelCase,
   # so "mail/task_list" binds TaskList.
   defp default_alias(path) do
@@ -343,8 +360,34 @@ defmodule Lang.Check do
   defp expr(st, {:unop, _, _, e}, scopes), do: expr(st, e, scopes)
   defp expr(st, {:index, _, x, i}, scopes), do: st |> expr(x, scopes) |> expr(i, scopes)
 
+  defp expr(st, {:dot, line, {:var, _, m} = recv, name}, scopes) do
+    case lookup(scopes, m) do
+      {:module, exports} ->
+        case Map.fetch(exports, name) do
+          {:ok, kind} when kind in [:actor, :const] ->
+            st
+
+          {:ok, _spec} ->
+            issue(st, line, :field_access, "#{m}.#{name} is a function; call it with (...)")
+
+          :error ->
+            issue(st, line, :unknown_function, "#{m} has no #{name}")
+        end
+
+      _ ->
+        st = expr(st, recv, scopes)
+
+        issue(
+          st,
+          line,
+          :field_access,
+          "#{m}.#{name} needs parentheses to call; maps use m[\"#{name}\"]"
+        )
+    end
+  end
+
   defp expr(st, {:dot, line, recv, name}, scopes) do
-    st = if module?(recv, scopes), do: st, else: expr(st, recv, scopes)
+    st = expr(st, recv, scopes)
     issue(st, line, :field_access, "x.#{name} needs parentheses to call; maps use m[\"#{name}\"]")
   end
 
@@ -416,8 +459,22 @@ defmodule Lang.Check do
         {:module, fns} = lookup(scopes, m)
 
         case Map.fetch(fns, name) do
-          {:ok, spec} -> arity(st, line, "#{m}.#{name}", spec, length(args))
-          :error -> issue(st, line, :unknown_function, "#{m} has no function #{name}")
+          {:ok, :actor} ->
+            issue(
+              st,
+              line,
+              :call_actor,
+              "#{m}.#{name} is an actor definition; start one with spawn(#{m}.#{name}, ...)"
+            )
+
+          {:ok, :const} ->
+            st
+
+          {:ok, spec} ->
+            arity(st, line, "#{m}.#{name}", spec, length(args))
+
+          :error ->
+            issue(st, line, :unknown_function, "#{m} has no function #{name}")
         end
 
       unknown_module?(recv, scopes) ->

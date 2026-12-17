@@ -1,0 +1,61 @@
+// The model gateway. Code reaches a model only through a gateway, which
+// holds the provider reference and keeps spending under a daily budget.
+
+// Prices in dollars per million tokens, as (input, output).
+let PRICES = {
+  "small": (1.0, 5.0),
+  "large": (5.0, 25.0),
+}
+
+// Returns the cost in dollars of a reply's `usage` on `model`.
+fn cost(model, usage) {
+  let input_price, output_price = PRICES[model]
+  let input = usage["input_tokens"] * input_price
+  let output = usage["output_tokens"] * output_price
+  return (input + output) / 1000000
+}
+
+// Returns the day number of `seconds` since the epoch.
+fn day_of(seconds) {
+  return int(seconds / 86400)
+}
+
+// Forwards completions to `provider` while today's spending is under
+// `daily_budget` dollars.
+actor Metered(provider, clock, daily_budget) {
+  let day = day_of(call(clock, (:now,)))
+  let spent = 0.0
+
+  // Returns the model's reply to `messages`, a list of maps with "role"
+  // and "content". `options` may set "model" ("small" or "large", by
+  // default "small") and "max_tokens". Raises budget once today's budget
+  // is spent.
+  on complete(messages, options) {
+    let today = day_of(call(clock, (:now,)))
+    if today != day {
+      day = today
+      spent = 0.0
+    }
+    if spent >= daily_budget {
+      raise {"kind": "budget", "message": "today's budget is spent"}
+    }
+
+    let model = Map.get(options, "model", "small")
+    if !Map.has(PRICES, model) {
+      raise {"kind": "invalid_input", "message": "no model " + model}
+    }
+    let request = {
+      "model": model,
+      "messages": messages,
+      "max_tokens": Map.get(options, "max_tokens", 1000),
+    }
+    let reply = call(provider, (:complete, request), 120)
+    spent += cost(model, reply["usage"])
+    return reply["text"]
+  }
+
+  // Returns what has been spent today, in dollars.
+  on spent_today() {
+    return spent
+  }
+}

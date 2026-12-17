@@ -18,8 +18,15 @@ defmodule Lang.Print do
 
   @doc """
   Returns `body`, a canonical tree, as source text in `variant`.
+
+  Options:
+
+    * `:blank_lines` - the line numbers of the blank lines in the source
+      `body` was parsed from (see `Lang.Syntax.blank_lines/1`). A statement
+      or comment that followed a blank line is printed after one.
   """
-  def render(body, variant), do: body |> convert(variant) |> print(variant)
+  def render(body, variant, opts \\ []),
+    do: body |> convert(variant) |> print(variant, opts)
 
   @doc """
   Returns `body`, a canonical tree, converted to `variant`: built-in module
@@ -37,9 +44,19 @@ defmodule Lang.Print do
 
   @doc """
   Returns `body` printed as source text in `variant`, ending with a newline.
-  The tree must already be in the variant's form (see `convert/2`).
+  The tree must already be in the variant's form (see `convert/2`). Takes
+  the same options as `render/3`.
   """
-  def print(body, variant), do: IO.iodata_to_binary(lines(body, 0, variant))
+  def print(body, variant, opts \\ []) do
+    # Carry the blank lines with the variant's fields, which every printing
+    # function already receives.
+    v =
+      variant
+      |> Map.from_struct()
+      |> Map.put(:blank_lines, MapSet.new(Keyword.get(opts, :blank_lines, [])))
+
+    IO.iodata_to_binary(lines(body, 0, v))
+  end
 
   ## Conversion
 
@@ -98,28 +115,38 @@ defmodule Lang.Print do
   ## Statements
 
   # Prints statements one per line at `ind`. A comment stays with the
-  # statement after it. Definitions get a blank line before and after.
+  # statement after it. Definitions get a blank line before and after, and
+  # so does anything that followed a blank line in the source.
   defp lines(stmts, ind, v) do
-    units = units(stmts)
+    units = units(stmts, v)
     defs = Enum.map(units, fn unit -> Enum.any?(unit, &definition?/1) end)
 
     [units, defs, [false | defs]]
     |> Enum.zip()
     |> Enum.with_index()
     |> Enum.map(fn {{unit, def?, prev_def?}, i} ->
-      gap = if i > 0 and (def? or prev_def?), do: "\n", else: ""
+      gap = if i > 0 and (def? or prev_def? or blank_before?(hd(unit), v)), do: "\n", else: ""
       [gap | Enum.map(unit, &[indent(ind), stmt(&1, ind, v), "\n"])]
     end)
   end
 
-  defp units(stmts) do
+  # Groups statements into units: a statement with the comments before it.
+  # A blank line between a comment and the next statement ends the unit.
+  defp units(stmts, v) do
     {units, pending} =
       Enum.reduce(stmts, {[], []}, fn s, {units, pending} ->
+        {units, pending} =
+          if pending != [] and blank_before?(s, v),
+            do: {[pending | units], []},
+            else: {units, pending}
+
         if comment?(s), do: {units, pending ++ [s]}, else: {[pending ++ [s] | units], []}
       end)
 
     Enum.reverse(if pending == [], do: units, else: [pending | units])
   end
+
+  defp blank_before?(s, v), do: MapSet.member?(v.blank_lines, elem(s, 1) - 1)
 
   defp definition?(node), do: elem(node, 0) in [:fn_def, :actor, :on]
 

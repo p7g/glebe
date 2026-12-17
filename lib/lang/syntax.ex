@@ -71,4 +71,15 @@ defmodule Lang.Syntax do
         {:error, %{line: line, message: module.format_error(message) |> to_string()}}
     end
   end
+
+  @doc """
+  Returns the numbers of the lines in `source` that hold only whitespace.
+  """
+  def blank_lines(source) do
+    source
+    |> String.split("\n")
+    |> Enum.with_index(1)
+    |> Enum.filter(fn {line, _} -> String.trim(line) == "" end)
+    |> Enum.map(&elem(&1, 1))
+  end
 end

@@ -96,7 +96,9 @@ defmodule Lang.PrintTest do
     test "#{variant.id} prints its own output unchanged" do
       rendered = Print.render(canonical(), @variant)
       {:ok, reparsed} = Syntax.parse(rendered, @variant.style)
-      assert Print.print(reparsed, @variant) == rendered
+
+      assert Print.print(reparsed, @variant, blank_lines: Syntax.blank_lines(rendered)) ==
+               rendered
     end
   end
 

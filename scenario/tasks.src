@@ -1,0 +1,113 @@
+// A task list, kept in a store so it survives a restart.
+//
+// A task is a map:
+//   "id"       an integer, unique within its list
+//   "title"    a string
+//   "tags"     a list of lowercase strings
+//   "done"     true once the task is completed
+//   "created"  when the task was added, in seconds since the epoch
+
+// Returns `tags` trimmed and lowercased, without empty or repeated tags.
+fn clean_tags(tags) {
+  let result = []
+  for tag in tags {
+    let t = String.lower(String.trim(tag))
+    if !String.is_empty(t) && !List.contains(result, t) {
+      List.push(result, t)
+    }
+  }
+  return result
+}
+
+// Returns the store key for the task with `id`.
+fn key_for(id) {
+  return "task/" + string(id)
+}
+
+// Returns the tasks saved in `store`, as a map from id to task.
+fn load(store) {
+  let tasks = {}
+  for key in call(store, (:keys,)) {
+    let task = call(store, (:get, key))
+    tasks[task["id"]] = task
+  }
+  return tasks
+}
+
+// Keeps a list of tasks. `store` is a store scoped to this list, and
+// `clock` dates new tasks.
+actor TaskList(store, clock) {
+  let tasks = load(store)
+  let next_id = List.reduce(Map.keys(tasks), 0, fn(a, b) => max(a, b)) + 1
+
+  // Saves `task` in the store and in `tasks`.
+  fn save(task) {
+    call(store, (:put, key_for(task["id"]), task))
+    tasks[task["id"]] = task
+  }
+
+  // Returns the task with `id`. Raises not_found if there is none.
+  fn find(id) {
+    if !Map.has(tasks, id) {
+      raise {"kind": "not_found", "message": "no task " + string(id)}
+    }
+    return tasks[id]
+  }
+
+  // Adds a task and returns its id.
+  on add(title, tags) {
+    let t = String.trim(title)
+    if String.is_empty(t) {
+      raise {"kind": "invalid_input", "message": "a task needs a title"}
+    }
+    let task = {
+      "id": next_id,
+      "title": t,
+      "tags": clean_tags(tags),
+      "done": false,
+      "created": call(clock, (:now,)),
+    }
+    next_id += 1
+    save(task)
+    return task["id"]
+  }
+
+  // Marks the task with `id` done.
+  on complete(id) {
+    let task = find(id)
+    task["done"] = true
+    save(task)
+  }
+
+  // Adds `tag` to the task with `id`.
+  on tag(id, tag) {
+    let task = find(id)
+    task["tags"] = clean_tags(List.concat(task["tags"], [tag]))
+    save(task)
+  }
+
+  // Deletes the task with `id`.
+  on remove(id) {
+    find(id)
+    call(store, (:delete, key_for(id)))
+    Map.delete(tasks, id)
+  }
+
+  // Returns the open tasks, oldest first. If `tag` isn't nil, returns
+  // only the open tasks that have it.
+  on open(tag) {
+    let result = []
+    for task in Map.values(tasks) {
+      if !task["done"] && (tag == nil || List.contains(task["tags"], tag)) {
+        List.push(result, task)
+      }
+    }
+    return List.sort(result, fn(t) => t["created"])
+  }
+
+  // Returns how many tasks are open and how many are done.
+  on counts() {
+    let open = List.count(Map.values(tasks), fn(t) => !t["done"])
+    return {"open": open, "done": Map.len(tasks) - open}
+  }
+}
