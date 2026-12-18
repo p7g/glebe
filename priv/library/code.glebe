@@ -1,0 +1,10 @@
+// Functions over a code reference, which a host makes with
+// Glebe.CodeLoader.start.
+
+/// Loads `sources`, a map from module path to source text, against the
+/// registry without moving its names. Returns a map from definition
+/// name to definition. Raises `eval` for code that doesn't check.
+/// Loading the same sources into a registry gives the same versions.
+fn load(code, sources) {
+  return call(code, (:load, sources))
+}

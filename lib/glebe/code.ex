@@ -88,11 +88,19 @@ defmodule Glebe.Code do
   """
   def load(rt, sources, opts \\ []) do
     register? = Keyword.get(opts, :register, true)
+    holder = Keyword.get(opts, :hold)
 
     Glebe.Runtime.serialize(rt, fn ->
       with {:ok, modules, moved} <- prepare(rt, sources),
-           do: commit(rt, modules, if(register?, do: moved, else: []))
+           do: commit(rt, modules, if(register?, do: moved, else: []), holder)
     end)
+  end
+
+  @doc false
+  # Unpins `versions`, a map that `load/3` with `hold: self()` returned,
+  # from the calling process.
+  def release(versions) do
+    Enum.each(versions, fn {_path, hash} -> Glebe.Collector.unpin(hash, self()) end)
   end
 
   @doc """
@@ -120,7 +128,7 @@ defmodule Glebe.Code do
         changed = for {path, %{hash: hash}} <- snapshot, modules[path].hash != hash, do: path
 
         if changed == [],
-          do: commit(rt, modules, moved),
+          do: commit(rt, modules, moved, nil),
           else: {:error, {:changed, Enum.sort(changed)}}
       end
     end)
@@ -162,14 +170,7 @@ defmodule Glebe.Code do
   # `kept` lists every other registered module those and `parsed`
   # import, directly or not, which keep theirs.
   defp needed(parsed, registry) do
-    imports =
-      Map.new(registry, fn {path, hash} -> {path, Map.keys(fetch(hash).imports)} end)
-      |> Map.merge(
-        Map.new(parsed, fn
-          {path, {:ok, body, _docs}} -> {path, for({:import, _, target, _} <- body, do: target)}
-          {path, _error} -> {path, []}
-        end)
-      )
+    imports = import_map(parsed, registry)
 
     importers =
       for {path, targets} <- imports, target <- targets, reduce: %{} do
@@ -187,6 +188,31 @@ defmodule Glebe.Code do
     {registered.(rebuilt), registered.(MapSet.difference(all, rebuilt))}
   end
 
+  @doc false
+  # Returns a map from path to source of the registered modules that
+  # `parsed`, a map from path to what `Glebe.Syntax.parse_documented/1`
+  # returns, imports directly or not. `Glebe.Eval` uses it.
+  def registered_imports(parsed, registry) do
+    loaded = Map.keys(parsed)
+
+    loaded
+    |> reach(import_map(parsed, registry), MapSet.new(loaded))
+    |> Enum.filter(&(Map.has_key?(registry, &1) and &1 not in loaded))
+    |> Map.new(&{&1, fetch(registry[&1]).source})
+  end
+
+  # Returns a map from each path in `registry` and `parsed` to the paths
+  # it imports.
+  defp import_map(parsed, registry) do
+    Map.new(registry, fn {path, hash} -> {path, Map.keys(fetch(hash).imports)} end)
+    |> Map.merge(
+      Map.new(parsed, fn
+        {path, {:ok, body, _docs}} -> {path, for({:import, _, target, _} <- body, do: target)}
+        {path, _error} -> {path, []}
+      end)
+    )
+  end
+
   # Returns `seen` with every path reachable from `paths` along `edges`.
   defp reach([], _edges, seen), do: seen
 
@@ -196,11 +222,13 @@ defmodule Glebe.Code do
   end
 
   # Stores `modules`, moves the registry's names at `moved` to them, and
-  # returns `{:ok, versions}`.
-  defp commit(rt, modules, moved) do
+  # returns `{:ok, versions}`. Pins the modules to `holder` too, unless
+  # it is nil.
+  defp commit(rt, modules, moved, holder) do
     # Pin the modules to this process until the runtime pins the ones it
     # registers, so a collection pass can't erase them in between.
     Enum.each(modules, fn {_path, module} -> register(module, self()) end)
+    if holder, do: Enum.each(modules, fn {_path, module} -> Glebe.Collector.pin(module.hash, holder) end)
     if moved != [], do: Glebe.Runtime.register(rt, Map.new(moved, &{&1, modules[&1].hash}))
     Enum.each(modules, fn {_path, module} -> Glebe.Collector.unpin(module.hash, self()) end)
     {:ok, Map.new(modules, fn {path, module} -> {path, module.hash} end)}

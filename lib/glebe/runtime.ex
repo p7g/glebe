@@ -282,7 +282,12 @@ defmodule Glebe.Runtime do
         control = make_ref()
 
         {:ok, pid} =
-          Actor.start(module, actor, limits, errors: state.errors, owner: self(), control: control)
+          Actor.start(module, actor, limits,
+            errors: state.errors,
+            owner: self(),
+            control: control,
+            runtime: self()
+          )
 
         {:reply, {:ok, %Ref{pid: pid, gates: []}, %Ref{pid: pid, gates: [{:control, control}]}},
          state}

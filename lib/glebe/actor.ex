@@ -116,6 +116,9 @@ defmodule Glebe.Actor do
 
     * `:errors` - where unhandled errors go (see above).
     * `:owner` - a pid. The actor ends when it ends. Default: none.
+    * `:runtime` - the pid of the runtime whose registry `eval` and
+      upgrades read. The actor's children inherit it. Default: none, so
+      `eval` code can import only the standard library.
     * `:control` - the token of the actor's control capability, a
       reference made by `make_ref/0`. Default: a new one, so only a
       reference the actor hands out can reach it.
@@ -131,7 +134,8 @@ defmodule Glebe.Actor do
       counters: [Census.new_counter(actors)],
       errors: Keyword.get(opts, :errors),
       control: Keyword.get_lazy(opts, :control, &make_ref/0),
-      ceiling: nil
+      ceiling: nil,
+      runtime: Keyword.get(opts, :runtime)
     }
 
     {:ok, spawn_actor(module.hash, context, Keyword.get(opts, :owner))}
@@ -413,6 +417,15 @@ defmodule Glebe.Actor do
   # Returns the running actor's context: its definition name and version,
   # limits, and where unhandled errors go.
   def context, do: :erlang.get(@context)
+
+  @doc false
+  # Returns the pid of the running actor's runtime, or nil.
+  def runtime do
+    case :erlang.get(@context) do
+      %{runtime: runtime} -> runtime
+      _ -> nil
+    end
+  end
 
   @doc false
   # Makes the running actor end after the current turn, if the turn

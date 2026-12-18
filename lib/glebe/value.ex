@@ -84,6 +84,12 @@ defmodule Glebe.Value do
   end
 
   @doc """
+  Returns the Elixir form of the actor definition at entry `index` among
+  the actors of the module `hash`, for a native actor to reply with.
+  """
+  def definition(hash, index), do: %Opaque{value: {{:def, hash, index}, {}}}
+
+  @doc """
   Returns the Glebe value for the Elixir `term`, with any lists and maps
   allocated in `heap`, as `{value, heap}`. Raises `bad_value` for a term
   with no Glebe equivalent, such as a pid or a binary that isn't UTF-8.

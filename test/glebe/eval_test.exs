@@ -64,7 +64,7 @@ defmodule Glebe.EvalTest do
              Runtime.call(rt, console, {:try_run, "1 +", %{}})
   end
 
-  test "can't end its caller, use this or import a loaded module", %{rt: rt, console: console} do
+  test "can't end its caller, use this or import a module nobody loaded", %{rt: rt, console: console} do
     for source <- ["exit()", "let f = exit\nf()"] do
       assert {:ok, {"eval", "code run by eval can't call exit"}} =
                Runtime.call(rt, console, {:try_run, source, %{}})
@@ -76,9 +76,9 @@ defmodule Glebe.EvalTest do
              Runtime.call(rt, console, {:try_run, "this", %{}})
 
     assert {:ok, {"eval", message}} =
-             Runtime.call(rt, console, {:try_run, "import \"console\"\n1", %{}})
+             Runtime.call(rt, console, {:try_run, "import \"nowhere\"\n1", %{}})
 
-    assert message =~ "eval can import only the standard library"
+    assert message == ~s(line 1, column 1: no module "nowhere" to import)
   end
 
   test "refuses bindings that aren't a map of lowercase names", %{rt: rt, console: console} do

@@ -1,0 +1,27 @@
+// Functions over a registry reference, which a host makes with
+// Glebe.Registry.start.
+
+/// Returns the definition `name`, a module path, a dot and an actor
+/// name, at its registered version, or nil.
+fn lookup(registry, name) {
+  return call(registry, (:lookup, name))
+}
+
+/// Returns the names of the registered definitions, sorted.
+fn names(registry) {
+  return call(registry, (:names,))
+}
+
+/// Loads `sources`, a map from module path to source text, and moves
+/// the registry's names to the new versions, with those of the
+/// registered modules that import them. Returns a map from definition
+/// name to definition. Raises `eval` for code that doesn't check.
+fn load(registry, sources) {
+  return call(registry, (:load, sources))
+}
+
+/// Returns a reference to the same registry that takes only `lookup`
+/// and `names`.
+fn read_only(registry) {
+  return call(registry, (:read_only,))
+}

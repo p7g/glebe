@@ -4,7 +4,8 @@ defmodule Glebe.Eval do
 
   `source` is a block of statements. Its free names are the keys of the
   map `bindings`, and it may start with imports of standard library
-  modules (`glebe/...`). The value of its last statement, when that is
+  modules (`glebe/...`) and of the modules registered in the actor's
+  runtime, at their registered versions when `eval` runs. The value of its last statement, when that is
   an expression, is the result; `return` also ends it with a value.
 
   The code runs in the caller's turn, on the caller's fuel and memory, so
@@ -12,8 +13,8 @@ defmodule Glebe.Eval do
   built-in, since the effect built-ins act only on references it was
   given, except `exit`, which would end the caller. It has no `this`.
 
-  Each call charges fuel per byte of `source` for parsing, checking and
-  compiling it. A source that fails to parse or check raises `eval`, with
+  Each call charges fuel per byte of `source`, and of each registered
+  module it imports, for parsing, checking and compiling them. A source that fails to parse or check raises `eval`, with
   each problem and its position in the message.
 
   The compiled code is stored in the node's code registry only when it
@@ -23,7 +24,7 @@ defmodule Glebe.Eval do
   """
 
   import Glebe.Error, only: [raise_error: 2]
-  alias Glebe.{Check, Code, Compile, Cost, Heap, Library, Syntax, Turn}
+  alias Glebe.{Check, Code, Compile, Cost, Heap, Syntax, Turn}
 
   @depth :glebe_eval_depth
   @path "eval"
@@ -48,6 +49,11 @@ defmodule Glebe.Eval do
           Code.register(module)
           Glebe.Actor.turn_code(module.hash)
         end
+
+        # The code calls the modules it imports by hash. Record them, so a
+        # collection pass during the turn keeps them even if the registry
+        # moves on.
+        Enum.each(module.refs, &Glebe.Actor.turn_code/1)
 
         entry = elem(module.entries, Map.fetch!(module.functions, @entry))
         depth = Process.get(@depth, 0)
@@ -78,7 +84,8 @@ defmodule Glebe.Eval do
   def compile(source, names) do
     with {:ok, body, _docs} <- Syntax.parse_documented(source),
          {:ok, body} <- wrap(body, names),
-         {:ok, checked} <- Check.run_parsed(%{@path => {:ok, body, %{}}}) do
+         parsed = Map.put(registered(body), @path, {:ok, body, %{}}),
+         {:ok, checked} <- Check.run_parsed(parsed) do
       {module, library} = checked |> Compile.run([]) |> Map.pop!(@path)
       Enum.each(library, fn {_path, module} -> Code.register(module) end)
       {:ok, module}
@@ -94,14 +101,35 @@ defmodule Glebe.Eval do
   # with its last expression returned.
   defp wrap(body, names) do
     {imports, statements} = Enum.split_with(body, &match?({:import, _, _, _}, &1))
+    {:ok, imports ++ [{:fn_def, {1, 1}, @entry, names, return_last(statements)}]}
+  end
 
-    case Enum.find(imports, fn {:import, _, path, _} -> not Map.has_key?(Library.sources(), path) end) do
-      {:import, {line, column}, path, _} ->
-        {:error, "line #{line}, column #{column}: eval can import only the standard library, not #{inspect(path)}"}
+  # Returns the registered modules `body` imports, directly or not,
+  # parsed, and charges for their source.
+  defp registered(body) do
+    case registry() do
+      registry when registry == %{} ->
+        %{}
 
-      nil ->
-        {:ok, imports ++ [{:fn_def, {1, 1}, @entry, names, return_last(statements)}]}
+      registry ->
+        %{@path => {:ok, body, %{}}}
+        |> Code.registered_imports(Map.delete(registry, @path))
+        |> Map.new(fn {path, source} ->
+          Cost.charge("eval", byte_size(source))
+          {path, Syntax.parse_documented(source)}
+        end)
     end
+  end
+
+  # Returns the registry of the running actor's runtime, or an empty map
+  # outside an actor or when the runtime has ended.
+  defp registry do
+    case Glebe.Actor.runtime() do
+      nil -> %{}
+      runtime -> Glebe.Runtime.registry(runtime)
+    end
+  catch
+    :exit, _ -> %{}
   end
 
   defp return_last([]), do: []
