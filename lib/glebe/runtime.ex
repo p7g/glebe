@@ -165,10 +165,34 @@ defmodule Glebe.Runtime do
 
   @doc false
   # Moves the registry's names to `versions`, a map from path to the hash
-  # of a stored module, and returns :ok. Returns `{:error, :conflict}`
-  # and moves nothing when a registered module would then import a
-  # version other than the registered one. Used by `Glebe.Code.load/3`.
+  # of a stored module. Only `Glebe.Code` calls it, from inside
+  # `serialize/2`.
   def register(rt, versions), do: GenServer.call(rt, {:register, versions})
+
+  @doc false
+  # Runs `fun` in the runtime's loader process, after every load that
+  # asked before it, and returns its result or raises what it raised.
+  # Loads run one at a time, so each compiles against the registry the
+  # last one left, and the registry stays consistent. They run outside
+  # the runtime's own process, so a long load doesn't hold up its calls.
+  def serialize(rt, fun) do
+    loader = GenServer.call(rt, :loader)
+    monitor = Process.monitor(loader)
+    send(loader, {:glebe_load, self(), monitor, fun})
+
+    receive do
+      {^monitor, result} ->
+        Process.demonitor(monitor, [:flush])
+
+        case result do
+          {:ok, value} -> value
+          {:raise, kind, reason, stack} -> :erlang.raise(kind, reason, stack)
+        end
+
+      {:DOWN, ^monitor, :process, _, reason} ->
+        exit({reason, {__MODULE__, :serialize, [rt, fun]}})
+    end
+  end
 
   @doc false
   # Returns the registry, a map from path to version hash.
@@ -213,34 +237,35 @@ defmodule Glebe.Runtime do
         dispatch(on_error, backlog, ref, 0)
       end)
 
-    {:ok, Map.merge(config, %{registry: %{}, errors: errors})}
+    loader =
+      spawn_link(fn ->
+        ref = Process.monitor(runtime)
+        load_loop(ref)
+      end)
+
+    {:ok, Map.merge(config, %{registry: %{}, errors: errors, loader: loader})}
   end
 
   @impl true
   def handle_call({:register, versions}, _from, state) do
-    registry = Map.merge(state.registry, versions)
+    # Pin the new versions to this runtime, and unpin the ones they
+    # replace, so a version no actor runs can be collected.
+    Enum.each(versions, fn {path, hash} ->
+      case state.registry[path] do
+        ^hash ->
+          :ok
 
-    if consistent?(registry) do
-      # Pin the new versions to this runtime, and unpin the ones they
-      # replace, so a version no actor runs can be collected.
-      Enum.each(versions, fn {path, hash} ->
-        case state.registry[path] do
-          ^hash ->
-            :ok
+        old ->
+          Glebe.Collector.pin(hash, self())
+          if old, do: Glebe.Collector.unpin(old, self())
+      end
+    end)
 
-          old ->
-            Glebe.Collector.pin(hash, self())
-            if old, do: Glebe.Collector.unpin(old, self())
-        end
-      end)
-
-      {:reply, :ok, %{state | registry: registry}}
-    else
-      {:reply, {:error, :conflict}, state}
-    end
+    {:reply, :ok, %{state | registry: Map.merge(state.registry, versions)}}
   end
 
   def handle_call(:registry, _from, state), do: {:reply, state.registry, state}
+  def handle_call(:loader, _from, state), do: {:reply, state.loader, state}
 
   def handle_call(:limits, _from, state), do: {:reply, state.limits, state}
 
@@ -298,14 +323,26 @@ defmodule Glebe.Runtime do
       )
   end
 
-  # Returns true when every module in `registry` imports the registered
-  # version of each non-library module it imports.
-  defp consistent?(registry) do
-    Enum.all?(registry, fn {_path, hash} ->
-      Enum.all?(Glebe.Code.fetch(hash).imports, fn {path, imported} ->
-        Glebe.Library.library?(path) or registry[path] == imported
-      end)
-    end)
+  # Runs each load sent to the loader, one at a time, until the runtime
+  # ends. The loader is linked to the runtime, so a crash of either ends
+  # both, and monitors it, since a normal exit doesn't end a linked
+  # process.
+  defp load_loop(runtime) do
+    receive do
+      {:glebe_load, from, ref, fun} ->
+        result =
+          try do
+            {:ok, fun.()}
+          catch
+            kind, reason -> {:raise, kind, reason, __STACKTRACE__}
+          end
+
+        send(from, {ref, result})
+        load_loop(runtime)
+
+      {:DOWN, ^runtime, :process, _, _} ->
+        :ok
+    end
   end
 
   # Returns `{:ok, module, actor}` for the definition `name`, or

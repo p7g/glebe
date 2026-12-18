@@ -74,17 +74,27 @@ defmodule Glebe.LoadTest do
     assert {:ok, ^trial} = Code.load(rt, %{"lib" => lib(2)})
   end
 
-  test "a load compiled against names that moved since fails with a conflict", %{rt: rt} do
+  test "loads at once run one after the other, and the registry stays consistent", %{rt: rt} do
     {:ok, _} = Code.load(rt, %{"lib" => lib(1), "app" => @app})
 
-    # Compile `other` against lib 1, as a load that started first would,
-    # then let a load of lib 2 move the names before it registers.
-    {:ok, other} = Code.load(rt, %{"other" => @other}, register: false)
-    {:ok, _} = Code.load(rt, %{"lib" => lib(2)})
-    before = Runtime.registry(rt)
+    loads =
+      for k <- 2..20 do
+        sources = if rem(k, 2) == 0, do: %{"lib" => lib(k)}, else: %{"other#{k}" => @other}
+        Task.async(fn -> Code.load(rt, sources) end)
+      end
 
-    assert {:error, :conflict} = Runtime.register(rt, %{"other" => other["other"]})
-    assert Runtime.registry(rt) == before
+    Enum.each(loads, &({:ok, _} = Task.await(&1)))
+
+    registry = Runtime.registry(rt)
+
+    for {_path, hash} <- registry, {path, imported} <- Glebe.Code.fetch(hash).imports do
+      assert registry[path] == imported
+    end
+  end
+
+  test "an exception in a load reaches the caller, and loads go on", %{rt: rt} do
+    assert_raise BadMapError, fn -> Code.load(rt, :not_a_map) end
+    assert {:ok, _} = Code.load(rt, %{"lib" => lib(1)})
   end
 
   test "a snapshot loads back to the same versions", %{rt: rt} do

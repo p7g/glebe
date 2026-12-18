@@ -76,18 +76,23 @@ defmodule Glebe.Code do
   Actors running the old versions keep running them. With `register:
   false` the registry is unchanged.
 
+  Loads into one runtime run one at a time, each against the registry
+  the one before left, so every registered module imports the registered
+  version of each module it imports.
+
   Loading is all or nothing. Returns `{:ok, versions}`, a map from path
   to version hash for every module compiled (the registered and library
   modules it imports included). Returns `{:error, errors}` as
   `Glebe.Check.run/1` returns them when a module doesn't check, such as
-  a registered module that no longer checks against the new code. Returns
-  `{:error, :conflict}` when another load moved the registry's names so
-  that these versions no longer fit it; nothing moved then.
+  a registered module that no longer checks against the new code.
   """
   def load(rt, sources, opts \\ []) do
-    with {:ok, modules, moved} <- prepare(rt, sources) do
-      commit(rt, modules, if(Keyword.get(opts, :register, true), do: moved, else: []))
-    end
+    register? = Keyword.get(opts, :register, true)
+
+    Glebe.Runtime.serialize(rt, fn ->
+      with {:ok, modules, moved} <- prepare(rt, sources),
+           do: commit(rt, modules, if(register?, do: moved, else: []))
+    end)
   end
 
   @doc """
@@ -110,13 +115,15 @@ defmodule Glebe.Code do
   def load_snapshot(rt, snapshot) do
     sources = Map.new(snapshot, fn {path, %{source: source}} -> {path, source} end)
 
-    with {:ok, modules, moved} <- prepare(rt, sources) do
-      changed = for {path, %{hash: hash}} <- snapshot, modules[path].hash != hash, do: path
+    Glebe.Runtime.serialize(rt, fn ->
+      with {:ok, modules, moved} <- prepare(rt, sources) do
+        changed = for {path, %{hash: hash}} <- snapshot, modules[path].hash != hash, do: path
 
-      if changed == [],
-        do: commit(rt, modules, moved),
-        else: {:error, {:changed, Enum.sort(changed)}}
-    end
+        if changed == [],
+          do: commit(rt, modules, moved),
+          else: {:error, {:changed, Enum.sort(changed)}}
+      end
+    end)
   end
 
   # Checks and compiles `sources` with the registered modules they need.
@@ -189,20 +196,14 @@ defmodule Glebe.Code do
   end
 
   # Stores `modules`, moves the registry's names at `moved` to them, and
-  # returns `{:ok, versions}` or `{:error, :conflict}`.
+  # returns `{:ok, versions}`.
   defp commit(rt, modules, moved) do
     # Pin the modules to this process until the runtime pins the ones it
     # registers, so a collection pass can't erase them in between.
     Enum.each(modules, fn {_path, module} -> register(module, self()) end)
-
-    result =
-      if moved == [],
-        do: :ok,
-        else: Glebe.Runtime.register(rt, Map.new(moved, &{&1, modules[&1].hash}))
-
+    if moved != [], do: Glebe.Runtime.register(rt, Map.new(moved, &{&1, modules[&1].hash}))
     Enum.each(modules, fn {_path, module} -> Glebe.Collector.unpin(module.hash, self()) end)
-
-    with :ok <- result, do: {:ok, Map.new(modules, fn {path, module} -> {path, module.hash} end)}
+    {:ok, Map.new(modules, fn {path, module} -> {path, module.hash} end)}
   end
 
   @doc """
