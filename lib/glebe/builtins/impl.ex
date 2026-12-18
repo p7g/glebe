@@ -376,7 +376,7 @@ defmodule Glebe.Builtins.Impl do
 
     pairs =
       Enum.map(items, fn
-        {:tup, {k, v}, 2} -> {k, v}
+        {:tup, {k, v}, _size} -> {k, v}
         _ -> raise_error(:type, "Map.from_items takes a list or tuple of (key, value) pairs")
       end)
 

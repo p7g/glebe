@@ -363,6 +363,7 @@ defmodule Glebe.CompileTest do
                %{"a" => 3, "b" => 2}
 
       assert value(~s|return Map.from_items(Map.items({"a": 1}))|) == %{"a" => 1}
+      assert value(~s|return Map.from_items((("a", (1, 2)),))|) == %{"a" => {1, 2}}
       assert {"type", _} = error("return Map.from_items((1, 2))")
       assert {"bad_key", _} = error("return Map.from_items((([1], 2),))")
       assert {"type", _} = error("return List.from(\"ab\")")
