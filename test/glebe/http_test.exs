@@ -380,6 +380,32 @@ defmodule Glebe.HTTPTest do
       )
     end
 
+    test "a request names its own stall limit, up to the host's maximum", %{rt: rt} do
+      silent = HTTPServer.start(fn _req, _conn -> Process.sleep(2_000) end)
+      slow =
+        HTTPServer.start(fn _req, conn ->
+          Process.sleep(400)
+          HTTPServer.respond(conn, 200, [], "late")
+        end)
+
+      http = start(rt, addresses: @loopback, stall: 0.2, max_stall: 1)
+
+      assert_refused(
+        request(rt, http, %{"url" => silent.url, "limit" => 10, "deadline" => 5, "stall" => 0.1}),
+        "maybe_sent",
+        "stall"
+      )
+
+      # The host's default would stall before the answer starts.
+      assert {:ok, {200, _, "late"}} =
+               request(rt, http, %{"url" => slow.url, "limit" => 10, "deadline" => 5, "stall" => 1})
+
+      assert {:error, %{"kind" => "type", "message" => message}} =
+               request(rt, http, %{"url" => slow.url, "limit" => 10, "stall" => 2})
+
+      assert message =~ "stall"
+    end
+
     test "malformed framing is refused", %{rt: rt} do
       both =
         HTTPServer.start(fn _req, conn ->

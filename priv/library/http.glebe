@@ -5,8 +5,9 @@
 /// `req` needs "url" and "limit", the most bytes of response body to
 /// accept, and may give "method" (default "GET"), "headers" (a map from
 /// name to value), "body" (a string), "deadline" (seconds for the whole
-/// exchange, default 30) and "redirects" (how many to follow, default
-/// 0). `headers` in the result is a list of `(name, value)` tuples with
+/// exchange, default 30), "stall" (seconds with no byte moving before
+/// it fails, default the host's, usually 30) and "redirects" (how many
+/// to follow, default 0). `headers` in the result is a list of `(name, value)` tuples with
 /// lowercase names. Raises `http` when no usable response came back:
 /// `err["sent"]` is "not_sent", "maybe_sent" or "bad_response", and
 /// `err["reason"]` says why. Raises `type` for a malformed request.

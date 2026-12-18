@@ -6,8 +6,7 @@ defmodule Glebe.Builtins.Impl do
   from `Glebe.Cost` before doing it, or, for `inspect` and `string`, as it
   writes each piece of text. `spawn`, `call`, `send` and `exit` run in
   `Glebe.Builtins.Actors`, as do `describe` and `bindings`, and `eval`
-  runs in `Glebe.Eval`. `JSON` comes in a later stage, and raises
-  `internal` until then.
+  runs in `Glebe.Eval`, and `JSON` in `Glebe.Builtins.JSON`.
   """
 
   @effects Glebe.Builtins.effects()
@@ -36,6 +35,8 @@ defmodule Glebe.Builtins.Impl do
   def call("String", name, args), do: string(name, args)
   def call("Int", "div", [a, b]), do: int_div(a, b)
   def call("Tuple", "len", [t]), do: tuple_size(tuple!(t, "Tuple.len"))
+  def call("JSON", "encode", [v]), do: Glebe.Builtins.JSON.encode(v)
+  def call("JSON", "decode", [text]), do: Glebe.Builtins.JSON.decode(text)
 
   def call(module, name, _args),
     do: raise_error(:internal, "#{module}.#{name} isn't available yet")
@@ -406,6 +407,7 @@ defmodule Glebe.Builtins.Impl do
   # String
 
   defp string("len", [s]), do: String.length(str(s, "String.len"))
+  defp string("byte_len", [s]), do: byte_size(string!(s, "String.byte_len"))
   defp string("is_empty", [s]), do: string!(s, "String.is_empty") == ""
   defp string("upper", [s]), do: String.upcase(str(s, "String.upper"))
   defp string("lower", [s]), do: String.downcase(str(s, "String.lower"))

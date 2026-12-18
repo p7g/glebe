@@ -393,10 +393,6 @@ defmodule Glebe.CompileTest do
 
       assert value(body) == {2, true, false}
     end
-
-    test "functions not built yet raise internal" do
-      assert {"internal", _} = error("return JSON.encode(1)")
-    end
   end
 
   describe "actors" do

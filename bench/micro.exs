@@ -250,6 +250,8 @@ defmodule Bench.Builtins do
   fn replace(s) { return String.replace(s, "a", "bb") }
   fn repeat(s) { return String.repeat(s, 2) }
   fn plus(s) { return s + s }
+  fn json_encode(v) { return JSON.encode(v) }
+  fn json_decode(s) { return JSON.decode(s) }
   fn inspect_list(xs) { return inspect(xs) }
   fn copy_list(xs) { return copy(xs) }
   fn equal_lists(p) { return p[0] == p[1] }
@@ -272,6 +274,19 @@ defmodule Bench.Builtins do
     ints = fn n -> Enum.to_list(n..1//-1) end
     text = fn n -> String.duplicate("abc ", div(n, 4)) end
     log = fn n -> ceil(n * :math.log2(n + 1)) end
+
+    # A list of small records, about n bytes of JSON, as a model API's
+    # messages are.
+    json_value = fn n ->
+      for i <- 1..div(n, 40), do: %{"role" => "user", "n" => i, "text" => "abc def gh"}
+    end
+
+    # The units JSON.encode charges for a value of json_value: its text's
+    # bytes, with strings counted with their quotes, one per list element
+    # and two per map entry.
+    json_units = fn v ->
+      byte_size(JSON.encode!(v)) + length(v) + Enum.sum(Enum.map(v, &(2 * map_size(&1))))
+    end
 
     %{
       "contains" => {"List.contains", ints, & &1},
@@ -312,6 +327,8 @@ defmodule Bench.Builtins do
       "replace" => {"String.replace", text, &(div(&1, 4) * 5)},
       "repeat" => {"String.repeat", text, &(2 * &1)},
       "plus" => {"+", text, &(2 * &1)},
+      "json_encode" => {"JSON.encode", json_value, &json_units.(json_value.(&1))},
+      "json_decode" => {"JSON.decode", &JSON.encode!(json_value.(&1)), &byte_size(JSON.encode!(json_value.(&1)))},
       "inspect_list" => {"inspect", ints, &(&1 |> ints.() |> inspect(limit: :infinity) |> byte_size())},
       "copy_list" => {"copy", ints, & &1},
       "equal_lists" => {"compare", &{ints.(&1), ints.(&1)}, & &1},

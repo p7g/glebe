@@ -48,6 +48,7 @@ defmodule Glebe.Builtins do
     },
     "String" => %{
       "len" => [1],
+      "byte_len" => [1],
       "is_empty" => [1],
       "upper" => [1],
       "lower" => [1],

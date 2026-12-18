@@ -4,7 +4,7 @@ defmodule Glebe.HTTP.Request do
   # `Glebe.HTTP.Client` sends. Every refusal is a `type` error whose
   # message quotes no header value, since a value may be a credential.
 
-  defstruct [:method, :url, :headers, :body, :limit, :deadline, :redirects]
+  defstruct [:method, :url, :headers, :body, :limit, :deadline, :stall, :redirects]
 
   @methods ~w(GET HEAD POST PUT PATCH DELETE OPTIONS)
   @bodyless ~w(GET HEAD)
@@ -17,13 +17,14 @@ defmodule Glebe.HTTP.Request do
   # Fields a redirect to another origin drops (RFC 9110 §15.4).
   @origin_bound ~w(authorization cookie proxy-authorization)
 
-  @fields ~w(method url headers body limit deadline redirects)
+  @fields ~w(method url headers body limit deadline stall redirects)
 
   @doc false
   def origin_bound, do: @origin_bound
 
   # Returns `{:ok, request}` for the guest's request map `map`, checked
-  # against `config` (`max_body`, `max_deadline`), or `{:error, message}`.
+  # against `config` (`max_body`, `max_deadline`, `stall`, `max_stall`),
+  # or `{:error, message}`. Stall limits are in milliseconds.
   def new(map, config) when is_map(map) do
     with :ok <- known_fields(map),
          {:ok, method} <- method(Map.get(map, "method", "GET")),
@@ -32,6 +33,7 @@ defmodule Glebe.HTTP.Request do
          {:ok, body} <- body(Map.get(map, "body"), method),
          {:ok, limit} <- limit(Map.get(map, "limit"), config.max_body),
          {:ok, deadline} <- deadline(Map.get(map, "deadline", 30), config.max_deadline),
+         {:ok, stall} <- stall(Map.get(map, "stall"), config.stall, config.max_stall),
          {:ok, redirects} <- redirects(Map.get(map, "redirects", 0)) do
       {:ok,
        %__MODULE__{
@@ -41,6 +43,7 @@ defmodule Glebe.HTTP.Request do
          body: body,
          limit: limit,
          deadline: deadline,
+         stall: stall,
          redirects: redirects
        }}
     end
@@ -81,6 +84,12 @@ defmodule Glebe.HTTP.Request do
 
   defp deadline(s, max) when is_number(s) and s > 0 and s <= max, do: {:ok, round(s * 1000)}
   defp deadline(_, max), do: {:error, "a request's deadline is a number of seconds above 0, at most #{max}"}
+
+  defp stall(nil, default, _max), do: {:ok, default}
+  defp stall(s, _default, max) when is_number(s) and s > 0 and s * 1000 <= max, do: {:ok, round(s * 1000)}
+
+  defp stall(_, _default, max),
+    do: {:error, "a request's stall is a number of seconds above 0, at most #{div(max, 1000)}"}
 
   defp redirects(n) when is_integer(n) and n >= 0 and n <= 10, do: {:ok, n}
   defp redirects(_), do: {:error, "a request's redirects is an integer from 0 to 10"}

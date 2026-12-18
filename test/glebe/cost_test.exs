@@ -3,7 +3,7 @@ defmodule Glebe.CostTest do
 
   alias Glebe.TestRun
 
-  # The fuel each program uses with version 5 of the price table. A change
+  # The fuel each program uses with version 6 of the price table. A change
   # to the compiler's charging or to a price changes these, and a
   # deliberate change updates them along with `Glebe.Cost.version/0`.
   @recorded [
@@ -19,7 +19,8 @@ defmodule Glebe.CostTest do
     {"maps", "let m = {}\nfor i in 0..200 { m[i] = i * i }\nreturn List.len(Map.keys(m))", 2832},
     {"inspect", "return inspect([1, (2, \"three\"), {\"four\": [5]}])", 107},
     {"eval", ~s|let x = 2\nreturn (eval("x * 3", {"x": x}), bindings())|, 182},
-    {"copies", "return (List.from((1, 2, 3)), Map.from_items(((1, 2), (3, 4))))", 61}
+    {"copies", "return (List.from((1, 2, 3)), Map.from_items(((1, 2), (3, 4))))", 61},
+    {"json", ~s|return JSON.decode(JSON.encode({"a": [1, 2.5, nil, true], "b": "text"}))|, 107}
   ]
 
   describe "recorded fuel" do
@@ -60,6 +61,7 @@ defmodule Glebe.CostTest do
     Map.items(m)
     Map.merge(m, m)
     String.len(s)
+    String.byte_len(s)
     String.is_empty(s)
     String.upper(s)
     String.lower(s)
@@ -73,6 +75,7 @@ defmodule Glebe.CostTest do
     String.from_codes([97])
     String.replace(s, "b", "c")
     String.repeat(s, 2)
+    JSON.decode(JSON.encode(m))
     int("12")
     float("1.5")
     inspect(xs)

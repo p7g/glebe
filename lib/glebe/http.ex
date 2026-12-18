@@ -83,9 +83,12 @@ defmodule Glebe.HTTP do
   ## Limits
 
   Every response body is bounded by its request's `"limit"`, and one
-  deadline bounds the whole exchange. The stall limit, the host's
-  `:stall` (30 seconds by default), fails a request on which no byte has
-  moved for that long, even with time left before the deadline. A
+  deadline bounds the whole exchange. The stall limit fails a request on
+  which no byte has moved for that long, even with time left before the
+  deadline. It is the request's `"stall"`, at most the host's
+  `:max_stall`, or else the host's `:stall` (30 seconds by default). A
+  request whose server takes long to start answering, such as a model
+  that writes its whole reply before sending it, names a longer one. A
   response head is at most 64 KiB and 100 fields.
 
   ## Errors
@@ -139,6 +142,7 @@ defmodule Glebe.HTTP do
     max_body: 16 * 1024 * 1024,
     max_deadline: 600,
     stall: 30,
+    max_stall: 600,
     max_requests: 16
   ]
 
@@ -155,8 +159,10 @@ defmodule Glebe.HTTP do
       16 MiB by default.
     * `:max_deadline` - the longest `"deadline"`, in seconds. 600 by
       default.
-    * `:stall` - seconds without a byte moving before a request fails.
-      30 by default.
+    * `:stall` - seconds without a byte moving before a request fails,
+      for a request that names no `"stall"` of its own. 30 by default.
+    * `:max_stall` - the longest `"stall"` a request may name, in
+      seconds. 600 by default.
     * `:max_requests` - requests in flight at once; one more fails with
       reason `"busy"`. 16 by default.
     * `:cacerts` - the CA certificates to trust, as `:ssl` takes them.
@@ -170,7 +176,7 @@ defmodule Glebe.HTTP do
 
     with {:ok, policy} <- wrap(Address.policy(opts[:addresses])),
          {:ok, credentials} <- credentials(opts[:credentials]),
-         :ok <- positive(opts, [:max_body, :max_deadline, :stall, :max_requests]) do
+         :ok <- positive(opts, [:max_body, :max_deadline, :stall, :max_stall, :max_requests]) do
       {:ok,
        %{
          policy: policy,
@@ -178,6 +184,7 @@ defmodule Glebe.HTTP do
          max_body: opts[:max_body],
          max_deadline: opts[:max_deadline],
          stall: round(opts[:stall] * 1000),
+         max_stall: round(opts[:max_stall] * 1000),
          max_requests: opts[:max_requests],
          cacerts: Keyword.get_lazy(opts, :cacerts, &:public_key.cacerts_get/0),
          pending: %{}
@@ -240,7 +247,7 @@ defmodule Glebe.HTTP do
           "params" => ["req"],
           "doc" =>
             "Sends the request map `req` (\"url\", \"limit\", and optionally \"method\", " <>
-              "\"headers\", \"body\", \"deadline\" and \"redirects\") and returns (status, headers, body)."
+              "\"headers\", \"body\", \"deadline\", \"stall\" and \"redirects\") and returns (status, headers, body)."
         },
         %{
           "name" => "scope",
@@ -259,7 +266,7 @@ defmodule Glebe.HTTP do
         policy: state.policy,
         origins: origins(Native.facet(from)),
         credentials: state.credentials.by_origin,
-        stall: state.stall,
+        stall: request.stall,
         cacerts: state.cacerts
       }
 
