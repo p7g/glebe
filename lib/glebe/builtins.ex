@@ -22,6 +22,7 @@ defmodule Glebe.Builtins do
       "reverse" => [1],
       "slice" => [3],
       "concat" => [2],
+      "from" => [1],
       "join" => [2],
       "map" => [2],
       "filter" => [2],
@@ -42,7 +43,8 @@ defmodule Glebe.Builtins do
       "items" => [1],
       "len" => [1],
       "is_empty" => [1],
-      "merge" => [2]
+      "merge" => [2],
+      "from_items" => [1]
     },
     "String" => %{
       "len" => [1],

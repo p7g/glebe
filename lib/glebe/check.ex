@@ -454,7 +454,9 @@ defmodule Glebe.Check do
   # spawning an actor runs no code. One may hold literals, operators, names
   # of constants, functions and definitions, lambdas, and tuples, lists,
   # maps and ranges of these. Operators are computed here and replaced by
-  # their results; the rest is kept as it is written.
+  # their results; the rest is kept as it is written. A constant may not
+  # hold a list or map, since every reader shares its name and code could
+  # change one; a field's initial value may, since each actor gets its own.
 
   # Resolves the names in a constant expression, and returns it as a
   # function of no parameters that returns the value, with whether it
@@ -482,7 +484,14 @@ defmodule Glebe.Check do
   defp compute_value(%Function{body: [{:return, pos, expr}]} = value, true, what, env, errors) do
     path = env.path
 
-    case not_constant(expr) do
+    case not_constant(expr) || if(what == @constant, do: mutable(expr)) do
+      {:mutable, at} ->
+        message =
+          "a constant can't hold a list or a map, which code could change; use a tuple, " <>
+            "and copy it with List.from or Map.from_items where code needs a list or map"
+
+        {value, error(errors, path, at, message)}
+
       nil ->
         case build(expr, env) do
           {:ok, expr} ->
@@ -537,6 +546,15 @@ defmodule Glebe.Check do
     do: if(op == :is, do: pos, else: not_constant(left) || not_constant(right))
 
   defp not_constant(node), do: elem(node, 1)
+
+  # Returns `{:mutable, pos}` with the position of the first list or map
+  # in a constant expression, or nil. A lambda's body is code, not part of the value.
+  defp mutable({kind, pos, _}) when kind in [:list, :map], do: {:mutable, pos}
+  defp mutable({:tuple, _, items}), do: Enum.find_value(items, &mutable/1)
+  defp mutable({:range, _, from, to, _}), do: mutable(from) || mutable(to)
+  defp mutable({:unop, _, _, operand}), do: mutable(operand)
+  defp mutable({:binop, _, _, left, right}), do: mutable(left) || mutable(right)
+  defp mutable(_node), do: nil
 
   # Returns `{:ok, expr}` with each operator replaced by its result, or
   # `{:error, pos, message}`. An operand that depends on a constant in a

@@ -48,7 +48,6 @@ defmodule Glebe.CompileTest do
     test "names of constants and functions" do
       extra = """
       let N = 5 * 60
-      let XS = [1, 2]
       fn double(x) { return x * 2 }
       """
 
@@ -56,9 +55,9 @@ defmodule Glebe.CompileTest do
       assert value("let f = double\nreturn f(3)", extra) == 6
     end
 
-    test "each read of a list constant gets its own list" do
-      extra = "let XS = [1]"
-      assert value("let a = XS\nList.push(a, 2)\nreturn XS", extra) == [1]
+    test "a tuple constant copied into a list gives each reader its own list" do
+      extra = "let XS = (1,)"
+      assert value("let a = List.from(XS)\nList.push(a, 2)\nreturn (XS, a)", extra) == {{1}, [1, 2]}
     end
 
     test "recursion" do
@@ -348,6 +347,25 @@ defmodule Glebe.CompileTest do
       assert value(~s|return Map.get({"a": 1}, "b", 0)|) == 0
       assert value(~s|let m = {"a": 1}\nMap.delete(m, "a")\nreturn Map.is_empty(m)|) == true
       assert value(~s|return Map.merge({"a": 1}, {"a": 2, "b": 3})|) == %{"a" => 2, "b" => 3}
+    end
+
+    test "copying tuples and ranges into lists and maps" do
+      assert value("return List.from((1, :a))") == [1, :a]
+      assert value("return List.from(1..3)") == [1, 2]
+      assert value("return List.from(1..=3)") == [1, 2, 3]
+      assert value("return List.from(3..1)") == []
+
+      # A copy of a list is a new list.
+      assert value("let xs = [1]\nlet ys = List.from(xs)\nList.push(ys, 2)\nreturn (xs, ys)") ==
+               {[1], [1, 2]}
+
+      assert value(~s|return Map.from_items((("a", 1), ("b", 2), ("a", 3)))|) ==
+               %{"a" => 3, "b" => 2}
+
+      assert value(~s|return Map.from_items(Map.items({"a": 1}))|) == %{"a" => 1}
+      assert {"type", _} = error("return Map.from_items((1, 2))")
+      assert {"bad_key", _} = error("return Map.from_items((([1], 2),))")
+      assert {"type", _} = error("return List.from(\"ab\")")
     end
 
     test "strings and conversions" do

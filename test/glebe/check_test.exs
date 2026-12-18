@@ -57,12 +57,10 @@ defmodule Glebe.CheckTest do
     end
 
     test "a constant is a literal with one name" do
-      assert [n, m] = check!("let N = -1\nlet M = {\"a\": (1, [:x])}").constants
+      assert [n, m] = check!("let N = -1\nlet M = (\"a\", (1, :x))").constants
 
       assert %{name: "N", pos: 1, params: [], body: [{:return, 1, {:lit, 1, -1}}]} = n
-
-      assert %{name: "M", body: [{:return, 2, {:map, 2, [{{:lit, 2, "a"}, {:tuple, 2, _}}]}}]} =
-               m
+      assert %{name: "M", body: [{:return, 2, {:tuple, 2, [{:lit, 2, "a"}, {:tuple, 2, _}]}}]} = m
 
       assert error("let A, B = (1, 2)") == {1, "a constant declares one name"}
     end
@@ -70,7 +68,7 @@ defmodule Glebe.CheckTest do
     test "a constant is a constant expression, which runs no code" do
       source = """
       import "t"
-      let A = [B, f, Act, T.G]
+      let A = (B, f, Act, T.G)
       let B = -2
       let C = fn(x) => x + B
       fn f() {}
@@ -81,7 +79,7 @@ defmodule Glebe.CheckTest do
 
       assert a.body == [
                {:return, 2,
-                {:list, 2,
+                {:tuple, 2,
                  [
                    {:const, 2, "m", "B"},
                    {:fn_ref, 2, "m", "f"},
@@ -133,25 +131,49 @@ defmodule Glebe.CheckTest do
 
     test "collections, truthiness and tuple ordering are computed" do
       source = """
-      let L = [1, (2, {"a": 1})]
-      let SAME = L == [1.0, (2, {"a": 1})]
+      let T = (1, (2, "a"))
+      let SAME = T == (1.0, (2, "a"))
       let NAME = nil || "untitled"
-      let LIST = [] || L
       let EMPTY = !""
       let FIRST = (1, "b") < (1, "c")
       let F = fn(x) => x
       let G = F == F && (fn(x) => x) != F
+      actor A {
+        same = [1, (2, {"a": 1})] == [1.0, (2, {"a": 1})]
+        list = [] || T
+      }
       """
 
-      values =
-        Map.new(check!(source).constants, fn %{name: n, body: [{:return, _, e}]} -> {n, e} end)
+      m = check!(source)
+      values = Map.new(m.constants, fn %{name: n, body: [{:return, _, e}]} -> {n, e} end)
 
       assert values["SAME"] == {:lit, 2, true}
       assert values["NAME"] == {:lit, 3, "untitled"}
-      assert values["LIST"] == {:const, 4, "m", "L"}
-      assert values["EMPTY"] == {:lit, 5, true}
-      assert values["FIRST"] == {:lit, 6, true}
-      assert values["G"] == {:lit, 8, true}
+      assert values["EMPTY"] == {:lit, 4, true}
+      assert values["FIRST"] == {:lit, 5, true}
+      assert values["G"] == {:lit, 7, true}
+
+      fields = Map.new(hd(m.actors).fields, fn %{name: n, body: [{:return, _, e}]} -> {n, e} end)
+      assert fields["same"] == {:lit, 9, true}
+      assert fields["list"] == {:const, 10, "m", "T"}
+    end
+
+    test "a constant can't hold a list or a map" do
+      message =
+        "a constant can't hold a list or a map, which code could change; use a tuple, " <>
+          "and copy it with List.from or Map.from_items where code needs a list or map"
+
+      assert {:error, [%{line: 1, column: 9, message: ^message}]} = Check.run(%{"m" => "let A = [1]"})
+
+      assert {:error, [%{line: 1, column: 13, message: ^message}]} =
+               Check.run(%{"m" => ~s|let A = (1, {"a": 1})|})
+
+      assert error("let A = [1] + [2]") == {1, message}
+
+      # A lambda's body runs when it is called, so it may build a list.
+      assert %{} = check!("let A = fn() => [1]")
+      # Each actor gets its own field.
+      assert %{} = check!(actor("xs = [1]"))
     end
 
     test "a field's initial value is computed too" do
@@ -169,16 +191,16 @@ defmodule Glebe.CheckTest do
                {1,
                 "a constant's value raises `type`: `+` takes two numbers or two strings, not a number and a string"}
 
-      assert error("let L = [1]\nlet N = L + 1") ==
+      assert error("let T = (1,)\nlet N = T + 1") ==
                {2,
-                "a constant's value raises `type`: `+` takes two numbers or two strings, not a list and a number"}
+                "a constant's value raises `type`: `+` takes two numbers or two strings, not a tuple and a number"}
 
       assert error("let N = (1, :a) < (1, :b)") ==
                {1, "a constant's value raises `type`: `<` can't order a symbol and a symbol"}
 
-      assert error("let M = {[1]: 2}") ==
-               {1,
-                "a constant's value raises `bad_key`: a list or map can't be a map key, because it can change"}
+      assert error(actor("m = {[1]: 2}")) ==
+               {2,
+                "a field's initial value raises `bad_key`: a list or map can't be a map key, because it can change"}
 
       assert error("let R = 1..2.5") ==
                {1, "a constant's value raises `type`: a range's ends must be integers"}
@@ -189,7 +211,7 @@ defmodule Glebe.CheckTest do
     end
 
     test "constants can't refer to each other in a cycle" do
-      assert error("let A = [B]\nlet B = (A,)") ==
+      assert error("let A = (B,)\nlet B = (A,)") ==
                {2, "constants refer to each other in a cycle: A -> B -> A"}
 
       assert error("let A = A") == {1, "constants refer to each other in a cycle: A -> A"}

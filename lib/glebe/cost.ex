@@ -54,6 +54,9 @@ defmodule Glebe.Cost do
     "List.sort" => 800,
     # Per element of both lists.
     "List.concat" => 2000,
+    # Per element of the list built. List.reverse's price, for the same
+    # copy, until a version measures it.
+    "List.from" => 2200,
     # Per byte of the string built.
     "List.join" => 200,
     # Per entry of the map, or of both maps for merge.
@@ -61,6 +64,9 @@ defmodule Glebe.Cost do
     "Map.values" => 6100,
     "Map.items" => 8200,
     "Map.merge" => 21_500,
+    # Per pair. Map.merge's price, for the same map built, until a version
+    # measures it.
+    "Map.from_items" => 21_500,
     # Per byte of the string read.
     "String.len" => 100,
     "String.upper" => 900,

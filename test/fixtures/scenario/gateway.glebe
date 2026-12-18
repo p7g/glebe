@@ -1,15 +1,26 @@
 // The model gateway. Code reaches a model only through a gateway, which
 // holds the provider reference and keeps spending under a daily budget.
 
-// Prices in dollars per million tokens, as (input, output).
-let PRICES = {
-  "small": (1.0, 5.0),
-  "large": (5.0, 25.0),
+// Prices in dollars per million tokens, as (model, (input, output)).
+let PRICES = (
+  ("small", (1.0, 5.0)),
+  ("large", (5.0, 25.0)),
+)
+
+// Returns the (input, output) prices of `model`, or nil for a model
+// with none.
+fn prices(model) {
+  for name, prices in PRICES {
+    if name == model {
+      return prices
+    }
+  }
+  return nil
 }
 
 // Returns the cost in dollars of a reply's `usage` on `model`.
 fn cost(model, usage) {
-  let input_price, output_price = PRICES[model]
+  let input_price, output_price = prices(model)
   let input = usage["input_tokens"] * input_price
   let output = usage["output_tokens"] * output_price
   return (input + output) / 1000000
@@ -51,7 +62,7 @@ actor Metered {
     }
 
     let model = Map.get(options, "model", "small")
-    if !Map.has(PRICES, model) {
+    if prices(model) == nil {
       raise {"kind": "invalid_input", "message": "no model " + model}
     }
     let request = {

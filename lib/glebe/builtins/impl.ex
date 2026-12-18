@@ -236,6 +236,22 @@ defmodule Glebe.Builtins.Impl do
     new_list(slice(items, from, to))
   end
 
+  defp list("from", [{:tup, elements, _}]) do
+    items = Tuple.to_list(elements)
+    Cost.charge("List.from", length(items))
+    new_list(items)
+  end
+
+  defp list("from", [{:range, from, to, inclusive?}]) do
+    last = if inclusive?, do: to, else: to - 1
+    # Charge before building, so a long range runs out of fuel instead of
+    # memory.
+    Cost.charge("List.from", max(last - from + 1, 0))
+    new_list(if last < from, do: [], else: Enum.to_list(from..last))
+  end
+
+  defp list("from", [l]), do: new_list(charged_items(l, "List.from"))
+
   defp list("concat", [a, b]) do
     a = items(a, "List.concat")
     b = items(b, "List.concat")
@@ -346,6 +362,24 @@ defmodule Glebe.Builtins.Impl do
 
   defp map("merge", [a, b]) do
     pairs = entries(a, "Map.merge") ++ entries(b, "Map.merge")
+    Turn.alloc(fn heap -> Heap.new_map(heap, pairs, &Cost.charge_key/1) end)
+  end
+
+  defp map("from_items", [items]) do
+    items =
+      case items do
+        {:tup, elements, _} -> Tuple.to_list(elements)
+        l -> items(l, "Map.from_items")
+      end
+
+    Cost.charge("Map.from_items", length(items))
+
+    pairs =
+      Enum.map(items, fn
+        {:tup, {k, v}, 2} -> {k, v}
+        _ -> raise_error(:type, "Map.from_items takes a list or tuple of (key, value) pairs")
+      end)
+
     Turn.alloc(fn heap -> Heap.new_map(heap, pairs, &Cost.charge_key/1) end)
   end
 

@@ -830,8 +830,7 @@ defmodule Glebe.Compile do
     index = layout.constants[name]
 
     # A constant whose value is a scalar is the same every time, so use it
-    # directly. Any other is built on each read, so each reader gets its
-    # own lists and maps.
+    # directly. Build any other (a tuple, range or lambda) on each read.
     case value_node(layout, index) do
       {:lit, _, value} -> fn _frame -> value end
       {:sym, _, sym} -> fn _frame -> {:sym, sym} end
