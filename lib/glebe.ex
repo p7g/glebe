@@ -4,13 +4,13 @@ defmodule Glebe do
   security, run on the BEAM.
   """
 
-  alias Glebe.{Check, Code, Compile}
+  alias Glebe.{Check, Code, Compile, Library}
 
   @doc """
   Checks and compiles `sources`, a map from each module's path to its
   source text, and registers the compiled modules so any process can run
   them. They stay registered until the node stops; use a runtime
-  (`Glebe.Code.load/2`) for code that should be collected once nothing
+  (`Glebe.Code.load/3`) for code that should be collected once nothing
   uses it. `opts` go to `Glebe.Compile.run/2`.
 
   Returns `{:ok, modules}`, a map from path to `Glebe.Code.Module`, or
@@ -27,6 +27,16 @@ defmodule Glebe do
   # Checks and compiles `sources` as `load/2` does, without registering
   # the modules.
   def compile(sources, opts \\ []) do
-    with {:ok, checked} <- Check.run(sources), do: {:ok, Compile.run(checked, opts)}
+    with {:ok, checked} <- Check.run(sources),
+         do: {:ok, with_sources(Compile.run(checked, opts), sources)}
+  end
+
+  @doc false
+  # Sets the source of each of the compiled `modules`, from `sources` or
+  # the standard library.
+  def with_sources(modules, sources) do
+    Map.new(modules, fn {path, module} ->
+      {path, %{module | source: Map.get_lazy(sources, path, fn -> Library.sources()[path] end)}}
+    end)
   end
 end

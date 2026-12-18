@@ -10,7 +10,7 @@ defmodule Glebe.Collector do
   A module is kept when it is:
 
     * pinned: loaded into a live runtime under a path (see
-      `Glebe.Code.load/2`), loaded by the host with `Glebe.load/2`, or a
+      `Glebe.Code.load/3`), loaded by the host with `Glebe.load/2`, or a
       standard library module;
     * the version a live actor runs;
     * named by a function or definition value that a live actor's fields

@@ -2,8 +2,9 @@ defmodule Glebe.Runtime do
   @moduledoc """
   Runs Glebe code for an Elixir host.
 
-  A runtime holds the code loaded into it, the default limits of its
-  root actors, and the root actors themselves. It owns every root actor,
+  A runtime holds a registry, which maps each loaded module's path to one
+  version (see `Glebe.Code.load/3`), the default limits of its root
+  actors, and the root actors themselves. It owns every root actor,
   so stopping the runtime ends every actor in it. Runtimes on one node
   share nothing: an actor in one can reach an actor in another only
   through a reference the host passes between them.
@@ -163,9 +164,15 @@ defmodule Glebe.Runtime do
   defp opaque?(_term), do: false
 
   @doc false
-  # Records `modules`, a map from path to `Glebe.Code.Module`, as loaded
-  # into `rt`. Used by `Glebe.Code.load/2`.
-  def loaded(rt, modules), do: GenServer.call(rt, {:loaded, modules})
+  # Moves the registry's names to `versions`, a map from path to the hash
+  # of a stored module, and returns :ok. Returns `{:error, :conflict}`
+  # and moves nothing when a registered module would then import a
+  # version other than the registered one. Used by `Glebe.Code.load/3`.
+  def register(rt, versions), do: GenServer.call(rt, {:register, versions})
+
+  @doc false
+  # Returns the registry, a map from path to version hash.
+  def registry(rt), do: GenServer.call(rt, :registry)
 
   @doc false
   # Returns what a native actor in `rt` needs: the runtime's pid, its
@@ -206,20 +213,34 @@ defmodule Glebe.Runtime do
         dispatch(on_error, backlog, ref, 0)
       end)
 
-    {:ok, Map.merge(config, %{modules: %{}, errors: errors})}
+    {:ok, Map.merge(config, %{registry: %{}, errors: errors})}
   end
 
   @impl true
-  def handle_call({:loaded, modules}, _from, state) do
-    # `Glebe.Code.load/2` pinned the new modules to this runtime. Unpin
-    # the ones they replace, so a module no actor runs can be collected.
-    for {path, module} <- modules,
-        old = state.modules[path],
-        old != nil and old.hash != module.hash,
-        do: Glebe.Collector.unpin(old.hash, self())
+  def handle_call({:register, versions}, _from, state) do
+    registry = Map.merge(state.registry, versions)
 
-    {:reply, :ok, %{state | modules: Map.merge(state.modules, modules)}}
+    if consistent?(registry) do
+      # Pin the new versions to this runtime, and unpin the ones they
+      # replace, so a version no actor runs can be collected.
+      Enum.each(versions, fn {path, hash} ->
+        case state.registry[path] do
+          ^hash ->
+            :ok
+
+          old ->
+            Glebe.Collector.pin(hash, self())
+            if old, do: Glebe.Collector.unpin(old, self())
+        end
+      end)
+
+      {:reply, :ok, %{state | registry: registry}}
+    else
+      {:reply, {:error, :conflict}, state}
+    end
   end
+
+  def handle_call(:registry, _from, state), do: {:reply, state.registry, state}
 
   def handle_call(:limits, _from, state), do: {:reply, state.limits, state}
 
@@ -228,7 +249,7 @@ defmodule Glebe.Runtime do
   end
 
   def handle_call({:spawn_root, name, limits}, _from, state) do
-    case definition(state.modules, name) do
+    case definition(state.registry, name) do
       {:ok, module, actor} ->
         # Replace the defaults key by key. Unless the host set a CPU limit,
         # `Glebe.Actor.start/4` derives one from the fuel limit.
@@ -277,11 +298,22 @@ defmodule Glebe.Runtime do
       )
   end
 
+  # Returns true when every module in `registry` imports the registered
+  # version of each non-library module it imports.
+  defp consistent?(registry) do
+    Enum.all?(registry, fn {_path, hash} ->
+      Enum.all?(Glebe.Code.fetch(hash).imports, fn {path, imported} ->
+        Glebe.Library.library?(path) or registry[path] == imported
+      end)
+    end)
+  end
+
   # Returns `{:ok, module, actor}` for the definition `name`, or
   # `{:error, message}`.
-  defp definition(modules, name) when is_binary(name) do
+  defp definition(registry, name) when is_binary(name) do
     with [_, path, actor] <- Regex.run(~r/^(.+)\.([^.]+)$/, name),
-         {:ok, module} <- Map.fetch(modules, path),
+         {:ok, hash} <- Map.fetch(registry, path),
+         module = Glebe.Code.fetch(hash),
          true <- Map.has_key?(module.actors, actor) do
       {:ok, module, actor}
     else

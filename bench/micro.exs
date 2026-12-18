@@ -1,6 +1,6 @@
 # Measures the interpreter's costs. Run one section, or all:
 #
-#     heavy --budget 20m -- mix run bench/micro.exs [fuel|turns|builtins|collect|actors|discovery]
+#     heavy --budget 20m -- mix run bench/micro.exs [fuel|turns|builtins|collect|actors|discovery|loading]
 #
 # Each timing is the median of several runs after a warm-up run.
 
@@ -534,18 +534,66 @@ defmodule Bench.Discovery do
   end
 end
 
+defmodule Bench.Loading do
+  # Measures a load into a runtime whose registry holds a chain of `n`
+  # modules, each importing the one before it and defining a small actor.
+  # Changing the bottom module rebuilds the whole chain; changing the top
+  # one re-checks the chain beneath it without rebuilding it.
+  alias Glebe.{Code, Runtime}
+
+  def run do
+    # Keep collection passes out of the timings: each rebuild of a long
+    # chain registers enough modules to start one. The collect section
+    # measures those.
+    Application.put_env(:glebe, :collect_code_after, :never)
+    Bench.row(["modules", "bottom changed (ms)", "top changed (ms)", "per module (ms)"])
+
+    for n <- [10, 50, 200, 1000] do
+      {:ok, rt} = Runtime.start_link()
+      {:ok, _} = Code.load(rt, Map.new(0..(n - 1), &{path(&1), source(&1, 0)}))
+
+      bottom = Bench.time(fn -> {:ok, _} = Code.load(rt, %{path(0) => source(0, next())}) end, 5)
+      top = Bench.time(fn -> {:ok, _} = Code.load(rt, %{path(n - 1) => source(n - 1, next())}) end, 5)
+      Runtime.stop(rt)
+
+      Bench.row([n, ms(bottom), ms(top), ms(bottom / n)])
+    end
+
+    Application.delete_env(:glebe, :collect_code_after)
+  end
+
+  defp next, do: System.unique_integer([:positive])
+  defp path(i), do: "m#{i}"
+  defp ms(us), do: Float.round(us / 1000, 2)
+
+  defp source(0, k), do: "fn f() { return #{k} }\nactor A0 { n = 0\n on get() { return f() + this.n } }"
+
+  defp source(i, k) do
+    """
+    import "m#{i - 1}"
+    fn f() { return M#{i - 1}.f() + #{k} }
+    actor A#{i} {
+      n = 0
+      on get() { return f() + this.n }
+      on add(x) { this.n = this.n + x\n return this.n }
+    }
+    """
+  end
+end
+
 sections = %{
   "fuel" => &Bench.Fuel.run/0,
   "turns" => &Bench.Turns.run/0,
   "builtins" => fn -> Bench.Builtins.run() end,
   "collect" => &Bench.Collect.run/0,
   "actors" => &Bench.Actors.run/0,
-  "discovery" => &Bench.Discovery.run/0
+  "discovery" => &Bench.Discovery.run/0,
+  "loading" => &Bench.Loading.run/0
 }
 
 names =
   if System.argv() == [],
-    do: ~w(fuel turns builtins collect actors discovery),
+    do: ~w(fuel turns builtins collect actors discovery loading),
     else: System.argv()
 
 for name <- names do

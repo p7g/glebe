@@ -10,7 +10,7 @@ defmodule Glebe.Code do
   """
 
   import Glebe.Error, only: [raise_error: 2]
-  alias Glebe.{Ops, Turn}
+  alias Glebe.{Ops, Syntax, Turn}
 
   defmodule Entry do
     @moduledoc """
@@ -42,31 +42,167 @@ defmodule Glebe.Code do
         field order; and `:helpers`, `:handlers` and `:migrations`, maps
         from name (or schema version) to entry index; and `:description`,
         what `describe` returns for the definition, as Elixir terms.
+      * `:imports` - a map from the path of each module it imports to the
+        version it was compiled against.
       * `:refs` - the hashes of the other modules its code refers to: the
         modules it imports.
+      * `:source` - its source text, or nil for code `eval` compiled.
     """
-    defstruct [:path, :hash, entries: {}, constants: %{}, functions: %{}, actors: %{}, refs: []]
+    defstruct [
+      :path,
+      :hash,
+      :source,
+      entries: {},
+      constants: %{},
+      functions: %{},
+      actors: %{},
+      imports: %{},
+      refs: []
+    ]
   end
 
   @doc """
   Checks and compiles `sources`, a map from each module's path to its
-  source text, and loads the modules into the runtime `rt`, so
-  `Glebe.Runtime.spawn_root/3` can find their definitions by path. A
-  module's imports must be among `sources` or in the standard library
-  (`Glebe.Library`); the library modules it imports are loaded with it.
+  source text, against the registry of the runtime `rt`, and stores the
+  modules.
+
+  A module may import any module in `sources`, in the registry, or in
+  the standard library (`Glebe.Library`). Every registered module that
+  imports a path in `sources`, directly or not, is compiled again
+  against the new code, so it gets a new version too.
+
+  With `register: true`, the default, the registry's names move to the
+  new versions at once, so `Glebe.Runtime.spawn_root/3` finds them.
+  Actors running the old versions keep running them. With `register:
+  false` the registry is unchanged.
 
   Loading is all or nothing. Returns `{:ok, versions}`, a map from path
-  to the module's version hash, or `{:error, errors}` as
-  `Glebe.Check.run/1` returns them, having loaded nothing. A path loaded
-  again names the new module from then on; actors running the old one
-  keep running it.
+  to version hash for every module compiled (the registered and library
+  modules it imports included). Returns `{:error, errors}` as
+  `Glebe.Check.run/1` returns them when a module doesn't check, such as
+  a registered module that no longer checks against the new code. Returns
+  `{:error, :conflict}` when another load moved the registry's names so
+  that these versions no longer fit it; nothing moved then.
   """
-  def load(rt, sources) do
-    with {:ok, modules} <- Glebe.compile(sources) do
-      Enum.each(modules, fn {_path, module} -> register(module, rt) end)
-      :ok = Glebe.Runtime.loaded(rt, modules)
-      {:ok, Map.new(modules, fn {path, module} -> {path, module.hash} end)}
+  def load(rt, sources, opts \\ []) do
+    with {:ok, modules, moved} <- prepare(rt, sources) do
+      commit(rt, modules, if(Keyword.get(opts, :register, true), do: moved, else: []))
     end
+  end
+
+  @doc """
+  Returns the runtime `rt`'s registry as a map from path to `%{source:,
+  hash:}`, for `load_snapshot/2`. Library modules aren't in it.
+  """
+  def snapshot(rt) do
+    Map.new(Glebe.Runtime.registry(rt), fn {path, hash} ->
+      {path, %{source: fetch(hash).source, hash: hash}}
+    end)
+  end
+
+  @doc """
+  Loads `snapshot`, as `snapshot/1` returns it, into the registry of the
+  runtime `rt`. Returns what `load/3` returns, or `{:error, {:changed,
+  paths}}`, having loaded nothing, when the modules at `paths` compile
+  to different versions than the snapshot names, as they can under
+  another interpreter version.
+  """
+  def load_snapshot(rt, snapshot) do
+    sources = Map.new(snapshot, fn {path, %{source: source}} -> {path, source} end)
+
+    with {:ok, modules, moved} <- prepare(rt, sources) do
+      changed = for {path, %{hash: hash}} <- snapshot, modules[path].hash != hash, do: path
+
+      if changed == [],
+        do: commit(rt, modules, moved),
+        else: {:error, {:changed, Enum.sort(changed)}}
+    end
+  end
+
+  # Checks and compiles `sources` with the registered modules they need.
+  # Returns `{:ok, modules, moved}`, where `moved` lists the paths whose
+  # names the load moves: `sources` and the registered modules rebuilt
+  # because they import one. Returns `{:error, errors}` otherwise.
+  defp prepare(rt, sources) do
+    registry = Glebe.Runtime.registry(rt)
+
+    case Glebe.Check.reserved(Map.keys(sources)) do
+      [] ->
+        parsed = Map.new(sources, fn {path, text} -> {path, Syntax.parse_documented(text)} end)
+        {rebuilt, kept} = needed(parsed, registry)
+        added = Map.new(rebuilt ++ kept, &{&1, fetch(registry[&1]).source})
+        all = Map.merge(added, sources)
+
+        parsed =
+          Map.merge(
+            Map.new(added, fn {p, text} -> {p, Syntax.parse_documented(text)} end),
+            parsed
+          )
+
+        with {:ok, checked} <- Glebe.Check.run_parsed(parsed),
+             do:
+               {:ok, Glebe.with_sources(Glebe.Compile.run(checked), all),
+                Map.keys(sources) ++ rebuilt}
+
+      errors ->
+        {:error, errors}
+    end
+  end
+
+  # Returns `{rebuilt, kept}`, the registered paths a load of `parsed`
+  # needs besides `parsed`. `rebuilt` lists the registered modules that
+  # import a path in `parsed`, directly or not, which get new versions.
+  # `kept` lists every other registered module those and `parsed`
+  # import, directly or not, which keep theirs.
+  defp needed(parsed, registry) do
+    imports =
+      Map.new(registry, fn {path, hash} -> {path, Map.keys(fetch(hash).imports)} end)
+      |> Map.merge(
+        Map.new(parsed, fn
+          {path, {:ok, body, _docs}} -> {path, for({:import, _, target, _} <- body, do: target)}
+          {path, _error} -> {path, []}
+        end)
+      )
+
+    importers =
+      for {path, targets} <- imports, target <- targets, reduce: %{} do
+        acc -> Map.update(acc, target, [path], &[path | &1])
+      end
+
+    loaded = Map.keys(parsed)
+    rebuilt = reach(loaded, importers, MapSet.new(loaded))
+    all = reach(MapSet.to_list(rebuilt), imports, rebuilt)
+
+    registered = fn set ->
+      set |> Enum.filter(&Map.has_key?(registry, &1)) |> Enum.reject(&(&1 in loaded))
+    end
+
+    {registered.(rebuilt), registered.(MapSet.difference(all, rebuilt))}
+  end
+
+  # Returns `seen` with every path reachable from `paths` along `edges`.
+  defp reach([], _edges, seen), do: seen
+
+  defp reach([path | rest], edges, seen) do
+    next = for p <- Map.get(edges, path, []), not MapSet.member?(seen, p), do: p
+    reach(next ++ rest, edges, MapSet.union(seen, MapSet.new(next)))
+  end
+
+  # Stores `modules`, moves the registry's names at `moved` to them, and
+  # returns `{:ok, versions}` or `{:error, :conflict}`.
+  defp commit(rt, modules, moved) do
+    # Pin the modules to this process until the runtime pins the ones it
+    # registers, so a collection pass can't erase them in between.
+    Enum.each(modules, fn {_path, module} -> register(module, self()) end)
+
+    result =
+      if moved == [],
+        do: :ok,
+        else: Glebe.Runtime.register(rt, Map.new(moved, &{&1, modules[&1].hash}))
+
+    Enum.each(modules, fn {_path, module} -> Glebe.Collector.unpin(module.hash, self()) end)
+
+    with :ok <- result, do: {:ok, Map.new(modules, fn {path, module} -> {path, module.hash} end)}
   end
 
   @doc """

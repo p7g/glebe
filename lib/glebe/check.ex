@@ -47,13 +47,21 @@ defmodule Glebe.Check do
   `:column` and `:message`, sorted by module and position.
   """
   def run(sources) when is_map(sources) do
-    reserved =
-      for path <- Map.keys(sources), String.starts_with?(path, Library.prefix()) do
-        message = ~s(the path prefix "#{Library.prefix()}" is reserved for the standard library)
-        %{module: path, line: 1, column: 1, message: message}
-      end
+    case reserved(Map.keys(sources)) do
+      [] -> parse(sources)
+      errors -> {:error, errors}
+    end
+  end
 
-    if reserved == [], do: parse(sources), else: {:error, sort(reserved)}
+  @doc false
+  # Returns an error for each of `paths` that starts with the library's
+  # prefix, sorted as `run/1` sorts them.
+  def reserved(paths) do
+    for path <- paths, String.starts_with?(path, Library.prefix()) do
+      message = ~s(the path prefix "#{Library.prefix()}" is reserved for the standard library)
+      %{module: path, line: 1, column: 1, message: message}
+    end
+    |> sort()
   end
 
   defp parse(sources) do

@@ -23,6 +23,9 @@ defmodule Glebe.Library do
   @doc "Returns the path prefix the standard library reserves."
   def prefix, do: "glebe/"
 
+  @doc "Returns true when `path` names a module in the standard library."
+  def library?(path), do: String.starts_with?(path, prefix())
+
   @doc "Returns a map from each standard library module's path to its source."
   def sources, do: @sources
 
