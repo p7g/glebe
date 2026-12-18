@@ -862,6 +862,12 @@ defmodule Glebe.Check do
   # ---------------------------------------------------------------------
   # Expressions
 
+  defp expr({:lit, pos, n} = node, st) when is_integer(n) do
+    if Ops.int_fits?(n),
+      do: {node, st},
+      else: {node, add_error(st, pos, "this integer is larger than #{Ops.int_bits()} bits")}
+  end
+
   defp expr({kind, _, _} = node, st) when kind in [:lit, :sym], do: {node, st}
 
   defp expr({:var, pos, name} = node, st) do

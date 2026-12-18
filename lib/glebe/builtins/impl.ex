@@ -30,7 +30,11 @@ defmodule Glebe.Builtins.Impl do
   # ---------------------------------------------------------------------
   # Global functions
 
-  @max_digits 4300
+  # 2^1024 has 309 decimal digits.
+  @max_digits 309
+
+  defp too_large,
+    do: raise_error(:arithmetic, "int's result is larger than #{Ops.int_bits()} bits")
 
   defp global("type", [v]), do: type(v)
   defp global("inspect", [v]), do: Ops.show(v, Turn.heap(), charge: &Cost.charge("inspect", &1))
@@ -47,14 +51,16 @@ defmodule Glebe.Builtins.Impl do
     Cost.charge("int", byte_size(v))
     v = String.trim(v)
 
-    # Parsing takes more than linear time in the number of digits, so cap
-    # it where a price per byte still holds, as Python does.
-    if byte_size(String.trim_leading(v, "-")) > @max_digits,
-      do: raise_error(:type, "int takes a string of at most #{@max_digits} digits")
+    # Parsing takes more than linear time in the number of digits, so
+    # refuse a string too long to fit in an integer before parsing it.
+    digits = v |> String.trim_leading("-") |> String.trim_leading("+") |> String.trim_leading("0")
+
+    if byte_size(digits) > @max_digits and String.match?(digits, ~r/\A[0-9]+\z/),
+      do: too_large()
 
     case Integer.parse(v) do
-      {n, ""} -> n
-      _ -> raise_error(:type, "#{inspect(v)} isn't an integer")
+      {n, ""} -> if Ops.int_fits?(n), do: n, else: too_large()
+      _ -> raise_error(:type, "#{Ops.show(v, Turn.heap(), limit: 200)} isn't an integer")
     end
   end
 

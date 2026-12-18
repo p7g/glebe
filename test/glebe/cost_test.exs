@@ -109,13 +109,51 @@ defmodule Glebe.CostTest do
       assert {:error, %{"kind" => "fuel"}} = TestRun.call(source(body), "main", [], 100_000)
     end
 
-    test "int takes at most 4,300 digits" do
-      four_thousand = ~s|return int(String.repeat("7", 4300))|
-      assert {:ok, n} = TestRun.call(source(four_thousand), "main")
-      assert n == String.to_integer(String.duplicate("7", 4300))
+    test "int refuses a long string of digits before parsing it" do
+      too_long = ~s|return int(String.repeat("7", 100000))|
 
-      too_long = ~s|return int(String.repeat("7", 4301))|
-      assert {:error, %{"kind" => "type"}} = TestRun.call(source(too_long), "main")
+      assert {:error, %{"kind" => "arithmetic"}} =
+               TestRun.call(source(too_long), "main", [], 100_000)
+    end
+  end
+
+  describe "integers hold at most 1,024 bits" do
+    test "arithmetic past the limit raises arithmetic" do
+      doubled = fn n -> "let x = 1\nfor i in 0..#{n} { x = x * 2 }\nreturn x" end
+      assert {:ok, n} = TestRun.call(source(doubled.(1023)), "main")
+      assert n == Integer.pow(2, 1023)
+      assert {:error, %{"kind" => "arithmetic"}} = TestRun.call(source(doubled.(1024)), "main")
+
+      assert {:error, %{"kind" => "arithmetic"}} =
+               TestRun.call(source(doubled.(1024) <> " - 1"), "main")
+    end
+
+    test "repeated squaring stops at the limit" do
+      body = "let x = 3\nwhile true { x = x * x }"
+      assert {:error, %{"kind" => "arithmetic"}} = TestRun.call(source(body), "main")
+    end
+
+    test "a literal past the limit is a check error" do
+      big = "1" <> String.duplicate("0", 309)
+      assert {:error, [error]} = Glebe.load(%{"main" => "fn main() { return #{big} }"})
+      assert error.message =~ "larger than 1024 bits"
+    end
+
+    test "int parses up to the limit" do
+      fits = ~s|return int("1" + String.repeat("0", 307))|
+      assert {:ok, n} = TestRun.call(source(fits), "main")
+      assert n == Integer.pow(10, 307)
+
+      too_large = ~s|return int("1" + String.repeat("0", 309))|
+      assert {:error, %{"kind" => "arithmetic"}} = TestRun.call(source(too_large), "main")
+
+      zeros = ~s|return int(String.repeat("0", 1000) + "7")|
+      assert {:ok, 7} = TestRun.call(source(zeros), "main")
+    end
+
+    test "a larger integer from Elixir has no Glebe equivalent" do
+      assert {:error, %{"kind" => "bad_value"}} =
+               TestRun.call("fn main(x) { return x }", "main", [Integer.pow(2, 1024)])
     end
   end
 

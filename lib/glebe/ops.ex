@@ -24,10 +24,26 @@ defmodule Glebe.Ops do
   import Glebe.Error, only: [raise_error: 2]
   alias Glebe.Heap
 
+  # Integers hold at most this many bits, besides their sign. Arithmetic on
+  # unbounded integers takes more than linear time in their size, which a
+  # price per operator can't cover, and 1,024 bits keeps every operator
+  # under a microsecond.
+  @int_bits 1024
+  @int_limit Bitwise.bsl(1, @int_bits)
+  # The largest integer the 64-bit BEAM holds without a bignum.
+  @small_max Bitwise.bsl(1, 59) - 1
+
+  @doc "Returns the most bits an integer may hold, besides its sign."
+  def int_bits, do: @int_bits
+
+  @doc "Returns whether `n` is an integer Glebe can hold: below 2^1024 in magnitude."
+  def int_fits?(n) when is_integer(n), do: n < @int_limit and n > -@int_limit
+
   @doc """
   Returns the result of the binary operator `op` on `a` and `b`.
 
-  Arithmetic takes numbers, and `+` also joins two strings. An integer and
+  Arithmetic takes numbers, and `+` also joins two strings. An integer
+  result larger than 1,024 bits raises `arithmetic`. An integer and
   a float give a float, and `/` always gives a float. `%` rounds toward
   negative infinity. `==` and `!=` never raise; see `equal?/3`. Ordering
   takes two numbers, two strings or two tuples; see `compare/3`.
@@ -346,7 +362,18 @@ defmodule Glebe.Ops do
   # The BEAM raises on a float result too large to represent, so a result
   # here is always finite.
   defp arithmetic(fun) do
-    fun.()
+    # Compare with the largest small integer first, because comparing with
+    # a bignum such as the limit takes about 12 ns and most results are
+    # small. Only a result that is already a bignum pays for that.
+    case fun.() do
+      n when is_integer(n) and (n > @small_max or n < -@small_max) ->
+        if int_fits?(n),
+          do: n,
+          else: raise_error(:arithmetic, "the result is larger than #{@int_bits} bits")
+
+      n ->
+        n
+    end
   rescue
     ArithmeticError -> raise_error(:arithmetic, "the result is too large to represent")
   end

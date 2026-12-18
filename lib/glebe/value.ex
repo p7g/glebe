@@ -73,6 +73,16 @@ defmodule Glebe.Value do
   allocated in `heap`, as `{value, heap}`. Raises `bad_value` for a term
   with no Glebe equivalent, such as a pid or a binary that isn't UTF-8.
   """
+  def from_elixir(term, heap) when is_integer(term) do
+    if Glebe.Ops.int_fits?(term),
+      do: {term, heap},
+      else:
+        raise_error(
+          :bad_value,
+          "an integer larger than #{Glebe.Ops.int_bits()} bits has no Glebe equivalent"
+        )
+  end
+
   def from_elixir(term, heap)
       when is_nil(term) or is_boolean(term) or is_number(term),
       do: {term, heap}
