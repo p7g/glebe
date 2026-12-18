@@ -35,12 +35,16 @@ defmodule Glebe.Turn do
       fails with `cpu`. Fuel should run out long before, so passing it
       points to a built-in priced too low. Default: no limit.
     * `:self` - the reference `this` returns.
+    * `:errors` - `:elixir` (the default) or `:packed`, the form of the
+      error returned when the turn fails.
 
   Returns `{:ok, value, heap, fields, fuel}` with what `fun` returned and
-  the state it left, or `{:error, error, fuel}` where `error` is an Elixir
-  map with `"kind"` and `"message"`, converted with the heap as it was when
-  the error was raised. An Elixir exception from a bug in the library is
-  logged and becomes an error of kind `internal`.
+  the state it left, or `{:error, error, fuel}`. With `errors: :elixir`,
+  `error` is an Elixir map with `"kind"` and `"message"`; with `:packed`,
+  it is the error value packed by `Glebe.Value.pack/3` for another actor.
+  Either is made from the heap as it was when the error was raised. An
+  Elixir exception from a bug in the library is logged and becomes an
+  error of kind `internal`.
   """
   def run(heap, fields, budget, fun, opts \\ []) do
     :erlang.put(@heap, heap)
@@ -48,6 +52,7 @@ defmodule Glebe.Turn do
     :erlang.put(@budget, budget)
     fill(budget)
     :erlang.put(@self, Keyword.get(opts, :self, {:ref, nil, []}))
+    form = Keyword.get(opts, :errors, :elixir)
 
     case Keyword.get(opts, :cpu) do
       nil -> Process.delete(@cpu)
@@ -60,31 +65,44 @@ defmodule Glebe.Turn do
       {:ok, value, :erlang.get(@heap), :erlang.get(@fields), used()}
     catch
       :throw, thrown ->
-        {:error, error(thrown), used()}
+        {:error, error(form, thrown), used()}
 
       kind, reason ->
         Logger.error("Glebe internal error: " <> Exception.format(kind, reason, __STACKTRACE__))
-        {:error, %{"kind" => "internal", "message" => "the runtime failed"}, used()}
+        {:error, error(form, {:glebe_error, :internal, "the runtime failed"}), used()}
     after
       Enum.each([@heap, @fields, @left, @reserve, @budget, @self, @cpu], &Process.delete/1)
     end
   end
 
-  defp error({:glebe_error, kind, message}),
+  defp error(:elixir, {:glebe_error, kind, message}),
     do: %{"kind" => Atom.to_string(kind), "message" => message}
 
   # `raise` has checked that the value is a map with a "kind" string. If
   # it can't leave the actor, report that instead.
-  defp error({:glebe_raise, value}) do
+  defp error(:elixir, {:glebe_raise, value}) do
     Value.to_elixir(value, heap())
   catch
-    {:glebe_error, kind, message} -> error({:glebe_error, kind, message})
+    {:glebe_error, kind, message} -> error(:elixir, {:glebe_error, kind, message})
   end
 
-  defp error(:glebe_fuel), do: %{"kind" => "fuel", "message" => "the turn ran out of fuel"}
+  defp error(:packed, {:glebe_error, kind, message}), do: Value.packed_error(kind, message)
 
-  defp error(:glebe_cpu),
-    do: %{"kind" => "cpu", "message" => "the turn used far more CPU than its fuel accounts for"}
+  defp error(:packed, {:glebe_raise, value}) do
+    {packed, _count} = Value.pack(value, heap())
+    packed
+  catch
+    {:glebe_error, kind, message} -> error(:packed, {:glebe_error, kind, message})
+  end
+
+  defp error(form, :glebe_fuel), do: error(form, {:glebe_error, :fuel, "the turn ran out of fuel"})
+
+  defp error(form, :glebe_cpu),
+    do:
+      error(
+        form,
+        {:glebe_error, :cpu, "the turn used far more CPU than its fuel accounts for"}
+      )
 
   @doc "Returns the current turn's heap."
   def heap, do: :erlang.get(@heap)
@@ -111,10 +129,7 @@ defmodule Glebe.Turn do
     :ok
   end
 
-  @doc """
-  Returns the reference to the actor running the turn. Until references
-  exist (stage 3), this is a placeholder.
-  """
+  @doc "Returns the reference to the actor running the turn."
   def this, do: :erlang.get(@self)
 
   @doc """

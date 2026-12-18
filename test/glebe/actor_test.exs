@@ -241,7 +241,7 @@ defmodule Glebe.ActorTest do
 
       c = start(source, "Churn")
       assert Actor.call(c, {:churn, 2_000}) == {:ok, 1}
-      heap = :sys.get_state(c).heap
+      heap = Actor.heap(c)
       assert map_size(heap.objects) == 1
     end
   end

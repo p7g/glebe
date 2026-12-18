@@ -234,6 +234,25 @@ defmodule Glebe.Value do
   end
 
   @doc """
+  Returns the error map `{"kind": kind, "message": message}` packed as
+  `pack/3` would pack it.
+  """
+  def packed_error(kind, message),
+    do: {{:obj, 0}, {{:map, [{"kind", Atom.to_string(kind)}, {"message", message}]}}}
+
+  @doc """
+  Returns the error `packed` holds as an Elixir term, as `to_elixir/2`
+  converts it. An error that can't be converted becomes a `bad_value`
+  error map.
+  """
+  def packed_to_elixir(packed) do
+    {value, heap} = unpack(packed, Heap.new())
+    to_elixir(value, heap)
+  catch
+    {:glebe_error, kind, message} -> %{"kind" => Atom.to_string(kind), "message" => message}
+  end
+
+  @doc """
   Returns the value `packed` holds, as `pack/3` made it, with a fresh
   object in `heap` for each object it holds, as `{value, heap}`.
   """

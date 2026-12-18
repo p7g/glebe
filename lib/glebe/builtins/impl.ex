@@ -4,13 +4,15 @@ defmodule Glebe.Builtins.Impl do
 
   Each function whose work grows with its input charges for that work
   from `Glebe.Cost` before doing it, or, for `inspect` and `string`, as it
-  writes each piece of text. The functions that act on other actors
-  (`spawn`, `call`, `send` and the rest), `JSON`, `describe`, `bindings`
-  and `eval` come in later stages and raise `internal` until then.
+  writes each piece of text. `spawn`, `call`, `send` and `exit` run in
+  `Glebe.Builtins.Actors`. The other functions that act on actors,
+  `JSON`, `describe`, `bindings` and `eval` come in later milestones and
+  stages, and raise `internal` until then.
   """
 
   import Glebe.Error, only: [raise_error: 2]
   alias Glebe.{Code, Cost, Heap, Ops, Turn}
+  alias Glebe.Builtins.Actors
 
   @doc """
   Calls the built-in `name` of `module`, or the global function `name`
@@ -36,6 +38,10 @@ defmodule Glebe.Builtins.Impl do
   defp too_large,
     do: raise_error(:arithmetic, "int's result is larger than #{Ops.int_bits()} bits")
 
+  defp global("spawn", [d]), do: Actors.spawn(d)
+  defp global("call", [ref, msg]), do: Actors.call(ref, msg)
+  defp global("send", [ref, msg, on_error]), do: Actors.send(ref, msg, on_error)
+  defp global("exit", []), do: Actors.exit()
   defp global("type", [v]), do: type(v)
   defp global("inspect", [v]), do: Ops.show(v, Turn.heap(), charge: &Cost.charge("inspect", &1))
   defp global("string", [v]) when is_binary(v), do: v

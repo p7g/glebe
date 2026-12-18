@@ -92,7 +92,16 @@ defmodule Glebe.Cost do
     # Per element of a tuple, or of a function's captures, stored in a
     # list, map or box, counted as Glebe.Ops.size/1 counts: the collector
     # walks it once for each place it is stored.
-    "store" => 1000
+    "store" => 1000,
+    # Prices for acting on other actors. These are estimates until version
+    # 4 measures them, and no recorded program uses them yet.
+    # Per call, send or spawn, besides the message.
+    "call" => 300_000,
+    "send" => 100_000,
+    "spawn" => 500_000,
+    # Per value of a message, its on_error or a call's result, as
+    # Glebe.Value.pack/3 counts them.
+    "message" => 5000
   }
 
   @compare_fuel div(Map.fetch!(@prices, "compare") + 999, 1000)
