@@ -3,4 +3,22 @@ defmodule Glebe do
   An interpreter for Glebe: an actor language with object-capability
   security, run on the BEAM.
   """
+
+  alias Glebe.{Check, Code, Compile}
+
+  @doc """
+  Checks and compiles `sources`, a map from each module's path to its
+  source text, and registers the compiled modules so any process can run
+  them.
+
+  Returns `{:ok, modules}`, a map from path to `Glebe.Code.Module`, or
+  `{:error, errors}` as `Glebe.Check.run/1` returns them.
+  """
+  def load(sources) do
+    with {:ok, checked} <- Check.run(sources) do
+      modules = Compile.run(checked)
+      Enum.each(modules, fn {_path, module} -> Code.register(module) end)
+      {:ok, modules}
+    end
+  end
 end

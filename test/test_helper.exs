@@ -30,4 +30,87 @@ defmodule Glebe.TestHelpers do
   def lines(other), do: other
 end
 
+defmodule Glebe.TestRun do
+  @moduledoc false
+
+  # Runs Glebe code in a turn and returns its result as Elixir terms.
+
+  alias Glebe.{Code, Heap, Turn, Value}
+
+  @budget 1_000_000
+
+  # Loads `source` as module "main" and calls its function `name` with
+  # `args`, converted from Elixir. Returns `{:ok, value}` or
+  # `{:error, error}`.
+  def call(source, name, args \\ [], budget \\ @budget) do
+    module = load!(source)
+    index = Map.fetch!(module.functions, name)
+
+    turn({}, budget, fn -> Code.call(module.hash, index, Enum.map(args, &from/1)) end)
+    |> result()
+  end
+
+  # Loads `source`, starts actor `actor` by running its field
+  # initializers, then runs `handler` with `args`. Returns
+  # `{:ok, value, fields}` with the fields as a map from name to value, or
+  # `{:error, error}`.
+  def handle(source, actor, handler, args \\ []) do
+    module = load!(source)
+    definition = Map.fetch!(module.actors, actor)
+    empty = List.to_tuple(Enum.map(definition.fields, fn _ -> nil end))
+
+    init = fn ->
+      definition.fields
+      |> Enum.with_index()
+      |> Enum.each(fn {entry, i} -> Turn.set_field(i, Code.call(module.hash, entry, [])) end)
+    end
+
+    {:ok, _, heap, fields, _} = Turn.run(Heap.new(), empty, @budget, init)
+    index = Map.fetch!(definition.handlers, handler)
+
+    run = fn ->
+      value = Code.call(module.hash, index, Enum.map(args, &from/1))
+      heap = Turn.heap()
+      fields = Turn.field_values()
+
+      {Value.to_elixir(value, heap),
+       definition.field_names
+       |> Enum.zip(Tuple.to_list(fields))
+       |> Map.new(fn {name, v} -> {name, Value.to_elixir(v, heap)} end)}
+    end
+
+    case Turn.run(heap, fields, @budget, run) do
+      {:ok, {value, fields}, _, _, _} -> {:ok, value, fields}
+      {:error, error, _} -> {:error, error}
+    end
+  end
+
+  # Like `call/4`, but returns `{:ok, value, fuel}` with the fuel used.
+  def fuel(source, name, args \\ []) do
+    module = load!(source)
+    index = Map.fetch!(module.functions, name)
+
+    case turn({}, @budget, fn -> Code.call(module.hash, index, Enum.map(args, &from/1)) end) do
+      {:ok, value, _, _, fuel} -> {:ok, value, fuel}
+      other -> other
+    end
+  end
+
+  defp load!(source) do
+    case Glebe.load(%{"main" => source}) do
+      {:ok, modules} -> modules["main"]
+      {:error, errors} -> raise "Glebe check failed: #{inspect(errors)}"
+    end
+  end
+
+  defp turn(fields, budget, fun) do
+    Turn.run(Heap.new(), fields, budget, fn -> Value.to_elixir(fun.(), Turn.heap()) end)
+  end
+
+  defp result({:ok, value, _, _, _}), do: {:ok, value}
+  defp result({:error, error, _}), do: {:error, error}
+
+  defp from(term), do: Turn.alloc(&Value.from_elixir(term, &1))
+end
+
 ExUnit.start()

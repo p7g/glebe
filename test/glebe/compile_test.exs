@@ -1,0 +1,418 @@
+defmodule Glebe.CompileTest do
+  use ExUnit.Case, async: true
+
+  alias Glebe.TestRun
+
+  # Runs `body` as the body of `fn main()` and returns its result.
+  defp run(body, extra) do
+    TestRun.call("fn main() {\n" <> body <> "\n}\n" <> extra, "main")
+  end
+
+  defp value(body, extra \\ "") do
+    {:ok, value} = run(body, extra)
+    value
+  end
+
+  defp error(body, extra \\ "") do
+    {:error, error} = run(body, extra)
+    {error["kind"], error["message"]}
+  end
+
+  describe "expressions" do
+    test "literals and operators" do
+      assert value("return 1 + 2 * 3") == 7
+      assert value(~s|return "a" + "b"|) == "ab"
+      assert value("return 7 / 2") == 3.5
+      assert value("return (1, :ok)") == {1, :ok}
+      assert value("return [1, [2]]") == [1, [2]]
+      assert value(~s|return {"a": 1}|) == %{"a" => 1}
+      assert value("return 1 < 2 && 2 < 3") == true
+      assert value("return !0") == true
+    end
+
+    test "&& and || return the operand that decided" do
+      assert value(~s/return nil || "untitled"/) == "untitled"
+      assert value(~s/return 0 && f()/, "fn f() { return 1 / 0 }") == 0
+    end
+
+    test "a function without return returns nil" do
+      assert value("let x = 1") == nil
+    end
+
+    test "indexing, with negative indexes from the end" do
+      assert value("let xs = [1, 2, 3]\nreturn xs[-1]") == 3
+      assert value(~s|let m = {"a": 1}\nreturn m["a"]|) == 1
+      assert value("return (1, 2)[1]") == 2
+    end
+
+    test "names of constants and functions" do
+      extra = """
+      let N = 5 * 60
+      let XS = [1, 2]
+      fn double(x) { return x * 2 }
+      """
+
+      assert value("return double(N)", extra) == 600
+      assert value("let f = double\nreturn f(3)", extra) == 6
+    end
+
+    test "each read of a list constant gets its own list" do
+      extra = "let XS = [1]"
+      assert value("let a = XS\nList.push(a, 2)\nreturn XS", extra) == [1]
+    end
+
+    test "recursion" do
+      extra = "fn fib(n) { if n < 2 { return n }\nreturn fib(n - 1) + fib(n - 2) }"
+      assert value("return fib(15)", extra) == 610
+    end
+  end
+
+  describe "statements" do
+    test "let, assignment and compound assignment" do
+      assert value("let x = 1\nx += 2\nx *= 10\nreturn x") == 30
+    end
+
+    test "unpacking a tuple or list" do
+      assert value("let a, b = (1, 2)\nreturn b - a") == 1
+      assert value("let a, b = [1, 2]\nreturn a + b") == 3
+      assert {"type", "can't unpack 3 values into 2 names"} = error("let a, b = (1, 2, 3)")
+    end
+
+    test "assigning into lists and maps" do
+      assert value("let xs = [1, 2]\nxs[0] = 5\nxs[-1] += 1\nreturn xs") == [5, 3]
+      assert value(~s|let m = {}\nm["a"] = 1\nm["a"] += 1\nreturn m|) == %{"a" => 2}
+    end
+
+    test "a list is shared, not copied, when assigned" do
+      assert value("let a = [1]\nlet b = a\nList.push(b, 2)\nreturn a") == [1, 2]
+    end
+
+    test "if, else if and else" do
+      grade = """
+      fn grade(score) {
+        if score > 90 { return "A" } else if score > 80 { return "B" } else { return "C" }
+      }
+      """
+
+      assert value("return [grade(95), grade(85), grade(10)]", grade) == ["A", "B", "C"]
+    end
+
+    test "while with break and continue" do
+      body = """
+      let i = 0
+      let seen = []
+      while true {
+        i += 1
+        if i > 6 { break }
+        if i % 2 == 0 { continue }
+        List.push(seen, i)
+      }
+      return seen
+      """
+
+      assert value(body) == [1, 3, 5]
+    end
+
+    test "for over lists, ranges, map keys and tuples" do
+      assert value("let s = 0\nfor x in [1, 2, 3] { s += x }\nreturn s") == 6
+      assert value("let s = 0\nfor i in 0..4 { s += i }\nreturn s") == 6
+      assert value("let s = 0\nfor i in 1..=4 { s += i }\nreturn s") == 10
+
+      assert value(~s|let ks = []\nfor k in {"b": 1, "a": 2} { List.push(ks, k) }\nreturn ks|) ==
+               ["b", "a"]
+
+      assert value("let s = 0\nfor x in (1, 2) { s += x }\nreturn s") == 3
+    end
+
+    test "for unpacks each element" do
+      body =
+        ~s|let s = ""\nfor k, v in Map.items({"a": 1, "b": 2}) { s += k + string(v) }\nreturn s|
+
+      assert value(body) == "a1b2"
+    end
+
+    test "for loops over a list as it was when the loop started" do
+      assert value("let xs = [1, 2]\nfor x in xs { List.push(xs, x) }\nreturn xs") == [1, 2, 1, 2]
+    end
+
+    test "return from inside nested loops" do
+      body = "for i in 0..10 { for j in 0..10 { if i * j == 12 { return (i, j) } } }"
+      assert value(body) == {2, 6}
+    end
+
+    test "for over a number raises type" do
+      assert {"type", "for takes a list, map, tuple or range, not a number"} =
+               error("for x in 5 { }")
+    end
+  end
+
+  describe "lambdas" do
+    test "a lambda reads and assigns the locals it captures" do
+      body = """
+      let n = 0
+      let inc = fn() { n += 1 }
+      inc()
+      inc()
+      return n
+      """
+
+      assert value(body) == 2
+    end
+
+    test "a returned closure keeps its own state" do
+      extra = """
+      fn counter() {
+        let n = 0
+        return fn() { n += 1
+        return n }
+      }
+      """
+
+      assert value("let a = counter()\nlet b = counter()\na()\na()\nreturn (a(), b())", extra) ==
+               {3, 1}
+    end
+
+    test "each loop iteration declares a new variable" do
+      body = """
+      let fs = []
+      for i in 0..3 { List.push(fs, fn() => i) }
+      return List.map(fs, fn(f) => f())
+      """
+
+      assert value(body) == [0, 1, 2]
+    end
+
+    test "nested lambdas capture through each other" do
+      body = """
+      let x = 1
+      let f = fn(a) { return fn(b) => a + b + x }
+      x = 10
+      return f(2)(3)
+      """
+
+      assert value(body) == 15
+    end
+
+    test "built-ins as values" do
+      assert value(~s|let f = String.upper\nreturn f("a")|) == "A"
+
+      assert {"type", "the function takes 1 arguments, not 2"} =
+               error(~s|let f = String.upper\nreturn f("a", "b")|)
+    end
+
+    test "calling something that isn't a function raises type" do
+      assert {"type", "a number can't be called"} = error("let f = 1\nreturn f()")
+
+      assert {"type", "the function takes 1 arguments, not 0"} =
+               error("let f = fn(x) => x\nreturn f()")
+    end
+  end
+
+  describe "errors" do
+    test "operators and indexing raise their kinds" do
+      assert {"arithmetic", "division by zero"} = error("return 1 / 0")
+      assert {"missing_key", ~s|the map has no key "b"|} = error(~s|return {"a": 1}["b"]|)
+      assert {"index", _} = error("return [1][3]")
+      assert {"type", "a tuple can't change"} = error("let t = (1, 2)\nt[0] = 3")
+    end
+
+    test "raise takes a map with a kind" do
+      assert error(~s|raise {"kind": "invalid", "message": "empty"}|) == {"invalid", "empty"}
+      assert {"type", _} = error(~s|raise "oops"|)
+      assert {"type", _} = error(~s|raise {"message": "no kind"}|)
+    end
+
+    test "catch receives built-in errors as maps" do
+      body = """
+      try { let x = 1 / 0 } catch err { return err }
+      """
+
+      assert value(body) == %{"kind" => "arithmetic", "message" => "division by zero"}
+    end
+
+    test "catch receives raised maps as they were" do
+      body = """
+      try { raise {"kind": "k", "extra": [1]} } catch err { return err["extra"] }
+      """
+
+      assert value(body) == [1]
+    end
+
+    test "a catch can raise again" do
+      assert error(~s|try { 1 / 0 } catch err { raise err }|) ==
+               {"arithmetic", "division by zero"}
+    end
+
+    test "assignments made in a try before it raised are kept" do
+      body = """
+      let n = 0
+      try { n = 1
+      n = 1 / 0 } catch err { }
+      return n
+      """
+
+      assert value(body) == 1
+    end
+
+    test "finally runs after success, after catch and before an error leaves" do
+      body = """
+      let log = []
+      try { List.push(log, "body") } finally { List.push(log, "finally") }
+      try { 1 / 0 } catch e { List.push(log, "catch") } finally { List.push(log, "finally") }
+      return log
+      """
+
+      assert value(body) == ["body", "finally", "catch", "finally"]
+
+      extra = "fn f(log) { try { raise {\"kind\": \"k\"} } finally { List.push(log, 1) } }"
+      body = "let log = []\ntry { f(log) } catch e { List.push(log, e[\"kind\"]) }\nreturn log"
+      assert value(body, extra) == [1, "k"]
+    end
+
+    test "finally runs when the try returns, and keeps the return" do
+      extra = """
+      fn f(log) {
+        try { return 1 } finally { List.push(log, "finally") }
+        return 2
+      }
+      """
+
+      assert value("let log = []\nreturn (f(log), log)", extra) == {1, ["finally"]}
+    end
+
+    test "break inside try leaves the loop after finally" do
+      body = """
+      let log = []
+      for i in 0..5 {
+        try { if i == 2 { break }
+        List.push(log, i) } finally { List.push(log, "f") }
+      }
+      return log
+      """
+
+      assert value(body) == [0, "f", 1, "f", "f"]
+    end
+  end
+
+  describe "fuel" do
+    test "an endless loop runs out of fuel" do
+      assert {:error, %{"kind" => "fuel"}} =
+               TestRun.call("fn main() { while true { } }", "main", [], 10_000)
+    end
+
+    test "running out of fuel can't be caught" do
+      source = """
+      fn main() {
+        try { while true { } } catch e { return "caught" } finally { return "finally" }
+      }
+      """
+
+      assert {:error, %{"kind" => "fuel"}} = TestRun.call(source, "main", [], 10_000)
+    end
+
+    test "endless recursion runs out of fuel" do
+      assert {:error, %{"kind" => "fuel"}} =
+               TestRun.call("fn main() { return main() }", "main", [], 10_000)
+    end
+
+    test "fuel grows with the work done" do
+      source = "fn main(n) { let s = 0\nfor i in 0..n { s += i }\nreturn s }"
+      {:ok, _, small} = TestRun.fuel(source, "main", [10])
+      {:ok, _, large} = TestRun.fuel(source, "main", [1000])
+      assert large > 50 * small
+    end
+  end
+
+  describe "built-ins" do
+    test "lists" do
+      assert value("let xs = [3, 1, 2]\nreturn (List.sort(xs), xs)") == {[1, 2, 3], [3, 1, 2]}
+
+      assert value(~s|return List.sort(["bb", "a", "ccc"], fn(s) => String.len(s))|) == [
+               "a",
+               "bb",
+               "ccc"
+             ]
+
+      assert value("return List.filter([1, 2, 3, 4], fn(x) => x % 2 == 0)") == [2, 4]
+      assert value("return List.reduce([1, 2, 3], 0, fn(a, b) => a + b)") == 6
+      assert value("let xs = [1, 2, 3]\nlet x = List.pop(xs)\nreturn (x, xs)") == {3, [1, 2]}
+
+      assert value("let xs = [1, 3]\nList.insert(xs, 1, 2)\nList.insert(xs, 3, 4)\nreturn xs") ==
+               [1, 2, 3, 4]
+
+      assert value("return List.slice([1, 2, 3, 4], 1, -1)") == [2, 3]
+      assert value("return List.enumerate([:a])") == [{0, :a}]
+    end
+
+    test "maps" do
+      assert value(~s|return Map.get({"a": 1}, "b", 0)|) == 0
+      assert value(~s|let m = {"a": 1}\nMap.delete(m, "a")\nreturn Map.is_empty(m)|) == true
+      assert value(~s|return Map.merge({"a": 1}, {"a": 2, "b": 3})|) == %{"a" => 2, "b" => 3}
+    end
+
+    test "strings and conversions" do
+      assert value(~s|return String.split("a,b", ",")|) == ["a", "b"]
+      assert value(~s|return string([1, "a"])|) == ~s|[1, "a"]|
+
+      assert value(~s|return (int("42"), float(1), type([]), type(nil))|) ==
+               {42, 1.0, "list", "nil"}
+
+      assert value("return (Int.div(-7, 2), min(1, 2), max((1, 2), (1, 3)))") == {-4, 1, {1, 3}}
+    end
+
+    test "copy copies deeply, keeping cycles" do
+      body = """
+      let a = [1, [2]]
+      List.push(a, a)
+      let b = copy(a)
+      b[1][0] = 9
+      return (a[1][0], b[2] is b, b[2] is a)
+      """
+
+      assert value(body) == {2, true, false}
+    end
+
+    test "functions not built yet raise internal" do
+      assert {"internal", _} = error("return JSON.encode(1)")
+    end
+  end
+
+  describe "actors" do
+    @counter """
+    actor Counter {
+      count = 0
+      log = []
+
+      on inc(n) {
+        bump(n)
+        return this.count
+      }
+
+      fn bump(n) {
+        this.count += n
+        List.push(this.log, n)
+      }
+    }
+    """
+
+    test "fields start at their initial values and handlers change them" do
+      assert {:ok, 5, %{"count" => 5, "log" => [5]}} =
+               TestRun.handle(@counter, "Counter", "inc", [5])
+    end
+  end
+
+  describe "values crossing to Elixir" do
+    test "symbols become existing atoms, or Glebe.Value.Symbol" do
+      assert value("return :ok") == :ok
+      assert %Glebe.Value.Symbol{name: "no_such_atom_xyzzy"} = value("return :no_such_atom_xyzzy")
+    end
+
+    test "arguments convert from Elixir" do
+      assert TestRun.call("fn main(m) { return m[:a] + 1 }", "main", [%{a: 1}]) == {:ok, 2}
+    end
+
+    test "a list that contains itself can't leave" do
+      assert {"bad_value", _} = error("let a = []\nList.push(a, a)\nreturn a")
+    end
+  end
+end

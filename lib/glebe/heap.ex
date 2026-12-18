@@ -82,6 +82,15 @@ defmodule Glebe.Heap do
   end
 
   @doc """
+  Replaces the elements of the list `id` with `items`. Every holder of the
+  list sees the change. Counts the new elements as allocated.
+  """
+  def list_replace(heap, id, items) do
+    heap = put(heap, id, {:list, :array.from_list(items, nil)})
+    %{heap | allocated: heap.allocated + length(items)}
+  end
+
+  @doc """
   Returns the position an index refers to in a sequence of `size`
   elements. A negative index counts from the end. Raises `index` when it is
   out of range, and `type` when it isn't an integer. `what` names the
