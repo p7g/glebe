@@ -29,14 +29,18 @@ defmodule Bench do
   def runner(module, name, args) do
     index = Map.fetch!(module.functions, name)
 
+    # Erase the turn's objects afterwards, since nothing collects this
+    # process's heap and the next run would trace or copy them.
     fn ->
-      {:ok, _, _, _, fuel} =
-        Turn.run(Heap.new(), {}, 1_000_000_000_000, fn ->
-          args = Enum.map(args, fn a -> Turn.alloc(&Glebe.Value.from_elixir(a, &1)) end)
-          Code.call(module.hash, index, args)
-        end)
+      Heap.scratch(fn ->
+        {:ok, _, _, _, fuel} =
+          Turn.run(Heap.new(), {}, 1_000_000_000_000, fn ->
+            args = Enum.map(args, fn a -> Turn.alloc(&Glebe.Value.from_elixir(a, &1)) end)
+            Code.call(module.hash, index, args)
+          end)
 
-      fuel
+        fuel
+      end)
     end
   end
 
