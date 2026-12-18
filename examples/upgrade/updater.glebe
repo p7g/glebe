@@ -1,0 +1,69 @@
+// An actor that runs workers from the registry and moves them to new
+// code once the code passes a check. The host grants it a registry
+// reference, which moves names, and a code reference, which loads code
+// without moving them.
+
+import "glebe/registry"
+import "glebe/code"
+
+/// Runs workers and upgrades them to new code that passes a check.
+actor Updater {
+  registry = nil
+  code = nil
+  workers = []
+
+  /// Stores the references the updater loads code through.
+  on initialize(registry, code) {
+    this.registry = registry
+    this.code = code
+  }
+
+  /// Spawns a worker from the registered definition and returns its
+  /// reference. The updater keeps its control capability.
+  on spawn_worker() {
+    let worker, control = spawn(Registry.lookup(this.registry, "worker.Worker"))
+    List.push(this.workers, control)
+    return worker
+  }
+
+  /// Loads `sources`, a map from module path to source text, and tests
+  /// the new worker on a trial actor. If it passes, registers the
+  /// sources and upgrades every worker with `params`. Returns the
+  /// errors of the workers that failed to upgrade, as a list. Raises
+  /// `eval` for code that doesn't check and `check_failed` for code
+  /// that fails the test, before anything is registered.
+  on update(sources, params) {
+    // Loading through the code reference moves no names, so a failed
+    // test leaves the registry as it was.
+    let definitions = Code.load(this.code, sources)
+    check(definitions["worker.Worker"])
+
+    // Registering the same sources gives the versions just tested.
+    Registry.load(this.registry, sources)
+
+    let failed = []
+    for control in this.workers {
+      try {
+        call(control, (:upgrade, params))
+      } catch err {
+        List.push(failed, err)
+      }
+    }
+    return failed
+  }
+
+  // Runs the new worker on a trial actor and raises `check_failed`
+  // unless it adds as a worker should. Stops the trial actor either way.
+  fn check(definition) {
+    let trial, control = spawn(definition)
+    try {
+      call(trial, (:add, 2))
+      let total = call(trial, (:add, 3))
+      if total != 5 {
+        raise {"kind": "check_failed", "message": "adding 2 and 3 gave " + string(total)}
+      }
+    } finally {
+      call(control, (:stop,))
+    }
+  }
+}

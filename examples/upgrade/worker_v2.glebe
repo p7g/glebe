@@ -1,0 +1,33 @@
+// The second version of the module "worker". It counts the additions
+// too, so its fields change: it declares schema version 2 and a
+// migration from version 1.
+
+/// Keeps a running total and counts the additions.
+actor Worker {
+  version 2
+  total = 0
+  adds = 0
+
+  // A version 1 worker didn't count its additions, so start from the
+  // count the upgrader passes, or zero.
+  migrate(1, old, params) {
+    return {"total": old["total"], "adds": params["adds"] || 0}
+  }
+
+  /// Adds `n` and returns the new total.
+  on add(n) {
+    this.total = this.total + n
+    this.adds = this.adds + 1
+    return this.total
+  }
+
+  /// Returns the total.
+  on get() {
+    return this.total
+  }
+
+  /// Returns the number of additions since the upgrade.
+  on adds() {
+    return this.adds
+  }
+}

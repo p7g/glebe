@@ -1,0 +1,18 @@
+// The code the updater replaces. Version 2 of this module is in
+// worker_v2.glebe.
+
+/// Keeps a running total.
+actor Worker {
+  total = 0
+
+  /// Adds `n` and returns the new total.
+  on add(n) {
+    this.total = this.total + n
+    return this.total
+  }
+
+  /// Returns the total.
+  on get() {
+    return this.total
+  }
+}
