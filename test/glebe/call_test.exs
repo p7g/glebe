@@ -2,7 +2,6 @@ defmodule Glebe.CallTest do
   use ExUnit.Case, async: true
 
   alias Glebe.Actor
-  alias Glebe.Value.Opaque
 
   @source """
   actor Store {
@@ -149,7 +148,7 @@ defmodule Glebe.CallTest do
   # Starts a Client with a Store, and returns both pids.
   defp client(limits \\ %{}) do
     c = start("Client", limits)
-    {:ok, %Opaque{value: {:ref, store, []}}} = Actor.call(c, {:setup})
+    {:ok, %Glebe.Ref{pid: store, gates: []}} = Actor.call(c, {:setup})
     {c, store}
   end
 
@@ -157,7 +156,7 @@ defmodule Glebe.CallTest do
 
   defp packed(term) do
     {value, heap} = Glebe.Value.from_elixir(term, Glebe.Heap.new())
-    {packed, _count} = Glebe.Value.pack(value, heap)
+    {packed, _count} = Glebe.Value.pack(value, heap, 100_000)
     packed
   end
 
@@ -216,13 +215,13 @@ defmodule Glebe.CallTest do
           receive do
             {:glebe_call, reply_to, _msg, _deadline, _gates} ->
               Process.sleep(300)
-              {packed, _} = Glebe.Value.pack("late", Glebe.Heap.new())
+              {packed, _} = Glebe.Value.pack("late", Glebe.Heap.new(), 100_000)
               send(reply_to, {:glebe_reply, reply_to, {:ok, packed}})
               send(test, :replied)
           end
         end)
 
-      ref = %Opaque{value: {:ref, task.pid, []}}
+      ref = %Glebe.Ref{pid: task.pid, gates: []}
       assert Actor.call(c, {:call_ref, ref}) == {:ok, "late"}
       assert_received :replied
       Task.await(task)
@@ -245,7 +244,7 @@ defmodule Glebe.CallTest do
     test "delivers stopped to on_error when the target has ended" do
       {c, store} = client()
       :ok = Actor.stop(store)
-      ref = %Opaque{value: {:ref, store, []}}
+      ref = %Glebe.Ref{pid: store, gates: []}
       assert Actor.call(c, {:send_to, ref, :gone}) == {:ok, nil}
       assert Actor.call(c, {:got}) == {:ok, [{:gone, "stopped"}]}
     end

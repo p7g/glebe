@@ -45,6 +45,25 @@ defmodule Glebe.Code do
     defstruct [:path, :hash, entries: {}, constants: %{}, functions: %{}, actors: %{}]
   end
 
+  @doc """
+  Checks and compiles `sources`, a map from each module's path to its
+  source text, and loads the modules into the runtime `rt`, so
+  `Glebe.Runtime.spawn_root/3` can find their definitions by path. A
+  module's imports must be among `sources`.
+
+  Loading is all or nothing. Returns `{:ok, versions}`, a map from path
+  to the module's version hash, or `{:error, errors}` as
+  `Glebe.Check.run/1` returns them, having loaded nothing. A path loaded
+  again names the new module from then on; actors running the old one
+  keep running it.
+  """
+  def load(rt, sources) do
+    with {:ok, modules} <- Glebe.load(sources) do
+      :ok = Glebe.Runtime.loaded(rt, modules)
+      {:ok, Map.new(modules, fn {path, module} -> {path, module.hash} end)}
+    end
+  end
+
   @doc "Stores `module` so code in any process can call it."
   def register(%Module{hash: hash} = module) do
     key = {__MODULE__, hash}

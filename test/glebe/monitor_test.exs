@@ -2,7 +2,6 @@ defmodule Glebe.MonitorTest do
   use ExUnit.Case, async: true
 
   alias Glebe.Actor
-  alias Glebe.Value.Opaque
 
   @source """
   fn put(ref, item) {
@@ -120,7 +119,7 @@ defmodule Glebe.MonitorTest do
     {:ok, modules} = Glebe.load(%{"main" => @source})
     {:ok, root} = Actor.start(modules["main"], "Root", %{}, errors: self())
     on_exit(fn -> if Process.alive?(root), do: Process.exit(root, :kill) end)
-    {:ok, %Opaque{value: {:ref, store, []}} = store_ref} = Actor.call(root, {:setup})
+    {:ok, %Glebe.Ref{pid: store, gates: []} = store_ref} = Actor.call(root, {:setup})
     %{root: root, store: store, store_ref: store_ref}
   end
 
@@ -130,7 +129,7 @@ defmodule Glebe.MonitorTest do
       assert Actor.call(root, {:put_store, 1}) == {:ok, 1}
       refute_received {:glebe_unhandled, _, _, _}
 
-      {:ok, nil} = Actor.call(elem(s.value, 1), {:quit})
+      {:ok, nil} = Actor.call(s, {:quit})
       assert_receive {:glebe_unhandled, ^root, "Root", %{"kind" => "ended", "message" => "store"}}
     end
 

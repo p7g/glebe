@@ -6,7 +6,7 @@ defmodule Glebe.ValueTest do
   # Packs `value` from `heap` and unpacks it into a heap that already holds
   # an object, so ids differ between the two heaps.
   defp copy(value, heap) do
-    {packed, _count} = Value.pack(value, heap)
+    {packed, _count} = Value.pack(value, heap, Value.max_message())
     {_other, target} = Heap.new_list(Heap.new(), [:other])
     {copied, target} = Value.unpack(packed, target)
     {copied, target}
@@ -21,7 +21,7 @@ defmodule Glebe.ValueTest do
   test "values without lists, maps or boxes pack to themselves" do
     ref = {:ref, self(), []}
     tuple = Ops.tuple([1, {:sym, "a"}, "s", ref, {:range, 1, 3, true}, nil])
-    {packed, count} = Value.pack(tuple, Heap.new())
+    {packed, count} = Value.pack(tuple, Heap.new(), Value.max_message())
     assert packed == {tuple, {}}
     assert count == 7
     assert {^tuple, %Heap{}} = Value.unpack(packed, Heap.new())
@@ -77,7 +77,7 @@ defmodule Glebe.ValueTest do
     {fits, heap} = Heap.new_list(Heap.new(), List.duplicate(0, max - 1))
     {:ok, charged} = Agent.start_link(fn -> [] end)
     charge = fn n -> Agent.update(charged, &[n | &1]) end
-    {_packed, count} = Value.pack(fits, heap, charge)
+    {_packed, count} = Value.pack(fits, heap, max, charge)
 
     assert count == max
     assert Enum.sum(Agent.get(charged, & &1)) == max
@@ -85,19 +85,19 @@ defmodule Glebe.ValueTest do
 
     {too_large, heap} = Heap.new_list(heap, List.duplicate(0, max))
 
-    assert glebe_error(fn -> Value.pack(too_large, heap) end) ==
+    assert glebe_error(fn -> Value.pack(too_large, heap, max) end) ==
              {:error, :bad_value, "a message holds at most #{max} values"}
   end
 
   test "a charge that throws stops the walk" do
     {list, heap} = Heap.new_list(Heap.new(), List.duplicate(0, 5000))
-    assert catch_throw(Value.pack(list, heap, fn _ -> throw(:glebe_fuel) end)) == :glebe_fuel
+    assert catch_throw(Value.pack(list, heap, Value.max_message(), fn _ -> throw(:glebe_fuel) end)) == :glebe_fuel
   end
 
   test "unpacking leaves the heap's other objects alone" do
     {list, heap} = Heap.new_list(Heap.new(), [1])
     {other, target} = Heap.new_list(Heap.new(), [:kept])
-    {packed, _} = Value.pack(list, heap)
+    {packed, _} = Value.pack(list, heap, Value.max_message())
     {_copy, target} = Value.unpack(packed, target)
     {:obj, other_id} = other
     assert Heap.list_items(target, other_id) == [:kept]

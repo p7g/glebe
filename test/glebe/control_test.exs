@@ -2,7 +2,6 @@ defmodule Glebe.ControlTest do
   use ExUnit.Case, async: true
 
   alias Glebe.Actor
-  alias Glebe.Value.Opaque
 
   @source """
   actor Worker {
@@ -79,7 +78,7 @@ defmodule Glebe.ControlTest do
   end
 
   defp spawn_child(root, limits \\ %{}) do
-    {:ok, %Opaque{value: {:ref, pid, []}}} = Actor.call(root, {:spawn_child, limits})
+    {:ok, %Glebe.Ref{pid: pid, gates: []}} = Actor.call(root, {:spawn_child, limits})
     pid
   end
 
@@ -99,7 +98,7 @@ defmodule Glebe.ControlTest do
 
     {:ok, a} = Actor.start(modules["main"], "A")
 
-    assert {:ok, {%Opaque{value: {:ref, pid, []}}, %Opaque{value: {:ref, pid, [{:control, _}]}}}} =
+    assert {:ok, {%Glebe.Ref{pid: pid, gates: []}, %Glebe.Ref{pid: pid, gates: [{:control, _}]}}} =
              Actor.call(a, {:pair})
   end
 
@@ -112,7 +111,7 @@ defmodule Glebe.ControlTest do
 
   test "stop ends the child and everything it owns", %{root: root} do
     child = spawn_child(root)
-    {:ok, %Opaque{value: {:ref, grandchild, []}}} = Actor.call(child, {:spawn_child})
+    {:ok, %Glebe.Ref{pid: grandchild, gates: []}} = Actor.call(child, {:spawn_child})
     assert {:ok, nil} = Actor.call(root, {:ctl, {:stop}})
     assert ended?(child)
     assert ended?(grandchild)
@@ -162,14 +161,14 @@ defmodule Glebe.ControlTest do
 
   test "limits changes how many actors the child's tree may hold", %{root: root} do
     child = spawn_child(root)
-    assert {:ok, %Opaque{}} = Actor.call(child, {:spawn_child})
+    assert {:ok, %Glebe.Ref{}} = Actor.call(child, {:spawn_child})
 
     # The child and its one child already fill a limit of 2.
     assert {:ok, nil} = Actor.call(root, {:ctl, {:limits, %{"actors" => 2}}})
     assert {:error, %{"kind" => "limits"}} = Actor.call(child, {:spawn_child})
 
     assert {:ok, nil} = Actor.call(root, {:ctl, {:limits, %{"actors" => 3}}})
-    assert {:ok, %Opaque{}} = Actor.call(child, {:spawn_child})
+    assert {:ok, %Glebe.Ref{}} = Actor.call(child, {:spawn_child})
   end
 
   test "limits refuses keys and values it doesn't take", %{root: root} do

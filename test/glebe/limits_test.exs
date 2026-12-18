@@ -2,7 +2,6 @@ defmodule Glebe.LimitsTest do
   use ExUnit.Case, async: true
 
   alias Glebe.Actor
-  alias Glebe.Value.Opaque
 
   @source """
   actor Worker {
@@ -72,10 +71,10 @@ defmodule Glebe.LimitsTest do
     pid
   end
 
-  defp spawned?({:ok, %Opaque{value: {:ref, pid, []}}}) when is_pid(pid), do: true
+  defp spawned?({:ok, %Glebe.Ref{pid: pid, gates: []}}) when is_pid(pid), do: true
   defp spawned?(_), do: false
 
-  defp pid_of({:ok, %Opaque{value: {:ref, pid, []}}}), do: pid
+  defp pid_of({:ok, %Glebe.Ref{pid: pid, gates: []}}), do: pid
 
   # Retries `fun` until it returns a truthy value, because the census
   # counts an ended actor out shortly after it ends.

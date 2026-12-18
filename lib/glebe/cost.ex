@@ -105,7 +105,7 @@ defmodule Glebe.Cost do
     "monitor" => 76_000,
     "revocable" => 3600,
     # Per value of a message, its on_error or a call's result, as
-    # Glebe.Value.pack/3 counts them, including copying it into the
+    # Glebe.Value.pack/4 counts them, including copying it into the
     # receiver's heap.
     "message" => 4700
   }

@@ -8,6 +8,9 @@ defmodule Glebe.Actor do
   heap objects its fields no longer reach, when enough was allocated to
   make tracing worth it (see `Glebe.Heap.collect?/1`).
 
+  `Glebe.Runtime` is the entry point for Elixir. The functions here are
+  what it, the built-ins and the tests use.
+
   Limits, in the map or keyword list `start/4` takes:
 
     * `:fuel` - the fuel budget of each turn. Default 1,000,000.
@@ -22,6 +25,9 @@ defmodule Glebe.Actor do
     * `:actors` - the most live actors the tree this actor roots may
       hold, itself included. Past it `spawn` raises `limits`. Default
       10,000.
+    * `:message` - the most values a message the actor sends, a reply or
+      an error it raises may hold (see `Glebe.Value.pack/4`). Past it the
+      value raises `bad_value`. Default 100,000.
 
   An actor spawned by another gets its owner's limits, unless `spawn`
   lowers them, and ends when its owner ends. Its owner also gets its
@@ -35,15 +41,13 @@ defmodule Glebe.Actor do
   sent to `pid` as `{:glebe_unhandled, actor_pid, actor_name, error}`
   instead, where `error` is a map with `"kind"` and `"message"`. Actors
   spawned by the actor inherit the option.
-
-  This is the stage 3 entry point for Elixir. The host API replaces it.
   """
 
   require Logger
   alias Glebe.{Census, Code, Cost, Heap, Turn, Value, Watchdog}
 
   # Messages between processes. `msg` and `on_error` are packed by
-  # `Glebe.Value.pack/3`, and `reply_to` is an alias that is also a
+  # `Glebe.Value.pack/4`, and `reply_to` is an alias that is also a
   # monitor of the callee, so a late reply is dropped once the caller
   # stops waiting.
   #
@@ -52,12 +56,11 @@ defmodule Glebe.Actor do
   #   {:glebe_failed, on_error, error}                target -> sender
   #   {:glebe_reply, reply_to, result}                callee -> caller
   #   {:glebe_probe, initiator, id, path, sent_at}    waiting -> its callee
-  #   {:glebe_host_call, reply_to, term, deadline}    Elixir -> actor
   #   {:glebe_host_info, reply_to, key}               Elixir -> actor
   #   {:glebe_host_stop}                              Elixir -> actor
   #
-  # A deadline is the milliseconds left, or :infinity, because monotonic
-  # time is per node. Probes are deadlock detection's (see
+  # Elixir sends calls and sends as actors do. A deadline is the
+  # milliseconds left, or :infinity, because monotonic time is per node. Probes are deadlock detection's (see
   # `Glebe.Builtins.Actors.call/3`); an actor that isn't waiting drops
   # them.
   #
@@ -70,7 +73,8 @@ defmodule Glebe.Actor do
     memory: 256 * 1024 * 1024,
     cpu: nil,
     watchdog: 30_000,
-    actors: 10_000
+    actors: 10_000,
+    message: 100_000
   }
   @cpu_per_fuel 1_000
 
@@ -82,10 +86,21 @@ defmodule Glebe.Actor do
   @revoked :glebe_revoked
   @monitors :glebe_monitors
 
+  @doc "Returns the default limits, as a map."
+  def defaults, do: @defaults
+
   @doc """
   Starts an actor from the definition `name` in the loaded `module`, with
-  its fields at their declared values, and with no owner. Runs no
-  handler. Returns `{:ok, pid}`. Takes the option `:errors` (see above).
+  its fields at their declared values. Runs no handler. Returns
+  `{:ok, pid}`.
+
+  Options:
+
+    * `:errors` - where unhandled errors go (see above).
+    * `:owner` - a pid. The actor ends when it ends. Default: none.
+    * `:control` - the token of the actor's control capability, a
+      reference made by `make_ref/0`. Default: a new one, so only a
+      reference the actor hands out can reach it.
   """
   def start(%Code.Module{} = module, name, limits \\ %{}, opts \\ []) do
     limits = Map.merge(@defaults, Map.new(limits))
@@ -97,11 +112,11 @@ defmodule Glebe.Actor do
       limits: limits,
       counters: [Census.new_counter(actors)],
       errors: Keyword.get(opts, :errors),
-      control: make_ref(),
+      control: Keyword.get_lazy(opts, :control, &make_ref/0),
       ceiling: nil
     }
 
-    {:ok, spawn_actor(module.hash, context, nil)}
+    {:ok, spawn_actor(module.hash, context, Keyword.get(opts, :owner))}
   end
 
   @doc false
@@ -197,23 +212,76 @@ defmodule Glebe.Actor do
 
   @doc """
   Sends `message`, a tuple whose first element is an atom or
-  `Glebe.Value.Symbol` naming a handler, and waits up to `timeout`
-  milliseconds for the reply.
+  `Glebe.Value.Symbol` naming a handler, to `target`, a pid or a
+  `Glebe.Ref`, and waits up to `timeout` milliseconds for the reply.
 
   Returns `{:ok, value}` with the handler's result, or `{:error, error}`
   where `error` is a map with `"kind"` and `"message"`. Besides the errors
   a turn raises, the kinds are `no_handler` when no handler has that name
-  and number of arguments, `type` when `message` isn't such a tuple, and
-  `cpu`, `memory`, `stopped` or `timeout` when the actor ended or didn't
-  answer in time. The handler's calls inherit `timeout` as their
-  deadline.
+  and number of arguments, `type` when `message` isn't such a tuple,
+  `bad_value` when it holds a term with no Glebe equivalent or more than
+  `max` values, `revoked` when the reference was revoked, and `cpu`,
+  `memory`, `stopped` or `timeout` when the actor ended or didn't answer
+  in time. The handler's calls inherit `timeout` as their deadline.
   """
-  def call(pid, message, timeout \\ :infinity) do
-    case request(pid, {:glebe_host_call, :reply_to, message, timeout}, timeout) do
-      {:down, reason} -> {:error, error_map(down_error(reason))}
-      result -> result
+  def call(target, message, timeout \\ :infinity, max \\ @defaults.message) do
+    {pid, gates} = target(target)
+
+    with {:ok, packed} <- pack_message(message, max) do
+      case request(pid, {:glebe_call, :reply_to, packed, timeout, gates}, timeout) do
+        {:down, reason} -> {:error, error_map(down_error(reason))}
+        {:ok, packed} -> Value.packed_to_elixir_result(packed)
+        # A timeout error, made by `request/3`.
+        {:error, %{}} = error -> error
+        {:error, packed} -> {:error, Value.packed_to_elixir(packed)}
+      end
     end
   end
+
+  @doc """
+  Sends `message` to `target` as `call/4` does, and returns without
+  waiting. Returns `:ok`, or `{:error, error}` when `message` isn't a
+  message. An error the handler raises goes where unhandled errors go
+  (see above).
+  """
+  def send_message(target, message, max \\ @defaults.message) do
+    {pid, gates} = target(target)
+
+    with {:ok, packed} <- pack_message(message, max) do
+      send(pid, {:glebe_send, self(), packed, nil, gates})
+      :ok
+    end
+  end
+
+  defp target(%Glebe.Ref{pid: pid, gates: gates}), do: {pid, gates}
+  defp target(pid) when is_pid(pid), do: {pid, []}
+
+  # Returns `{:ok, packed}` with `message` from Elixir packed as an
+  # actor's message, or `{:error, error}`.
+  defp pack_message(message, max) do
+    with :ok <- check_message(message) do
+      Heap.scratch(fn ->
+        {value, heap} = Value.from_elixir(message, Heap.new())
+        {packed, _count} = Value.pack(value, heap, max)
+        {:ok, packed}
+      end)
+    end
+  catch
+    {:glebe_error, kind, msg} -> {:error, error_map({kind, msg})}
+  end
+
+  defp check_message(message) when is_tuple(message) and tuple_size(message) > 0 do
+    case elem(message, 0) do
+      tag when is_atom(tag) and tag not in [nil, true, false] -> :ok
+      %Value.Symbol{} -> :ok
+      _ -> not_a_message()
+    end
+  end
+
+  defp check_message(_message), do: not_a_message()
+
+  defp not_a_message,
+    do: {:error, error_map({:type, "a message is a tuple whose first element is a symbol"})}
 
   @doc "Returns the fuel the actor's last turn used."
   def last_fuel(pid), do: info(pid, :last_fuel)
@@ -433,16 +501,6 @@ defmodule Glebe.Actor do
 
         next(state)
 
-      {:glebe_host_call, reply_to, message, deadline} ->
-        {result, state} =
-          case host_handler(state, message) do
-            {:ok, index, args} -> turn(state, host_run(state, index, args), :elixir, deadline)
-            {:error, error} -> {{:error, error_map(error)}, state}
-          end
-
-        send(reply_to, {:glebe_reply, reply_to, result})
-        next(state)
-
       {:glebe_host_info, reply_to, key} ->
         value =
           case key do
@@ -549,9 +607,6 @@ defmodule Glebe.Actor do
         unhandled(state.context, error)
         finish(state)
 
-      {:glebe_host_call, reply_to, _message, _deadline} ->
-        send(reply_to, {:glebe_reply, reply_to, {:error, error_map(stopped())}})
-        finish(state)
     after
       0 -> exit(:normal)
     end
@@ -620,33 +675,13 @@ defmodule Glebe.Actor do
     end
   end
 
-  # Returns the handler and arguments of a message from Elixir.
-  defp host_handler(state, message) when is_tuple(message) and tuple_size(message) > 0 do
-    [tag | args] = Tuple.to_list(message)
-
-    with {:ok, name} <- handler_name(tag),
-         {:ok, index} <- handler(state, {name, length(args)}) do
-      {:ok, index, args}
-    end
-  end
-
-  defp host_handler(_state, _message), do: not_a_message()
-
-  defp handler_name(tag) when is_atom(tag) and tag not in [nil, true, false],
-    do: {:ok, Atom.to_string(tag)}
-
-  defp handler_name(%Value.Symbol{name: name}), do: {:ok, name}
-  defp handler_name(_tag), do: not_a_message()
-
-  defp not_a_message,
-    do: {:error, {:type, "a message is a tuple whose first element is a symbol"}}
-
   # The functions a turn runs for each kind of message.
 
   defp call_run(state, index, msg) do
     fn ->
       value = Code.call(state.hash, index, args(msg))
-      {packed, _count} = Value.pack(value, Turn.heap(), &Cost.charge("message", &1))
+      max = state.context.limits.message
+      {packed, _count} = Value.pack(value, Turn.heap(), max, &Cost.charge("message", &1))
       packed
     end
   end
@@ -663,14 +698,6 @@ defmodule Glebe.Actor do
       error = Turn.alloc(&Value.unpack(error, &1))
       Code.call(state.hash, index, args(on_error) ++ [error])
       nil
-    end
-  end
-
-  defp host_run(state, index, args) do
-    fn ->
-      args = Enum.map(args, fn arg -> Turn.alloc(&Value.from_elixir(arg, &1)) end)
-      value = Code.call(state.hash, index, args)
-      Value.to_elixir(value, Turn.heap())
     end
   end
 
@@ -700,7 +727,7 @@ defmodule Glebe.Actor do
       Turn.run(state.heap, state.fields, limits.fuel, run,
         cpu: limits.cpu,
         self: {:ref, self(), []},
-        errors: errors
+        errors: if(errors == :packed, do: {:packed, limits.message}, else: errors)
       )
 
     Watchdog.end_turn()

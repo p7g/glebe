@@ -299,7 +299,8 @@ defmodule Glebe.Builtins.Actors do
   end
 
   defp pack(value) do
-    {packed, _count} = Value.pack(value, Turn.heap(), &Cost.charge("message", &1))
+    max = Actor.context().limits.message
+    {packed, _count} = Value.pack(value, Turn.heap(), max, &Cost.charge("message", &1))
     packed
   end
 

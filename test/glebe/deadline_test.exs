@@ -2,7 +2,6 @@ defmodule Glebe.DeadlineTest do
   use ExUnit.Case, async: true
 
   alias Glebe.{Actor, Heap, Value}
-  alias Glebe.Value.Opaque
 
   @source """
   actor Node {
@@ -71,7 +70,7 @@ defmodule Glebe.DeadlineTest do
     pid
   end
 
-  defp ref(pid), do: %Opaque{value: {:ref, pid, []}}
+  defp ref(pid), do: %Glebe.Ref{pid: pid, gates: []}
 
   # Links `pids` in a ring, each to the next.
   defp ring(pids) do
@@ -93,7 +92,7 @@ defmodule Glebe.DeadlineTest do
 
             if delay != :never do
               Process.sleep(delay)
-              {packed, _} = Value.pack("late", Heap.new())
+              {packed, _} = Value.pack("late", Heap.new(), 100_000)
               send(reply_to, {:glebe_reply, reply_to, {:ok, packed}})
             end
 

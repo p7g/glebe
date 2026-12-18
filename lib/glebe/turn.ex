@@ -36,13 +36,15 @@ defmodule Glebe.Turn do
       fails with `cpu`. Fuel should run out long before, so passing it
       points to a built-in priced too low. Default: no limit.
     * `:self` - the reference `this` returns.
-    * `:errors` - `:elixir` (the default) or `:packed`, the form of the
-      error returned when the turn fails.
+    * `:errors` - `:elixir` (the default) or `{:packed, max}`, the form
+      of the error returned when the turn fails, with `max` the most
+      values a packed error may hold.
 
   Returns `{:ok, value, heap, fields, fuel}` with what `fun` returned and
   the state it left, or `{:error, error, fuel}`. With `errors: :elixir`,
-  `error` is an Elixir map with `"kind"` and `"message"`; with `:packed`,
-  it is the error value packed by `Glebe.Value.pack/3` for another actor.
+  `error` is an Elixir map with `"kind"` and `"message"`; with
+  `{:packed, max}`, it is the error value packed by `Glebe.Value.pack/4`
+  for another actor.
   Either is made from the heap as it was when the error was raised. An
   Elixir exception from a bug in the library is logged and becomes an
   error of kind `internal`. After an error, the heap's objects and
@@ -97,13 +99,13 @@ defmodule Glebe.Turn do
     {:glebe_error, kind, message} -> error(:elixir, {:glebe_error, kind, message})
   end
 
-  defp error(:packed, {:glebe_error, kind, message}), do: Value.packed_error(kind, message)
+  defp error({:packed, _max}, {:glebe_error, kind, message}), do: Value.packed_error(kind, message)
 
-  defp error(:packed, {:glebe_raise, value}) do
-    {packed, _count} = Value.pack(value, heap())
+  defp error({:packed, max} = form, {:glebe_raise, value}) do
+    {packed, _count} = Value.pack(value, heap(), max)
     packed
   catch
-    {:glebe_error, kind, message} -> error(:packed, {:glebe_error, kind, message})
+    {:glebe_error, kind, message} -> error(form, {:glebe_error, kind, message})
   end
 
   defp error(form, :glebe_fuel), do: error(form, {:glebe_error, :fuel, "the turn ran out of fuel"})

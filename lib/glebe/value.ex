@@ -6,11 +6,11 @@ defmodule Glebe.Value do
   Both directions copy: a list or map becomes an ordinary immutable Elixir
   term on the way out, and fresh heap objects on the way in. A symbol
   becomes an existing atom of the same name when there is one, and a
-  `Glebe.Symbol` otherwise, so converting never creates atoms. Functions,
-  actor definitions and references become opaque `Glebe.Opaque` structs
-  that Elixir can pass back but not use.
+  `Glebe.Symbol` otherwise, so converting never creates atoms. A reference
+  becomes a `Glebe.Ref`. Functions and actor definitions become opaque
+  `Glebe.Value.Opaque` structs that Elixir can pass back but not run.
 
-  `pack/3` and `unpack/2` copy a value from one actor's heap to another's,
+  `pack/4` and `unpack/2` copy a value from one actor's heap to another's,
   for messages between actors.
   """
 
@@ -23,7 +23,7 @@ defmodule Glebe.Value do
   end
 
   defmodule Opaque do
-    @moduledoc "A function, actor definition or reference, which Elixir can only pass back."
+    @moduledoc "A function or actor definition, which Elixir can only pass back."
     defstruct [:value]
   end
 
@@ -69,6 +69,7 @@ defmodule Glebe.Value do
     end
   end
 
+  defp out({:ref, pid, gates}, _heap, _path), do: %Glebe.Ref{pid: pid, gates: gates}
   defp out(value, _heap, _path), do: %Opaque{value: value}
 
   @doc """
@@ -99,6 +100,7 @@ defmodule Glebe.Value do
   def from_elixir(term, heap) when is_atom(term), do: {{:sym, Atom.to_string(term)}, heap}
   def from_elixir(%Symbol{name: name}, heap), do: {{:sym, name}, heap}
   def from_elixir(%Opaque{value: value}, heap), do: {value, heap}
+  def from_elixir(%Glebe.Ref{pid: pid, gates: gates}, heap), do: {{:ref, pid, gates}, heap}
 
   def from_elixir(%Range{first: first, last: last, step: 1}, heap),
     do: {{:range, first, last, true}, heap}
@@ -132,13 +134,11 @@ defmodule Glebe.Value do
   # ---------------------------------------------------------------------
   # Messages between actors
 
-  # A message holds at most this many values, as `pack/3` counts them.
-  @max_message 100_000
   # Charge for the values walked in pieces of this many.
   @charge_every 1024
 
-  @doc "Returns the most values a message may hold."
-  def max_message, do: @max_message
+  @doc "Returns the default for the most values a message may hold."
+  def max_message, do: 100_000
 
   @doc """
   Returns `value`, whose lists, maps and boxes are in `heap`, packed for
@@ -153,11 +153,21 @@ defmodule Glebe.Value do
 
   `count` is the number of values walked, counting a tuple's elements each
   time the tuple is walked and an object's contents once. Raises
-  `bad_value` once it passes `max_message/0`. Calls `charge` with the
-  count in pieces as the walk goes, so a walk stops when it throws.
+  `bad_value` once it passes `max`. Calls `charge` with the count in
+  pieces as the walk goes, so a walk stops when it throws.
   """
-  def pack(value, heap, charge \\ fn _count -> :ok end) do
-    state = %{heap: heap, charge: charge, count: 0, ids: %{}, next: 0, queue: [], objects: %{}}
+  def pack(value, heap, max, charge \\ fn _count -> :ok end) do
+    state = %{
+      heap: heap,
+      charge: charge,
+      max: max,
+      count: 0,
+      ids: %{},
+      next: 0,
+      queue: [],
+      objects: %{}
+    }
+
     {root, state} = walk(value, state)
     state = contents(state)
     charge.(rem(state.count, @charge_every))
@@ -225,8 +235,8 @@ defmodule Glebe.Value do
   defp count(%{count: count} = state) do
     count = count + 1
 
-    if count > @max_message do
-      raise_error(:bad_value, "a message holds at most #{@max_message} values")
+    if count > state.max do
+      raise_error(:bad_value, "a message holds at most #{state.max} values")
     end
 
     if rem(count, @charge_every) == 0, do: state.charge.(@charge_every)
@@ -235,7 +245,7 @@ defmodule Glebe.Value do
 
   @doc """
   Returns the error map `{"kind": kind, "message": message}` packed as
-  `pack/3` would pack it.
+  `pack/4` would pack it.
   """
   def packed_error(kind, message),
     do: {{:obj, 0}, {{:map, [{"kind", Atom.to_string(kind)}, {"message", message}]}}}
@@ -246,18 +256,30 @@ defmodule Glebe.Value do
   error map.
   """
   def packed_to_elixir(packed) do
+    case packed_to_elixir_result(packed) do
+      {:ok, term} -> term
+      {:error, error} -> error
+    end
+  end
+
+  @doc """
+  Returns `{:ok, term}` with the value `packed` holds as an Elixir term,
+  as `to_elixir/2` converts it, or `{:error, error}` with a `bad_value`
+  error map when it can't be converted.
+  """
+  def packed_to_elixir_result(packed) do
     # Unpack into objects that last only for the conversion, since the
     # calling process holds one heap (see `Glebe.Heap`).
     Heap.scratch(fn ->
       {value, heap} = unpack(packed, Heap.new())
-      to_elixir(value, heap)
+      {:ok, to_elixir(value, heap)}
     end)
   catch
-    {:glebe_error, kind, message} -> %{"kind" => Atom.to_string(kind), "message" => message}
+    {:glebe_error, kind, message} -> {:error, %{"kind" => Atom.to_string(kind), "message" => message}}
   end
 
   @doc """
-  Returns the value `packed` holds, as `pack/3` made it, with a fresh
+  Returns the value `packed` holds, as `pack/4` made it, with a fresh
   object in `heap` for each object it holds, as `{value, heap}`.
   """
   def unpack({root, {}}, heap), do: {root, heap}
