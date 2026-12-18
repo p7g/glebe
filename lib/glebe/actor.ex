@@ -49,8 +49,7 @@ defmodule Glebe.Actor do
       send or monitor message with no `on_error`, `:sender_ended` when
       the sender to give it to has ended, or `:on_error_failed` when the
       sender's handler for `on_error` raised or doesn't exist. Native
-      actors add `:native_crash` and `:native_init` (see
-      `Glebe.Native`).
+      actors add `:native_crash` (see `Glebe.Native`).
 
   With the option `errors: pid`, the actor sends each event to `pid` as
   `{:glebe_event, event}`, and actors it spawns inherit the option.

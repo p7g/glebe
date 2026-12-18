@@ -37,11 +37,11 @@ defmodule Glebe.Native do
   An error is a map with string keys `"kind"` and `"message"`, as guest
   errors are, plus any other fields. An Elixir exception in a callback,
   or a return value the behaviour doesn't allow, reaches the caller as an
-  error of kind `native_crash`, goes to the runtime's `on_error` with
-  reason `:native_crash`, and restarts the actor in the same process:
-  `init/1` runs again with the original options, so every reference to
-  the actor stays valid. If that `init/1` fails, the error goes to
-  `on_error` with reason `:native_init`, and the actor ends.
+  error of kind `native_crash` and goes to the runtime's `on_error` with
+  reason `:native_crash`. The actor then goes on with the state it had
+  before the message, as a guest actor does after a failed turn. Calls
+  waiting for a later reply stay valid. Effects outside the state, such
+  as writes to a file or an ETS table, aren't undone.
 
   The runtime sees no wait edges inside a native actor, so deadlock
   detection stops there. A native actor that calls back into a guest
@@ -150,7 +150,6 @@ defmodule Glebe.Native do
 
         loop(%{
           module: module,
-          opts: opts,
           context: context,
           state: state,
           revoked: MapSet.new(),
@@ -275,21 +274,13 @@ defmodule Glebe.Native do
     kind, reason -> crashed(s, nil, nil, Exception.format(kind, reason))
   end
 
-  # Answers `from` with `native_crash`, reports the crash, and runs
-  # `init/1` again. Ends the process when that fails.
+  # Answers `from` with `native_crash` and reports the crash. Returns `s`
+  # unchanged, so the actor keeps the state it had before the message.
   defp crashed(s, packed, from, reason) do
     error = crash(reason)
     if from, do: answer_crash(from, error, s.context.max)
     report(s, error, packed, :native_crash)
-
-    case run_init(s.module, s.opts) do
-      {:ok, state} ->
-        %{s | state: state}
-
-      {:error, error} ->
-        report(s, error, nil, :native_init)
-        finish(s)
-    end
+    s
   end
 
   # Fails the call with `error`. For a send, the error goes to the

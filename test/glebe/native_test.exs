@@ -7,17 +7,14 @@ defmodule Glebe.NativeTest do
     @moduledoc false
     @behaviour Glebe.Native
 
-    # `opts[:inits]` is an atomics array that counts calls to init. With
-    # `opts[:max_inits]`, init fails past that many.
+    # `opts[:inits]` is an atomics array that counts calls to init.
     @impl true
     def init(opts) do
       if inits = opts[:inits], do: :atomics.add(inits, 1, 1)
 
-      cond do
-        opts[:fail_init] -> {:error, %{"kind" => "init_failed", "message" => "no store"}}
-        opts[:max_inits] && :atomics.get(opts[:inits], 1) > opts[:max_inits] -> {:error, %{"kind" => "init_failed", "message" => "again"}}
-        true -> {:ok, %{data: %{}, test: opts[:test]}}
-      end
+      if opts[:fail_init],
+        do: {:error, %{"kind" => "init_failed", "message" => "no store"}},
+        else: {:ok, %{data: %{}, test: opts[:test]}}
     end
 
     @impl true
@@ -35,6 +32,17 @@ defmodule Glebe.NativeTest do
 
     def handle_message({:later, value}, from, state) do
       spawn(fn -> Native.reply(from, value) end)
+      {:noreply, state}
+    end
+
+    def handle_message({:held}, from, state) do
+      test = state.test
+
+      spawn(fn ->
+        send(test, {:holding, self()})
+        receive do: (:go -> Native.reply(from, "held"))
+      end)
+
       {:noreply, state}
     end
 
@@ -174,7 +182,7 @@ defmodule Glebe.NativeTest do
     assert {:ok, 1} = Runtime.call(rt, store, {:get, "a"})
   end
 
-  test "a crash answers native_crash, keeps the pid and restarts from init",
+  test "a crash answers native_crash and keeps the state from before the message",
        %{rt: rt, client: client} do
     inits = :atomics.new(1, [])
     store = native!(rt, inits: inits)
@@ -186,19 +194,22 @@ defmodule Glebe.NativeTest do
 
     assert_receive {:glebe_event, %{reason: :native_crash, actor: ^store, definition: definition}}
     assert definition == inspect(Store)
-    assert :atomics.get(inits, 1) == 2
 
-    # The same reference reaches the restarted actor, whose state is new.
-    assert Process.alive?(store.pid)
-    assert {:ok, 0} = Runtime.call(rt, client, {:ask, {:size}})
+    # init didn't run again, and the state is what it was.
+    assert :atomics.get(inits, 1) == 1
+    assert {:ok, 1} = Runtime.call(rt, client, {:ask, {:get, "a"}})
   end
 
-  test "init failing on restart ends the actor", %{rt: rt} do
-    store = native!(rt, inits: :atomics.new(1, []), max_inits: 1)
+  test "a call waiting for a later reply still gets it after a crash", %{rt: rt, client: client} do
+    store = native!(rt)
+    use!(rt, client, store)
+    # Hold the reply until the store has crashed on another message.
+    waiting = Task.async(fn -> Runtime.call(rt, store, {:held}) end)
+
+    assert_receive {:holding, release}
     assert {:error, %{"kind" => "native_crash"}} = Runtime.call(rt, store, {:crash})
-    assert_receive {:glebe_event, %{reason: :native_crash}}
-    assert_receive {:glebe_event, %{reason: :native_init, error: %{"kind" => "init_failed"}}}
-    assert ended?(store.pid)
+    send(release, :go)
+    assert {:ok, "held"} = Task.await(waiting)
   end
 
   test "start returns init's error", %{rt: rt} do
