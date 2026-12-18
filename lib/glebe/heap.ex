@@ -364,7 +364,14 @@ defmodule Glebe.Heap do
   Must not be called during a turn, whose locals and log hold objects the
   roots may not reach.
   """
-  def collect(heap, roots) do
+  def collect(heap, roots), do: elem(collect_reaching(heap, roots), 0)
+
+  @doc """
+  Collects as `collect/2` does, and returns `{heap, pids}`, where `pids`
+  is a map whose keys are the pids of the actors that references the roots
+  reach name.
+  """
+  def collect_reaching(heap, roots) do
     {live, traced} = Enum.reduce(roots, {%{}, 0}, &mark/2)
 
     # Sweep the whole dictionary. It holds the objects the last collection
@@ -374,7 +381,8 @@ defmodule Glebe.Heap do
       :erlang.erase(key)
     end
 
-    %{heap | allocated: 0, kept: traced}
+    pids = for {{:ref, pid}, true} <- live, into: %{}, do: {pid, true}
+    {%{heap | allocated: 0, kept: traced}, pids}
   end
 
   @doc "Returns the ids of the objects in the calling process, in order."
@@ -410,7 +418,7 @@ defmodule Glebe.Heap do
   end
 
   defp mark({:fn, _, _, captures}, acc), do: mark(captures, acc)
-  defp mark({:ref, _, _}, acc), do: acc
+  defp mark({:ref, pid, _}, {live, traced}), do: {Map.put(live, {:ref, pid}, true), traced}
 
   defp mark(value, acc) when is_tuple(value) do
     # Search anything else compound for objects too.

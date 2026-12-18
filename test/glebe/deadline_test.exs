@@ -88,7 +88,7 @@ defmodule Glebe.DeadlineTest do
     pid =
       spawn_link(fn ->
         receive do
-          {:glebe_call, reply_to, _msg, deadline, _gates} ->
+          {:glebe_call, _from, reply_to, _msg, deadline, _gates} ->
             send(test, {:deadline, deadline})
 
             if delay != :never do

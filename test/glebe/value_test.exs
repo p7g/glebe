@@ -20,10 +20,10 @@ defmodule Glebe.ValueTest do
 
   test "values without lists, maps or boxes pack to themselves" do
     ref = {:ref, self(), []}
-    tuple = Ops.tuple([1, {:sym, "a"}, "s", ref, {:range, 1, 3, true}, nil])
+    tuple = Ops.tuple([1, {:sym, "a"}, "s", ref, {:range, 1, 3, true}, ref, nil])
     {packed, count} = Value.pack(tuple, Heap.new())
-    assert packed == {tuple, {}}
-    assert count == 7
+    assert packed == {tuple, {}, [self()]}
+    assert count == 8
     assert {^tuple, %Heap{}} = Value.unpack(packed, Heap.new())
   end
 

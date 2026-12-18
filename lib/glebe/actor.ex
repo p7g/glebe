@@ -36,18 +36,20 @@ defmodule Glebe.Actor do
   """
 
   require Logger
-  alias Glebe.{Census, Code, Cost, Heap, Turn, Value, Watchdog}
+  alias Glebe.{Census, Code, Cost, Heap, Holders, Turn, Value, Watchdog}
 
   # Messages between processes. `msg` and `on_error` are packed by
   # `Glebe.Value.pack/3`, and `reply_to` is an alias that is also a
   # monitor of the callee, so a late reply is dropped once the caller
   # stops waiting.
   #
-  #   {:glebe_call, reply_to, msg, deadline, gates}   caller -> callee
+  #   {:glebe_call, from, reply_to, msg, deadline, gates}  caller -> callee
   #   {:glebe_send, from, msg, on_error, gates}       sender -> target
   #   {:glebe_failed, on_error, error}                target -> sender
   #   {:glebe_reply, reply_to, result}                callee -> caller
   #   {:glebe_probe, initiator, id, path, sent_at}    waiting -> its callee
+  #   {:glebe_hold, holder, n}                        any -> target
+  #   {:glebe_release, holder, n}                     holder -> target
   #   {:glebe_host_call, reply_to, term, deadline}    Elixir -> actor
   #   {:glebe_host_info, reply_to, key}               Elixir -> actor
   #   {:glebe_host_stop}                              Elixir -> actor
@@ -55,7 +57,7 @@ defmodule Glebe.Actor do
   # A deadline is the milliseconds left, or :infinity, because monotonic
   # time is per node. Probes are deadlock detection's (see
   # `Glebe.Builtins.Actors.call/3`); an actor that isn't waiting drops
-  # them.
+  # them. Holds and releases are `Glebe.Holders`'.
 
   @defaults %{
     fuel: 1_000_000,
@@ -73,6 +75,11 @@ defmodule Glebe.Actor do
   @deadline :glebe_deadline
   @revoked :glebe_revoked
   @monitors :glebe_monitors
+
+  # An actor that holds references and has handled a message since its
+  # last collection collects after this many idle milliseconds, so that
+  # it releases the references its fields dropped.
+  @idle_collect 50
 
   @doc """
   Starts an actor from the definition `name` in the loaded `module`, with
@@ -155,6 +162,14 @@ defmodule Glebe.Actor do
 
   @doc "Returns the actor's heap, for tests and debugging."
   def heap(pid), do: info(pid, :heap)
+
+  @doc false
+  # Returns the actor's `held` table (see `Glebe.Holders`), for tests.
+  def held(pid), do: info(pid, :held)
+
+  @doc false
+  # Returns the actor's holders table (see `Glebe.Holders`), for tests.
+  def holders(pid), do: info(pid, :holders)
 
   defp info(pid, key) do
     case request(pid, {:glebe_host_info, :reply_to, key}, :infinity) do
@@ -258,9 +273,15 @@ defmodule Glebe.Actor do
   # error when `on_error` is nil or `from` has ended.
   def bounce(from, on_error, error, context) do
     cond do
-      on_error == nil -> unhandled(context, error)
-      node(from) == node() and not Process.alive?(from) -> unhandled(context, error)
-      true -> send(from, {:glebe_failed, on_error, error})
+      on_error == nil ->
+        unhandled(context, error)
+
+      node(from) == node() and not Process.alive?(from) ->
+        unhandled(context, error)
+
+      true ->
+        Holders.hold(from, Value.packed_pids(on_error) ++ Value.packed_pids(error))
+        send(from, {:glebe_failed, on_error, error})
     end
 
     :ok
@@ -273,6 +294,7 @@ defmodule Glebe.Actor do
   def init(hash, context, owner) do
     :erlang.put(@context, context)
     :erlang.put(@revoked, MapSet.new())
+    Holders.init(owner || :host)
     owner_ref = owner && Process.monitor(owner)
     definition = Map.fetch!(Code.fetch(hash).actors, context.name)
     empty = List.to_tuple(Enum.map(definition.fields, fn _ -> nil end))
@@ -299,24 +321,30 @@ defmodule Glebe.Actor do
       turns: 0,
       exiting: false,
       monitors: %{},
+      dirty: false,
       watched: Watchdog.new_cell()
     })
   end
 
   defp loop(state) do
     receive do
-      {:glebe_call, reply_to, msg, deadline, gates} ->
+      {:glebe_call, from, reply_to, msg, deadline, gates} ->
+        Holders.received(Value.packed_pids(msg))
+
         {result, state} =
           case dispatch(state, msg, gates) do
             {:ok, index} -> turn(state, call_run(state, index, msg), :packed, deadline)
-            :revoked -> {{:ok, {nil, {}}}, state}
+            :revoked -> {{:ok, {nil, {}, []}}, state}
             {:error, error} -> {{:error, packed(error)}, state}
           end
 
+        Holders.hold(from, Value.packed_pids(elem(result, 1)))
         send(reply_to, {:glebe_reply, reply_to, result})
         next(state)
 
       {:glebe_send, from, msg, on_error, gates} ->
+        Holders.received(Value.packed_pids(msg) ++ if(on_error, do: Value.packed_pids(on_error), else: []))
+
         state =
           case dispatch(state, msg, gates) do
             {:ok, index} ->
@@ -335,6 +363,7 @@ defmodule Glebe.Actor do
         next(state)
 
       {:glebe_failed, on_error, error} ->
+        Holders.received(Value.packed_pids(on_error) ++ Value.packed_pids(error))
         {name, arity} = packed_tag(on_error)
 
         state =
@@ -359,15 +388,30 @@ defmodule Glebe.Actor do
             {:error, error} -> {{:error, error_map(error)}, state}
           end
 
+        Holders.hold(:host, host_pids(result, %{}) |> Map.keys())
+
         send(reply_to, {:glebe_reply, reply_to, result})
         next(state)
 
       {:glebe_host_info, reply_to, key} ->
-        send(reply_to, {:glebe_reply, reply_to, Map.fetch!(state, key)})
+        value =
+          case key do
+            :held -> Holders.held()
+            :holders -> Holders.holders()
+            _ -> Map.fetch!(state, key)
+          end
+
+        send(reply_to, {:glebe_reply, reply_to, value})
         loop(state)
 
       {:glebe_host_stop} ->
         finish(state)
+
+      {:glebe_hold, holder, n} ->
+        if Holders.change(holder, n), do: loop(state), else: finish(state)
+
+      {:glebe_release, holder, n} ->
+        if Holders.change(holder, -n), do: loop(state), else: finish(state)
 
       {:DOWN, ref, :process, _, _} when ref == state.owner ->
         finish(state)
@@ -391,13 +435,48 @@ defmodule Glebe.Actor do
 
         next(state)
 
+      {:DOWN, ref, :process, pid, _} ->
+        if Holders.down(pid, ref) == false, do: finish(state), else: loop(state)
+
       _other ->
         loop(state)
+    after
+      idle(state) ->
+        loop(%{state | heap: collect(state, state.heap), dirty: false})
     end
   end
 
+  defp idle(%{dirty: true}), do: if(Holders.holding?(), do: @idle_collect, else: :infinity)
+  defp idle(_state), do: :infinity
+
   defp next(%{exiting: true} = state), do: finish(state)
-  defp next(state), do: loop(state)
+  defp next(state), do: loop(%{state | dirty: true})
+
+  # Collects the heap, releases the references nothing reaches any more,
+  # and returns the heap. Monitor messages hold references too.
+  defp collect(state, heap) do
+    {heap, reached} = Heap.collect_reaching(heap, Tuple.to_list(state.fields))
+
+    reached =
+      Enum.reduce(state.monitors, reached, fn {_, msg}, reached ->
+        Enum.reduce(Value.packed_pids(msg), reached, &Map.put(&2, &1, true))
+      end)
+
+    Holders.release(reached)
+    heap
+  end
+
+  # Adds the pids of the references in `term`, from `Glebe.Value.to_elixir/2`,
+  # to `pids`.
+  defp host_pids(%Value.Opaque{value: {:ref, pid, _}}, pids), do: Map.put(pids, pid, true)
+  defp host_pids(%_{}, pids), do: pids
+  defp host_pids(term, pids) when is_map(term), do: Enum.reduce(term, pids, &host_pids/2)
+  defp host_pids(term, pids) when is_list(term), do: Enum.reduce(term, pids, &host_pids/2)
+
+  defp host_pids(term, pids) when is_tuple(term),
+    do: term |> Tuple.to_list() |> Enum.reduce(pids, &host_pids/2)
+
+  defp host_pids(_term, pids), do: pids
 
   defp bounced(state, from, on_error, error) do
     bounce(from, on_error, error, state.context)
@@ -415,7 +494,7 @@ defmodule Glebe.Actor do
     stopped = packed(stopped())
 
     receive do
-      {:glebe_call, reply_to, _msg, _deadline, _gates} ->
+      {:glebe_call, _from, reply_to, _msg, _deadline, _gates} ->
         send(reply_to, {:glebe_reply, reply_to, {:error, stopped}})
         finish(state)
 
@@ -439,7 +518,7 @@ defmodule Glebe.Actor do
 
   # Returns the handler name and the number of arguments of a packed
   # message, which its sender checked is a tuple starting with a symbol.
-  defp packed_tag({{:tup, elements, _}, _objects}) do
+  defp packed_tag({{:tup, elements, _}, _objects, _pids}) do
     {:sym, name} = elem(elements, 0)
     {name, tuple_size(elements) - 1}
   end
@@ -580,19 +659,18 @@ defmodule Glebe.Actor do
 
     case result do
       {:ok, value, heap, fields, fuel} ->
-        heap = if Heap.collect?(heap), do: Heap.collect(heap, Tuple.to_list(fields)), else: heap
         monitors = Enum.into(added, state.monitors)
 
         state = %{
           state
-          | heap: heap,
-            fields: fields,
+          | fields: fields,
             last_fuel: fuel,
             exiting: exiting,
             monitors: monitors
         }
 
-        {{:ok, value}, state}
+        heap = if Heap.collect?(heap), do: collect(state, heap), else: heap
+        {{:ok, value}, %{state | heap: heap}}
 
       {:error, error, fuel} ->
         Enum.each(added, fn {ref, _} -> Process.demonitor(ref, [:flush]) end)

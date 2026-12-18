@@ -214,7 +214,7 @@ defmodule Glebe.CallTest do
       task =
         Task.async(fn ->
           receive do
-            {:glebe_call, reply_to, _msg, _deadline, _gates} ->
+            {:glebe_call, _from, reply_to, _msg, _deadline, _gates} ->
               Process.sleep(300)
               {packed, _} = Glebe.Value.pack("late", Glebe.Heap.new())
               send(reply_to, {:glebe_reply, reply_to, {:ok, packed}})

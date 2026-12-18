@@ -10,7 +10,7 @@ defmodule Glebe.Builtins.Actors do
 
   import Kernel, except: [spawn: 1]
   import Glebe.Error, only: [raise_error: 2]
-  alias Glebe.{Actor, Census, Code, Cost, Heap, Ops, Turn, Value, Watchdog}
+  alias Glebe.{Actor, Census, Code, Cost, Heap, Holders, Ops, Turn, Value, Watchdog}
 
   @doc """
   Starts an actor from the definition `definition`, owned by the running
@@ -29,7 +29,10 @@ defmodule Glebe.Builtins.Actors do
     Cost.charge("spawn", 1)
     {name, _} = Enum.find(Code.fetch(hash).actors, fn {_, actor} -> actor.index == index end)
     context = Enum.reduce(lowered, %{Actor.context() | name: name}, &lower/2)
-    {:ref, Actor.spawn_actor(hash, context, self()), []}
+    pid = Actor.spawn_actor(hash, context, self())
+    # The child starts with us holding one copy of its reference.
+    Holders.received([pid])
+    {:ref, pid, []}
   end
 
   def spawn(other, _limits),
@@ -137,16 +140,19 @@ defmodule Glebe.Builtins.Actors do
     # Send the probe first, so it was sent before any wait the call
     # causes the callee to start.
     send(pid, {:glebe_probe, self(), reply_to, [me()], System.monotonic_time()})
-    send(pid, {:glebe_call, reply_to, packed, left(deadline), gates})
+    Holders.hold(pid, Value.packed_pids(packed))
+    send(pid, {:glebe_call, self(), reply_to, packed, left(deadline), gates})
     Watchdog.pause()
     result = wait(pid, reply_to, deadline, started)
     Watchdog.resume()
 
     case result do
       {:ok, packed} ->
+        Holders.received(Value.packed_pids(packed))
         Turn.alloc(&Value.unpack(packed, &1))
 
       {:error, packed} ->
+        Holders.received(Value.packed_pids(packed))
         throw({:glebe_raise, Turn.alloc(&Value.unpack(packed, &1))})
 
       {:down, reason} ->
@@ -255,6 +261,7 @@ defmodule Glebe.Builtins.Actors do
       {kind, message} = Actor.down_error(:noproc)
       Actor.bounce(self(), on_error, Value.packed_error(kind, message), Actor.context())
     else
+      Holders.hold(pid, Value.packed_pids(packed) ++ if(on_error, do: Value.packed_pids(on_error), else: []))
       Kernel.send(pid, {:glebe_send, self(), packed, on_error, gates})
     end
 
@@ -270,7 +277,11 @@ defmodule Glebe.Builtins.Actors do
     {pid, _gates} = reference!(ref, "monitor")
     message!(msg, "monitor's message")
     Cost.charge("monitor", 1)
-    Actor.add_monitor(Process.monitor(pid), pack(msg))
+    packed = pack(msg)
+    # The monitor holds the references in `msg` until it fires.
+    Holders.hold(self(), Value.packed_pids(packed))
+    Holders.received(Value.packed_pids(packed))
+    Actor.add_monitor(Process.monitor(pid), packed)
     nil
   end
 
