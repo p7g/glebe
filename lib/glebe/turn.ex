@@ -19,9 +19,21 @@ defmodule Glebe.Turn do
   @fuel :glebe_fuel
   @budget :glebe_budget
   @self :glebe_self
+  @cpu :glebe_cpu
+
+  # Check the reduction count each time the fuel used passes a multiple of
+  # this, and when the turn ends.
+  @cpu_interval 1024
 
   @doc """
   Runs `fun` as a turn with `heap` and `fields`, and at most `budget` fuel.
+
+  Options:
+
+    * `:cpu` - the most reductions the turn may use. Past it the turn
+      fails with `cpu`. Fuel should run out long before, so passing it
+      points to a built-in priced too low. Default: no limit.
+    * `:self` - the reference `this` returns.
 
   Returns `{:ok, value, heap, fields, fuel}` with what `fun` returned and
   the state it left, or `{:error, error, fuel}` where `error` is an Elixir
@@ -29,14 +41,21 @@ defmodule Glebe.Turn do
   the error was raised. An Elixir exception from a bug in the library is
   logged and becomes an error of kind `internal`.
   """
-  def run(heap, fields, budget, fun) do
+  def run(heap, fields, budget, fun, opts \\ []) do
     Process.put(@heap, heap)
     Process.put(@fields, fields)
     Process.put(@fuel, 0)
     Process.put(@budget, budget)
+    Process.put(@self, Keyword.get(opts, :self, {:ref, nil}))
+
+    case Keyword.get(opts, :cpu) do
+      nil -> Process.delete(@cpu)
+      limit -> Process.put(@cpu, {reductions(), limit})
+    end
 
     try do
       value = fun.()
+      check_cpu()
       {:ok, value, Process.get(@heap), Process.get(@fields), Process.get(@fuel)}
     catch
       :throw, thrown ->
@@ -46,7 +65,7 @@ defmodule Glebe.Turn do
         Logger.error("Glebe internal error: " <> Exception.format(kind, reason, __STACKTRACE__))
         {:error, %{"kind" => "internal", "message" => "the runtime failed"}, Process.get(@fuel)}
     after
-      Enum.each([@heap, @fields, @fuel, @budget], &Process.delete/1)
+      Enum.each([@heap, @fields, @fuel, @budget, @self, @cpu], &Process.delete/1)
     end
   end
 
@@ -62,6 +81,9 @@ defmodule Glebe.Turn do
   end
 
   defp error(:glebe_fuel), do: %{"kind" => "fuel", "message" => "the turn ran out of fuel"}
+
+  defp error(:glebe_cpu),
+    do: %{"kind" => "cpu", "message" => "the turn used far more CPU than its fuel accounts for"}
 
   @doc "Returns the current turn's heap."
   def heap, do: Process.get(@heap)
@@ -88,17 +110,32 @@ defmodule Glebe.Turn do
   Returns the reference to the actor running the turn. Until references
   exist (stage 3), this is a placeholder.
   """
-  def self, do: Process.get(@self, {:ref, nil})
+  def this, do: Process.get(@self)
 
   @doc """
-  Adds `cost` to the fuel used. Throws `:glebe_fuel`, which no `try` in
-  the program catches, once the total passes the budget.
+  Adds `cost` to the fuel used. Throws `:glebe_fuel` once the total passes
+  the budget, and `:glebe_cpu` once the turn's reductions pass its `:cpu`
+  limit. No `try` in the program catches either.
   """
   def charge(cost) do
-    used = Process.get(@fuel) + cost
+    before = Process.get(@fuel)
+    used = before + cost
     Process.put(@fuel, used)
     if used > Process.get(@budget), do: throw(:glebe_fuel)
+    if div(used, @cpu_interval) != div(before, @cpu_interval), do: check_cpu()
     :ok
+  end
+
+  defp check_cpu do
+    case Process.get(@cpu) do
+      nil -> :ok
+      {start, limit} -> if reductions() - start > limit, do: throw(:glebe_cpu), else: :ok
+    end
+  end
+
+  defp reductions do
+    {:reductions, n} = Process.info(self(), :reductions)
+    n
   end
 
   @doc """

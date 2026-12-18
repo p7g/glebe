@@ -602,7 +602,7 @@ defmodule Glebe.Compile do
   defp expr({:sym, _, name}, _ctx), do: fn _frame -> {:sym, name} end
   defp expr({:local, _, id}, ctx), do: local(id, ctx)
   defp expr({:field, _, _, index}, _ctx), do: fn _frame -> Turn.field(index) end
-  defp expr({:this, _}, _ctx), do: fn _frame -> Turn.self() end
+  defp expr({:this, _}, _ctx), do: fn _frame -> Turn.this() end
 
   defp expr({:const, _, path, name}, ctx) do
     layout = ctx.layouts[path]
