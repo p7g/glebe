@@ -7,6 +7,10 @@ defmodule Glebe.Library do
     * `glebe/store` - `get`, `put`, `delete`, `keys`, `keys_under` and
       `scope`, over a `Glebe.Store`.
     * `glebe/random` - `int`, `float` and `bytes`, over a `Glebe.Random`.
+    * `glebe/http` - `request`, `get`, `post`, `scope` and `header`, over
+      a `Glebe.HTTP`.
+    * `glebe/files` - `append`, `read`, `size`, `write`, `delete` and
+      `append_only`, over a `Glebe.Files`.
 
   Each function sends one message with `call` and returns the reply, so
   a mistake in a message's name or arguments fails when the module that

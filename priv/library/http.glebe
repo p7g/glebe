@@ -1,0 +1,45 @@
+// Functions over an HTTP client reference, which a host makes with
+// Glebe.HTTP.start.
+
+/// Sends the request map `req` and returns `(status, headers, body)`.
+/// `req` needs "url" and "limit", the most bytes of response body to
+/// accept, and may give "method" (default "GET"), "headers" (a map from
+/// name to value), "body" (a string), "deadline" (seconds for the whole
+/// exchange, default 30) and "redirects" (how many to follow, default
+/// 0). `headers` in the result is a list of `(name, value)` tuples with
+/// lowercase names. Raises `http` when no usable response came back:
+/// `err["sent"]` is "not_sent", "maybe_sent" or "bad_response", and
+/// `err["reason"]` says why. Raises `type` for a malformed request.
+fn request(http, req) {
+  return call(http, (:request, req))
+}
+
+/// Sends a GET to `url`, accepting at most `limit` bytes of body, and
+/// returns `(status, headers, body)`.
+fn get(http, url, limit) {
+  return call(http, (:request, {"url": url, "limit": limit}))
+}
+
+/// Sends a POST of `body` to `url` with the map `headers`, accepting at
+/// most `limit` bytes of body, and returns `(status, headers, body)`.
+fn post(http, url, headers, body, limit) {
+  return call(http, (:request, {"url": url, "headers": headers, "body": body, "limit": limit}))
+}
+
+/// Returns a reference to the same client that reaches only `origin`,
+/// such as "https://api.example.com". A scoped reference can only be
+/// scoped to its own origin.
+fn scope(http, origin) {
+  return call(http, (:scope, origin))
+}
+
+/// Returns the first value of the header `name`, lowercase, in the
+/// `headers` of a response, or nil.
+fn header(headers, name) {
+  for pair in headers {
+    if pair[0] == name {
+      return pair[1]
+    }
+  }
+  return nil
+}

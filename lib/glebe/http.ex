@@ -1,0 +1,347 @@
+defmodule Glebe.HTTP do
+  @moduledoc """
+  A native actor that sends HTTP requests, to the places its scope
+  allows.
+
+      {:ok, http} =
+        Glebe.HTTP.start(rt,
+          credentials: %{"https://api.example.com" => %{"x-api-key" => key}}
+        )
+
+  Guest code sends it these messages, or calls the functions of the
+  library module `glebe/http`, which send them:
+
+    * `(:request, req)` - sends the request `req` and returns
+      `(status, headers, body)`: the status as an integer, the headers as
+      a list of `(name, value)` tuples in the order they arrived, names
+      lowercase, and the body as a string.
+    * `(:scope, origin)` - returns a reference to the same actor that
+      reaches only `origin`, such as `"https://api.example.com"`. A
+      reference already scoped can only be scoped to its own origin.
+      Nothing widens a scope.
+
+  ## Requests
+
+  A request is a map with string keys:
+
+    * `"url"` - required, an `http` or `https` URL. User information
+      (`https://user:pw@host/`) and a `%` in the host are refused, and the
+      fragment is never sent.
+    * `"limit"` - required, the most bytes of response body to accept, an
+      integer from 0 to the host's `:max_body`. A longer body fails the
+      request.
+    * `"method"` - `"GET"` (the default), `"HEAD"`, `"POST"`, `"PUT"`,
+      `"PATCH"`, `"DELETE"` or `"OPTIONS"`.
+    * `"headers"` - a map from field name to value. The client writes
+      `Host`, `Content-Length` and `Connection` itself, and refuses
+      those, `Transfer-Encoding` and the other fields that frame a
+      message or are hop-by-hop. A name must be a token, and a value
+      can't hold CR, LF, NUL or another control character other than tab,
+      or begin or end with a space or tab.
+    * `"body"` - a string, or nil (the default). GET and HEAD have none.
+    * `"deadline"` - seconds for the whole exchange: resolving,
+      connecting, the TLS handshake, sending, reading the response and
+      every redirect. 30 by default, at most the host's `:max_deadline`.
+    * `"redirects"` - how many redirects to follow, from 0 (the default)
+      to 10. A redirect not followed comes back as the response.
+
+  A key outside these raises `type`, so a misspelled field never passes
+  silently. So does a value of the wrong form. A message about a refused
+  header names the header but never quotes its value.
+
+  ## Scope
+
+  Where a reference may send requests is its authority. Every request,
+  and every redirect it follows, passes two checks:
+
+    * The origin, scheme, host and port, must be one the reference's
+      scope allows. A reference from `start/2` allows every origin; one
+      from `(:scope, origin)` allows that origin only.
+    * The host resolves once, and each address must be one the host's
+      `:addresses` policy allows (see `Glebe.HTTP.Address`). By default
+      that is the public internet: no loopback, private, link-local or
+      reserved address, IPv4 or IPv6. The client connects only to the
+      addresses that passed, so a name can't resolve to one address for
+      the check and another for the connection.
+
+  A redirect from `https` to `http` is refused, and so is one whose
+  target holds user information. A redirect to another origin drops
+  `Authorization`, `Cookie` and `Proxy-Authorization`, and a 301, 302 or
+  303 after a method other than GET or HEAD becomes a GET without a body
+  or `Content-Type`.
+
+  ## Bound credentials
+
+  The host can bind header fields to an origin with the option
+  `:credentials`, a map from origin to a map from field name to value.
+  The client adds them to every request for that origin, in place of any
+  field of the same name the guest wrote, and to no other request, so a
+  redirect to another origin doesn't carry them. Guest code never holds
+  them: they live in the actor's state, which `inspect` shows as
+  redacted, and no error quotes them.
+
+  ## Limits
+
+  Every response body is bounded by its request's `"limit"`, and one
+  deadline bounds the whole exchange. The stall limit, the host's
+  `:stall` (30 seconds by default), fails a request on which no byte has
+  moved for that long, even with time left before the deadline. A
+  response head is at most 64 KiB and 100 fields.
+
+  ## Errors
+
+  A request that got no usable response raises an error of kind `http`
+  with the extra fields `"sent"` and `"reason"`. `"sent"` says what a
+  server may have seen of the request:
+
+    * `"not_sent"` - no byte of it was written: the scope refused it, or
+      resolving, connecting or the TLS handshake failed. Sending it again
+      can't repeat an effect.
+    * `"maybe_sent"` - some of it was written, and the connection failed
+      before any response arrived. The server may have acted on it.
+    * `"bad_response"` - a server responded, and the response was refused:
+      it broke HTTP/1.1's framing rules, was over its limit, wasn't UTF-8
+      text, was cut off, timed out part-way, or was a redirect that can't
+      be followed. The server received the request.
+
+  `"reason"` is one of `"forbidden"`, `"resolve"`, `"connect"`, `"tls"`,
+  `"timeout"`, `"stall"`, `"closed"`, `"truncated"`, `"malformed"`,
+  `"too_large"`, `"not_text"`, `"redirect"`, `"busy"` and `"internal"`.
+
+  Each request uses a connection of its own, closed after the response,
+  so a request is never sent twice: there is no pool and no stale
+  connection to retry.
+
+  The actor handles each request in a process of its own, so a slow
+  server delays only its own caller. A `call` that waits for a request
+  should have a deadline longer than the request's.
+  """
+
+  @behaviour Glebe.Native
+
+  alias Glebe.HTTP.{Address, Client, Request}
+  alias Glebe.Native
+
+  defmodule Credentials do
+    @moduledoc false
+    # Header fields bound to origins. `inspect` never shows them, so a
+    # crash report or `:sys.get_state` doesn't print a key.
+    defstruct by_origin: %{}
+
+    defimpl Inspect do
+      def inspect(_credentials, _opts), do: "#Glebe.HTTP.Credentials<redacted>"
+    end
+  end
+
+  @defaults [
+    addresses: [:public],
+    credentials: %{},
+    max_body: 16 * 1024 * 1024,
+    max_deadline: 600,
+    stall: 30,
+    max_requests: 16
+  ]
+
+  @doc """
+  Starts an HTTP client in the runtime `rt`. Returns what
+  `Glebe.Native.start/3` returns, with a `type` error for an option that
+  isn't valid. Its options:
+
+    * `:addresses` - the address policy, a list of `:public` and CIDR
+      ranges (`Glebe.HTTP.Address`). `[:public]` by default.
+    * `:credentials` - a map from origin text to a map from header name
+      to value, added to that origin's requests. None by default.
+    * `:max_body` - the largest `"limit"` a request may name, in bytes.
+      16 MiB by default.
+    * `:max_deadline` - the longest `"deadline"`, in seconds. 600 by
+      default.
+    * `:stall` - seconds without a byte moving before a request fails.
+      30 by default.
+    * `:max_requests` - requests in flight at once; one more fails with
+      reason `"busy"`. 16 by default.
+    * `:cacerts` - the CA certificates to trust, as `:ssl` takes them.
+      The system's, from `:public_key.cacerts_get/0`, by default.
+  """
+  def start(rt, opts \\ []), do: Native.start(rt, __MODULE__, opts)
+
+  @impl Native
+  def init(opts) do
+    opts = Keyword.merge(@defaults, opts)
+
+    with {:ok, policy} <- wrap(Address.policy(opts[:addresses])),
+         {:ok, credentials} <- credentials(opts[:credentials]),
+         :ok <- positive(opts, [:max_body, :max_deadline, :stall, :max_requests]) do
+      {:ok,
+       %{
+         policy: policy,
+         credentials: %Credentials{by_origin: credentials},
+         max_body: opts[:max_body],
+         max_deadline: opts[:max_deadline],
+         stall: round(opts[:stall] * 1000),
+         max_requests: opts[:max_requests],
+         cacerts: Keyword.get_lazy(opts, :cacerts, &:public_key.cacerts_get/0),
+         pending: %{}
+       }}
+    end
+  end
+
+  defp wrap({:ok, value}), do: {:ok, value}
+  defp wrap({:error, message}), do: {:error, type(message)}
+
+  # Returns `{:ok, %{origin => [{lowercase, name, value}]}}`. A message
+  # about a refused field never quotes its value.
+  defp credentials(map) when is_map(map) do
+    Enum.reduce_while(map, {:ok, %{}}, fn {origin, fields}, {:ok, acc} ->
+      with {:ok, origin} <- Request.origin(origin),
+           true <- is_map(fields) || {:error, "bound credentials are a map from name to value"},
+           {:ok, fields} <- fields(fields) do
+        {:cont, {:ok, Map.put(acc, origin, fields)}}
+      else
+        {:error, message} -> {:halt, {:error, type("bound credentials: " <> message)}}
+      end
+    end)
+  end
+
+  defp credentials(_), do: {:error, type("credentials are a map from origin to fields")}
+
+  defp fields(map) do
+    Enum.reduce_while(Enum.sort(map), {:ok, []}, fn {name, value}, {:ok, acc} ->
+      case Request.header(name, value) do
+        {:ok, field} -> {:cont, {:ok, [field | acc]}}
+        error -> {:halt, error}
+      end
+    end)
+    |> case do
+      {:ok, acc} -> {:ok, Enum.reverse(acc)}
+      error -> error
+    end
+  end
+
+  defp positive(opts, keys) do
+    case Enum.find(keys, &(not (is_number(opts[&1]) and opts[&1] > 0))) do
+      nil -> :ok
+      key -> {:error, type("#{key} is a positive number")}
+    end
+  end
+
+  # The pending map holds each waiting caller's `from`.
+  @impl Native
+  def references(state), do: Map.values(state.pending)
+
+  @impl Native
+  def describe do
+    %{
+      "name" => "HTTP",
+      "doc" =>
+        "Sends HTTP requests to the origins its scope allows. The module glebe/http wraps these messages.",
+      "handlers" => [
+        %{
+          "name" => "request",
+          "params" => ["req"],
+          "doc" =>
+            "Sends the request map `req` (\"url\", \"limit\", and optionally \"method\", " <>
+              "\"headers\", \"body\", \"deadline\" and \"redirects\") and returns (status, headers, body)."
+        },
+        %{
+          "name" => "scope",
+          "params" => ["origin"],
+          "doc" => "Returns a reference to this client that reaches only `origin`, such as \"https://api.example.com\"."
+        }
+      ]
+    }
+  end
+
+  @impl Native
+  def handle_message({:request, req}, from, state) do
+    with {:ok, request} <- Request.new(req, state),
+         :ok <- room(state) do
+      ctx = %{
+        policy: state.policy,
+        origins: origins(Native.facet(from)),
+        credentials: state.credentials.by_origin,
+        stall: state.stall,
+        cacerts: state.cacerts
+      }
+
+      {_pid, monitor} = spawn_monitor(fn -> work(request, ctx, from) end)
+      {:noreply, put_in(state.pending[monitor], from)}
+    else
+      {:error, %{} = error} -> {:error, error, state}
+      {:error, message} -> {:error, type(message), state}
+    end
+  end
+
+  def handle_message({:scope, origin}, from, state) do
+    with {:ok, origin} <- Request.origin(origin) do
+      case origins(Native.facet(from)) do
+        nil ->
+          {:reply, Native.facet_ref({:origins, MapSet.new([origin])}), state}
+
+        origins ->
+          if MapSet.member?(origins, origin),
+            do: {:reply, Native.facet_ref({:origins, MapSet.new([origin])}), state},
+            else:
+              {:error,
+               http("not_sent", "forbidden", "#{Request.origin_text(origin)} is outside this reference's scope"),
+               state}
+      end
+    else
+      {:error, message} -> {:error, type(message), state}
+    end
+  end
+
+  def handle_message(_message, _from, state) do
+    {:error, %{"kind" => "no_handler", "message" => "an HTTP client takes (:request, req) and (:scope, origin)"},
+     state}
+  end
+
+  @impl Native
+  def handle_info({:DOWN, monitor, :process, _pid, reason}, state) do
+    case Map.pop(state.pending, monitor) do
+      {nil, _} ->
+        {:noreply, state}
+
+      {from, pending} ->
+        # A worker that ended without replying failed before it could.
+        if reason != :normal,
+          do: Native.reply_error(from, http("maybe_sent", "internal", "the request's worker ended"))
+
+        {:noreply, %{state | pending: pending}}
+    end
+  end
+
+  def handle_info(_message, state), do: {:noreply, state}
+
+  defp room(state) do
+    if map_size(state.pending) < state.max_requests,
+      do: :ok,
+      else: {:error, http("not_sent", "busy", "#{state.max_requests} requests are already in flight")}
+  end
+
+  defp origins(nil), do: nil
+  defp origins({:origins, origins}), do: origins
+
+  # Runs in a process of its own. Catch everything, so that no crash
+  # report can print the request's bound fields, and answer the caller.
+  defp work(request, ctx, from) do
+    result =
+      try do
+        Client.run(request, ctx)
+      rescue
+        exception ->
+          {:error, http("maybe_sent", "internal", "the client failed: #{inspect(exception.__struct__)}")}
+      catch
+        _kind, _reason -> {:error, http("maybe_sent", "internal", "the client failed")}
+      end
+
+    case result do
+      {:ok, response} -> Native.reply(from, response)
+      {:error, error} -> Native.reply_error(from, error)
+    end
+  end
+
+  defp http(sent, reason, message),
+    do: %{"kind" => "http", "message" => message, "sent" => sent, "reason" => reason}
+
+  defp type(message), do: %{"kind" => "type", "message" => message}
+end

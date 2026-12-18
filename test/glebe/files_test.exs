@@ -1,0 +1,122 @@
+defmodule Glebe.FilesTest do
+  use ExUnit.Case, async: true
+
+  alias Glebe.{Code, Files, Runtime}
+
+  @agent """
+  import "glebe/files"
+
+  actor Agent {
+    on log(files, lines) {
+      let log = Files.append_only(files)
+      let offsets = []
+      for line in lines {
+        List.push(offsets, Files.append(log, "entries", line))
+      }
+      return (offsets, Files.size(log, "entries"), Files.read(log, "entries", 0, 100))
+    }
+
+    on rewrite(files) {
+      let log = Files.append_only(files)
+      try {
+        Files.write(log, "entries", "gone")
+      } catch err {
+        return err["kind"]
+      }
+    }
+  }
+  """
+
+  setup do
+    dir = Path.join(System.tmp_dir!(), "glebe-files-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(dir)
+    on_exit(fn -> File.rm_rf!(dir) end)
+    {:ok, rt} = Runtime.start_link()
+    {:ok, files} = Files.start(rt, dir: dir)
+    %{rt: rt, files: files, dir: dir}
+  end
+
+  defp call(c, ref \\ nil, msg), do: Runtime.call(c.rt, ref || c.files, msg)
+
+  test "appends return offsets, and reads take an explicit count", c do
+    assert {:ok, 0} = call(c, {:append, "log", "one\n"})
+    assert {:ok, 4} = call(c, {:append, "log", "two\n"})
+    assert {:ok, 8} = call(c, {:size, "log"})
+    assert {:ok, {"one\ntwo\n", 8}} = call(c, {:read, "log", 0, 100})
+    assert {:ok, {"one\nt", 5}} = call(c, {:read, "log", 0, 5})
+    assert {:ok, {"", 8}} = call(c, {:read, "log", 8, 10})
+    assert File.read!(Path.join(c.dir, "log")) == "one\ntwo\n"
+  end
+
+  test "a missing file is empty", c do
+    assert {:ok, 0} = call(c, {:size, "none"})
+    assert {:ok, {"", 0}} = call(c, {:read, "none", 0, 10})
+    assert {:ok, nil} = call(c, {:delete, "none"})
+  end
+
+  test "a read stops before a character it would cut", c do
+    assert {:ok, 0} = call(c, {:append, "t", "a日本"})
+    assert {:ok, {"a日", 4}} = call(c, {:read, "t", 0, 5})
+    assert {:ok, {"日", 4}} = call(c, {:read, "t", 1, 4})
+    assert {:ok, {"本", 7}} = call(c, {:read, "t", 4, 5})
+    assert {:error, %{"kind" => "bad_value"}} = call(c, {:read, "t", 2, 4})
+    assert {:error, %{"kind" => "type"}} = call(c, {:read, "t", 0, 3})
+  end
+
+  test "write replaces and delete removes", c do
+    assert {:ok, _} = call(c, {:append, "f", "old"})
+    assert {:ok, nil} = call(c, {:write, "f", "new"})
+    assert {:ok, {"new", 3}} = call(c, {:read, "f", 0, 10})
+    assert {:ok, nil} = call(c, {:delete, "f"})
+    assert {:ok, 0} = call(c, {:size, "f"})
+    assert File.ls!(c.dir) == []
+  end
+
+  test "names can't leave the directory", c do
+    outside = Path.join(Path.dirname(c.dir), "glebe-outside-#{System.unique_integer([:positive])}")
+    File.write!(outside, "secret")
+    on_exit(fn -> File.rm(outside) end)
+    File.ln_s!(outside, Path.join(c.dir, "link"))
+    File.mkdir!(Path.join(c.dir, "sub"))
+
+    for name <- ["..", ".", "../x", "/etc/passwd", "a/b", "a\\b", "", ".hidden", "a\0b", "a\nb", "link", "sub",
+                 String.duplicate("x", 256)] do
+      assert {:error, %{"kind" => "file_failed"}} = call(c, {:read, name, 0, 10}), inspect(name)
+      assert {:error, %{"kind" => "file_failed"}} = call(c, {:append, name, "x"}), inspect(name)
+      assert {:error, %{"kind" => "file_failed"}} = call(c, {:size, name}), inspect(name)
+    end
+
+    assert File.read!(outside) == "secret"
+    assert {:error, %{"kind" => "type"}} = call(c, {:read, :name, 0, 10})
+  end
+
+  test "the append-only facet refuses anything but appends and reads", c do
+    assert {:ok, _} = call(c, {:append, "log", "kept"})
+    assert {:ok, log} = call(c, {:append_only})
+
+    assert {:ok, 4} = call(c, log, {:append, "log", "!"})
+    assert {:ok, {"kept!", 5}} = call(c, log, {:read, "log", 0, 10})
+    assert {:ok, 5} = call(c, log, {:size, "log"})
+
+    assert {:error, %{"kind" => "no_handler"}} = call(c, log, {:write, "log", "gone"})
+    assert {:error, %{"kind" => "no_handler"}} = call(c, log, {:delete, "log"})
+    assert {:error, %{"kind" => "no_handler"}} = call(c, log, {:truncate, "log"})
+
+    # An append-only reference can't make a full one.
+    assert {:ok, again} = call(c, log, {:append_only})
+    assert {:error, %{"kind" => "no_handler"}} = call(c, again, {:delete, "log"})
+    assert {:ok, {"kept!", 5}} = call(c, {:read, "log", 0, 10})
+  end
+
+  test "guest code uses the library module", c do
+    {:ok, _} = Code.load(c.rt, %{"agent" => @agent})
+    {:ok, agent, _} = Runtime.spawn_root(c.rt, "agent.Agent")
+
+    assert {:ok, {[0, 2], 5, {"a\nbc\n", 5}}} = Runtime.call(c.rt, agent, {:log, c.files, ["a\n", "bc\n"]})
+    assert {:ok, "no_handler"} = Runtime.call(c.rt, agent, {:rewrite, c.files})
+  end
+
+  test "start needs a directory", c do
+    assert {:error, %{"kind" => "file_failed"}} = Files.start(c.rt, dir: Path.join(c.dir, "missing"))
+  end
+end

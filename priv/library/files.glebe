@@ -1,0 +1,40 @@
+// Functions over a files reference, which a host makes with
+// Glebe.Files.start. A name is one path segment that doesn't start
+// with a dot. Offsets and counts are in bytes.
+
+/// Adds `text` to the end of the file `name`, creating it if needed, and
+/// returns the byte offset at which `text` begins.
+fn append(files, name, text) {
+  return call(files, (:append, name, text))
+}
+
+/// Returns `(text, next)`: at most `count` bytes of the file `name` from
+/// byte `offset`, cut back to whole characters, and the offset just
+/// after them. `text` is "" at or past the end, or for a file that
+/// doesn't exist. `count` is at least 4.
+fn read(files, name, offset, count) {
+  return call(files, (:read, name, offset, count))
+}
+
+/// Returns the size of the file `name` in bytes, 0 if it doesn't exist.
+fn size(files, name) {
+  return call(files, (:size, name))
+}
+
+/// Replaces the contents of the file `name` with `text`, atomically, and
+/// returns nil. An append-only reference raises `no_handler`.
+fn write(files, name, text) {
+  return call(files, (:write, name, text))
+}
+
+/// Removes the file `name` and returns nil. An append-only reference
+/// raises `no_handler`.
+fn delete(files, name) {
+  return call(files, (:delete, name))
+}
+
+/// Returns a reference to the same directory that only appends, reads
+/// and sizes, so it can't change what is already written.
+fn append_only(files) {
+  return call(files, (:append_only,))
+}

@@ -1,0 +1,504 @@
+defmodule Glebe.HTTPTest do
+  use ExUnit.Case, async: true
+
+  # The TLS tests make :ssl log refused handshakes.
+  @moduletag :capture_log
+
+  alias Glebe.{Code, HTTP, Runtime}
+  alias Glebe.HTTP.Address
+  alias Glebe.Test.HTTPServer
+
+  @secret "sk-test-5f3a9c-bound"
+
+  # Every test server listens on 127.0.0.1, which only a policy naming
+  # it reaches.
+  @loopback ["127.0.0.0/8"]
+
+  @agent """
+  import "glebe/http"
+
+  actor Agent {
+    on get(http, url) {
+      let response = Http.get(http, url, 1000)
+      return (response[0], Http.header(response[1], "x-served-by"), response[2])
+    }
+
+    on failed(http, req) {
+      try {
+        Http.request(http, req)
+      } catch err {
+        return (err["kind"], err["sent"], err["reason"])
+      }
+    }
+
+    on scoped(http, origin, url) {
+      let scoped = Http.scope(http, origin)
+      return Http.get(scoped, url, 1000)[2]
+    }
+  }
+  """
+
+  setup do
+    {:ok, rt} = Runtime.start_link()
+    %{rt: rt}
+  end
+
+  defp start(rt, opts \\ []) do
+    {:ok, http} = HTTP.start(rt, opts)
+    http
+  end
+
+  defp request(rt, http, req), do: Runtime.call(rt, http, {:request, req}, timeout: 10_000)
+
+  defp ok(body \\ "ok"), do: fn _req, conn -> HTTPServer.respond(conn, 200, [], body) end
+
+  defp assert_refused(result, sent, reason) do
+    assert {:error, %{"kind" => "http", "sent" => ^sent, "reason" => ^reason}} = result
+  end
+
+  describe "the default scope" do
+    test "refuses loopback, private and link-local addresses", %{rt: rt} do
+      server = HTTPServer.start(ok())
+      http = start(rt)
+
+      for url <- [
+            server.url,
+            "http://localhost:#{server.port}/",
+            "http://10.1.2.3/",
+            "http://172.16.0.1/",
+            "http://192.168.1.1/",
+            "http://100.64.0.1/",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://0.0.0.0:#{server.port}/",
+            "http://[::1]:#{server.port}/",
+            "http://[fe80::1]/",
+            "http://[fd00::1]/",
+            "http://[::ffff:127.0.0.1]:#{server.port}/",
+            "http://[::ffff:169.254.169.254]/",
+            "http://[64:ff9b::7f00:1]:#{server.port}/",
+            "http://[64:ff9b::a9fe:a9fe]/",
+            "http://224.0.0.1/",
+            "http://192.0.2.1/"
+          ] do
+        assert_refused(request(rt, http, %{"url" => url, "limit" => 100}), "not_sent", "forbidden")
+      end
+
+      refute_received {:http_request, _, _}
+    end
+
+    test "a policy that names loopback reaches the test server", %{rt: rt} do
+      server =
+        HTTPServer.start(fn req, conn ->
+          HTTPServer.respond(conn, 200, [{"X-Served-By", "test"}], "#{req.method} #{req.target}")
+        end)
+
+      http = start(rt, addresses: @loopback)
+
+      assert {:ok, {200, headers, "GET /a?b=1"}} =
+               request(rt, http, %{"url" => server.url <> "/a?b=1#frag", "limit" => 100})
+
+      assert {"x-served-by", "test"} in headers
+      assert_received {:http_request, _, req}
+      assert HTTPServer.header(req, "host") == "127.0.0.1:#{server.port}"
+    end
+  end
+
+  describe "addresses" do
+    test "the public check" do
+      for ip <- [{8, 8, 8, 8}, {1, 1, 1, 1}, {0x2606, 0x4700, 0, 0, 0, 0, 0, 0x1111}],
+          do: assert(Address.public?(ip), inspect(ip))
+
+      for ip <- [
+            {127, 0, 0, 1},
+            {10, 0, 0, 1},
+            {172, 31, 255, 255},
+            {198, 18, 0, 1},
+            {255, 255, 255, 255},
+            {0, 0, 0, 0, 0, 0, 0, 1},
+            {0x2001, 0xDB8, 0, 0, 0, 0, 0, 1},
+            {0xFF02, 0, 0, 0, 0, 0, 0, 1}
+          ],
+          do: refute(Address.public?(ip), inspect(ip))
+
+      {:ok, public} = Address.policy([:public])
+      refute Address.allowed?({0, 0, 0, 0, 0, 0xFFFF, 0x7F00, 1}, public)
+      refute Address.allowed?({0x64, 0xFF9B, 0, 0, 0, 0, 0xA9FE, 0xA9FE}, public)
+      assert Address.allowed?({0x64, 0xFF9B, 0, 0, 0, 0, 0x0808, 0x0808}, public)
+
+      {:ok, loopback} = Address.policy(@loopback)
+      assert Address.allowed?({127, 0, 0, 1}, loopback)
+      assert Address.allowed?({0, 0, 0, 0, 0, 0xFFFF, 0x7F00, 1}, loopback)
+      refute Address.allowed?({8, 8, 8, 8}, loopback)
+
+      assert {:error, _} = Address.policy(["10.0.0.0/33"])
+      assert {:error, _} = Address.policy([:anywhere])
+    end
+  end
+
+  describe "scopes" do
+    test "a scoped reference reaches only its origin, and can't widen", %{rt: rt} do
+      a = HTTPServer.start(ok("a"))
+      b = HTTPServer.start(ok("b"))
+      http = start(rt, addresses: @loopback)
+
+      {:ok, scoped} = Runtime.call(rt, http, {:scope, a.origin})
+      assert {:ok, {200, _, "a"}} = request(rt, scoped, %{"url" => a.url <> "/x", "limit" => 10})
+      assert_refused(request(rt, scoped, %{"url" => b.url, "limit" => 10}), "not_sent", "forbidden")
+
+      assert {:error, %{"kind" => "http", "reason" => "forbidden"}} =
+               Runtime.call(rt, scoped, {:scope, b.origin})
+
+      assert {:ok, again} = Runtime.call(rt, scoped, {:scope, a.origin <> "/"})
+      assert {:ok, {200, _, "a"}} = request(rt, again, %{"url" => a.url, "limit" => 10})
+
+      b_port = b.port
+
+      refute_received {:http_request, ^b_port, _}
+    end
+
+    test "a scope doesn't widen the address policy", %{rt: rt} do
+      server = HTTPServer.start(ok())
+      {:ok, scoped} = Runtime.call(rt, start(rt), {:scope, server.origin})
+      assert_refused(request(rt, scoped, %{"url" => server.url, "limit" => 10}), "not_sent", "forbidden")
+    end
+  end
+
+  describe "redirects" do
+    test "are followed only as far as asked", %{rt: rt} do
+      target = HTTPServer.start(ok("there"))
+
+      from =
+        HTTPServer.start(fn _req, conn ->
+          HTTPServer.respond(conn, 302, [{"location", target.url <> "/t"}], "")
+        end)
+
+      http = start(rt, addresses: @loopback)
+
+      assert {:ok, {302, headers, ""}} = request(rt, http, %{"url" => from.url, "limit" => 10})
+      assert {"location", target.url <> "/t"} in headers
+
+      assert {:ok, {200, _, "there"}} =
+               request(rt, http, %{"url" => from.url, "limit" => 10, "redirects" => 1})
+    end
+
+    test "out of scope, to http from https, or with user information are refused", %{rt: rt} do
+      outside = HTTPServer.start(ok("outside"))
+      tls = tls_config()
+
+      redirect = fn location ->
+        fn _req, conn -> HTTPServer.respond(conn, 307, [{"location", location}], "") end
+      end
+
+      to_outside = HTTPServer.start(redirect.(outside.url))
+      to_http = HTTPServer.start(redirect.(outside.url), tls: tls.server, host: "localhost")
+      with_user = HTTPServer.start(redirect.("http://user:pw@127.0.0.1:#{outside.port}/"))
+
+      http = start(rt, addresses: @loopback, cacerts: tls.cacerts)
+      {:ok, scoped} = Runtime.call(rt, http, {:scope, to_outside.origin})
+
+      assert_refused(
+        request(rt, scoped, %{"url" => to_outside.url, "limit" => 10, "redirects" => 3}),
+        "bad_response",
+        "forbidden"
+      )
+
+      assert_refused(
+        request(rt, http, %{"url" => to_http.url, "limit" => 10, "redirects" => 3}),
+        "bad_response",
+        "redirect"
+      )
+
+      assert_refused(
+        request(rt, http, %{"url" => with_user.url, "limit" => 10, "redirects" => 3}),
+        "bad_response",
+        "redirect"
+      )
+
+      outside_port = outside.port
+
+      refute_received {:http_request, ^outside_port, _}
+    end
+
+    test "a 303 after a POST becomes a GET without a body", %{rt: rt} do
+      target = HTTPServer.start(fn req, conn -> HTTPServer.respond(conn, 200, [], req.method <> req.body) end)
+
+      from =
+        HTTPServer.start(fn _req, conn -> HTTPServer.respond(conn, 303, [{"location", target.url}], "") end)
+
+      http = start(rt, addresses: @loopback)
+
+      req = %{
+        "url" => from.url,
+        "method" => "POST",
+        "headers" => %{"content-type" => "text/plain"},
+        "body" => "data",
+        "limit" => 10,
+        "redirects" => 1
+      }
+
+      assert {:ok, {200, _, "GET"}} = request(rt, http, req)
+      target_port = target.port
+      assert_received {:http_request, ^target_port, followed}
+      assert HTTPServer.header(followed, "content-type") == nil
+    end
+  end
+
+  describe "TLS" do
+    test "verifies the server's name", %{rt: rt} do
+      tls = tls_config()
+      server = HTTPServer.start(ok("secure"), tls: tls.server, host: "localhost")
+      http = start(rt, addresses: @loopback, cacerts: tls.cacerts)
+
+      assert {:ok, {200, _, "secure"}} = request(rt, http, %{"url" => server.url, "limit" => 10})
+
+      wrong_name = "https://127.0.0.1:#{server.port}/"
+      assert_refused(request(rt, http, %{"url" => wrong_name, "limit" => 10}), "not_sent", "tls")
+
+      untrusted = start(rt, addresses: @loopback, cacerts: tls_config().cacerts)
+      assert_refused(request(rt, untrusted, %{"url" => server.url, "limit" => 10}), "not_sent", "tls")
+    end
+  end
+
+  describe "headers" do
+    test "framing headers are refused", %{rt: rt} do
+      http = start(rt, addresses: @loopback)
+
+      for name <- ["Host", "content-length", "Transfer-Encoding", "Connection", "TE", "Upgrade"] do
+        assert {:error, %{"kind" => "type", "message" => message}} =
+                 request(rt, http, %{"url" => "http://127.0.0.1:1/", "limit" => 1, "headers" => %{name => "x"}})
+
+        assert message =~ name
+      end
+    end
+
+    test "CR, LF or NUL in a header is refused, and the value never quoted", %{rt: rt} do
+      http = start(rt, addresses: @loopback)
+
+      for value <- ["a\r\nX-Injected: 1", "a\nb", "a\rb", "a\0b", " padded"] do
+        assert {:error, %{"kind" => "type", "message" => message}} =
+                 request(rt, http, %{"url" => "http://127.0.0.1:1/", "limit" => 1, "headers" => %{"x-v" => value}})
+
+        refute message =~ value
+      end
+
+      for name <- ["x\r\ny", "x y", "x:y", "x\0"] do
+        assert {:error, %{"kind" => "type"}} =
+                 request(rt, http, %{"url" => "http://127.0.0.1:1/", "limit" => 1, "headers" => %{name => "v"}})
+      end
+    end
+
+    test "a URL with a control character, user information or another scheme is refused", %{rt: rt} do
+      http = start(rt, addresses: @loopback)
+
+      for url <- [
+            "http://127.0.0.1/a b",
+            "http://127.0.0.1/a\r\nHost: x",
+            "http://user:pw@127.0.0.1/",
+            "ftp://127.0.0.1/",
+            "file:///etc/passwd",
+            "http:///nohost",
+            "http://127.0.0.1%2e/"
+          ] do
+        assert {:error, %{"kind" => "type"}} = request(rt, http, %{"url" => url, "limit" => 1}), url
+      end
+    end
+
+    test "a request needs a limit and takes only known fields", %{rt: rt} do
+      http = start(rt, addresses: @loopback)
+      assert {:error, %{"kind" => "type"}} = request(rt, http, %{"url" => "http://127.0.0.1:1/"})
+
+      assert {:error, %{"kind" => "type", "message" => message}} =
+               request(rt, http, %{"url" => "http://127.0.0.1:1/", "limit" => 1, "timeout" => 5})
+
+      assert message =~ "timeout"
+    end
+  end
+
+  describe "limits" do
+    test "a body over its limit fails, however it is framed", %{rt: rt} do
+      length = HTTPServer.start(ok(String.duplicate("x", 101)))
+
+      chunked =
+        HTTPServer.start(fn _req, conn ->
+          HTTPServer.write(conn, "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n")
+          for _ <- 1..3, do: HTTPServer.write(conn, "28\r\n" <> String.duplicate("y", 40) <> "\r\n")
+          HTTPServer.write(conn, "0\r\n\r\n")
+        end)
+
+      to_close =
+        HTTPServer.start(fn _req, conn ->
+          HTTPServer.write(conn, "HTTP/1.1 200 OK\r\n\r\n" <> String.duplicate("z", 150))
+        end)
+
+      http = start(rt, addresses: @loopback)
+
+      for server <- [length, chunked, to_close] do
+        assert_refused(request(rt, http, %{"url" => server.url, "limit" => 100}), "bad_response", "too_large")
+        assert {:ok, {200, _, body}} = request(rt, http, %{"url" => server.url, "limit" => 200})
+        assert byte_size(body) in [101, 120, 150]
+      end
+    end
+
+    test "an exchange past its deadline fails", %{rt: rt} do
+      silent = HTTPServer.start(fn _req, _conn -> Process.sleep(2_000) end)
+
+      drip =
+        HTTPServer.start(fn _req, conn ->
+          HTTPServer.write(conn, "HTTP/1.1 200 OK\r\ncontent-length: 100\r\n\r\n")
+
+          for _ <- 1..100 do
+            HTTPServer.write(conn, "x")
+            Process.sleep(20)
+          end
+        end)
+
+      http = start(rt, addresses: @loopback)
+
+      assert_refused(
+        request(rt, http, %{"url" => silent.url, "limit" => 10, "deadline" => 0.2}),
+        "maybe_sent",
+        "timeout"
+      )
+
+      # Each byte comes well within the stall limit, but the whole body
+      # takes longer than the deadline.
+      assert_refused(
+        request(rt, http, %{"url" => drip.url, "limit" => 1000, "deadline" => 0.5}),
+        "bad_response",
+        "timeout"
+      )
+    end
+
+    test "a connection on which nothing moves stalls", %{rt: rt} do
+      silent = HTTPServer.start(fn _req, _conn -> Process.sleep(2_000) end)
+      http = start(rt, addresses: @loopback, stall: 0.2)
+
+      assert_refused(
+        request(rt, http, %{"url" => silent.url, "limit" => 10, "deadline" => 5}),
+        "maybe_sent",
+        "stall"
+      )
+    end
+
+    test "malformed framing is refused", %{rt: rt} do
+      both =
+        HTTPServer.start(fn _req, conn ->
+          HTTPServer.write(conn, "HTTP/1.1 200 OK\r\ncontent-length: 2\r\ntransfer-encoding: chunked\r\n\r\nhi")
+        end)
+
+      lengths =
+        HTTPServer.start(fn _req, conn ->
+          HTTPServer.write(conn, "HTTP/1.1 200 OK\r\ncontent-length: 2\r\ncontent-length: 3\r\n\r\nhi!")
+        end)
+
+      folded =
+        HTTPServer.start(fn _req, conn ->
+          HTTPServer.write(conn, "HTTP/1.1 200 OK\r\nx-a: 1\r\n x-b: 2\r\ncontent-length: 0\r\n\r\n")
+        end)
+
+      http = start(rt, addresses: @loopback)
+
+      for server <- [both, lengths, folded] do
+        assert_refused(request(rt, http, %{"url" => server.url, "limit" => 10}), "bad_response", "malformed")
+      end
+    end
+  end
+
+  describe "bound credentials" do
+    test "reach their origin, are dropped on a redirect elsewhere, and never show", %{rt: rt} do
+      elsewhere = HTTPServer.start(ok("elsewhere"))
+
+      bound =
+        HTTPServer.start(fn req, conn ->
+          if req.target == "/away",
+            do: HTTPServer.respond(conn, 302, [{"location", elsewhere.url}], ""),
+            else: HTTPServer.respond(conn, 200, [], "bound")
+        end)
+
+      http =
+        start(rt,
+          addresses: @loopback,
+          credentials: %{bound.origin => %{"x-api-key" => @secret}}
+        )
+
+      req = %{"url" => bound.url, "limit" => 10, "headers" => %{"X-Api-Key" => "guest's own"}}
+      assert {:ok, {200, _, "bound"}} = request(rt, http, req)
+      assert_received {:http_request, _, seen}
+      assert HTTPServer.header(seen, "x-api-key") == @secret
+      assert length(for {"x-api-key", _} <- seen.headers, do: 1) == 1
+
+      away = %{
+        "url" => bound.url <> "/away",
+        "limit" => 10,
+        "redirects" => 1,
+        "headers" => %{"authorization" => "Bearer guest"}
+      }
+
+      assert {:ok, {200, _, "elsewhere"}} = request(rt, http, away)
+      bound_port = bound.port
+      assert_received {:http_request, ^bound_port, first}
+      assert HTTPServer.header(first, "x-api-key") == @secret
+      elsewhere_port = elsewhere.port
+      assert_received {:http_request, ^elsewhere_port, second}
+      assert HTTPServer.header(second, "x-api-key") == nil
+      assert HTTPServer.header(second, "authorization") == nil
+
+      # Nothing the guest or a log can see holds the key.
+      {:ok, scoped} = Runtime.call(rt, http, {:scope, bound.origin})
+      refute inspect(http) =~ @secret
+      refute inspect(scoped) =~ @secret
+      {:ok, state} = HTTP.init(credentials: %{bound.origin => %{"x-api-key" => @secret}}, cacerts: [])
+      refute inspect(state) =~ @secret
+      refute inspect(Glebe.Describe.reference(http.pid, http.gates)) =~ @secret
+
+      {:ok, _} = Code.load(rt, %{"agent" => @agent})
+      {:ok, agent, _} = Runtime.spawn_root(rt, "agent.Agent")
+      assert {:ok, {"http", "bad_response", "too_large"}} =
+               Runtime.call(rt, agent, {:failed, http, %{"url" => bound.url, "limit" => 1}})
+    end
+
+    test "a bound field must be a valid header", %{rt: rt} do
+      assert {:error, %{"kind" => "type", "message" => message}} =
+               HTTP.start(rt, credentials: %{"https://api.example.com" => %{"x-key" => "a\r\nb" <> @secret}})
+
+      refute message =~ @secret
+      assert {:error, %{"kind" => "type"}} = HTTP.start(rt, credentials: %{"https://api.example.com/v1" => %{}})
+    end
+  end
+
+  describe "guest code" do
+    test "uses the library module", %{rt: rt} do
+      server =
+        HTTPServer.start(fn _req, conn -> HTTPServer.respond(conn, 201, [{"x-served-by", "me"}], "made") end)
+
+      http = start(rt, addresses: @loopback)
+      {:ok, _} = Code.load(rt, %{"agent" => @agent})
+      {:ok, agent, _} = Runtime.spawn_root(rt, "agent.Agent")
+
+      assert {:ok, {201, "me", "made"}} = Runtime.call(rt, agent, {:get, http, server.url})
+      assert {:ok, "made"} = Runtime.call(rt, agent, {:scoped, http, server.origin, server.url})
+
+      assert {:ok, {"http", "not_sent", "forbidden"}} =
+               Runtime.call(rt, agent, {:failed, start(rt), %{"url" => server.url, "limit" => 1}})
+    end
+  end
+
+  # Returns a server's TLS options for "localhost" and the CA
+  # certificates a client needs to trust it.
+  defp tls_config do
+    san = {:Extension, {2, 5, 29, 17}, false, [{:dNSName, ~c"localhost"}]}
+    key = {:namedCurve, :secp256r1}
+
+    data =
+      :public_key.pkix_test_data(%{
+        server_chain: %{
+          root: [key: key, digest: :sha256],
+          intermediates: [],
+          peer: [key: key, digest: :sha256, extensions: [san]]
+        },
+        client_chain: %{root: [key: key, digest: :sha256], intermediates: [], peer: [key: key, digest: :sha256]}
+      })
+
+    %{server: data.server_config, cacerts: data.client_config[:cacerts]}
+  end
+end
