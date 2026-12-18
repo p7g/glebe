@@ -504,11 +504,15 @@ defmodule Glebe.Check do
   # Computes a constant expression's operators, then builds its value once,
   # so anything that would raise when the value is built at run time, such
   # as a list used as a map key, is an error now.
+  # The lists and maps built here live only during the call, so erase them
+  # after it.
   defp build(expr, env) do
-    with {:ok, expr} <- compute(expr, env) do
-      value_of(expr, env)
-      {:ok, expr}
-    end
+    Heap.scratch(fn ->
+      with {:ok, expr} <- compute(expr, env) do
+        value_of(expr, env)
+        {:ok, expr}
+      end
+    end)
   catch
     {:glebe_error, kind, message} -> {:error, elem(expr, 1), "raises `#{kind}`: #{message}"}
   end

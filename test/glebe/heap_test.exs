@@ -60,12 +60,25 @@ defmodule Glebe.HeapTest do
     {:obj, box_id} = box
 
     heap = Heap.collect(heap, [{:fn, "v", 0, {:tup, {box}, 1}}])
-    assert Map.keys(heap.objects) |> Enum.sort() == [1, 2, 3]
-    refute Map.has_key?(heap.objects, elem(garbage, 1))
+    assert Heap.ids() == [1, 2, 3]
+    refute elem(garbage, 1) in Heap.ids()
     assert Heap.box_get(heap, box_id) == map
 
     # Three objects, one list element, one map entry and two tuple elements.
     assert heap.kept == 7 and heap.allocated == 0
+  end
+
+  test "collect frees what a later turn dropped, and keeps ids of survivors" do
+    {{:obj, id} = list, heap} = Heap.new_list(Heap.new(), [])
+    {child, heap} = Heap.new_list(heap, [1])
+    heap = Heap.list_push(heap, id, child)
+    heap = Heap.collect(heap, [list])
+    assert Heap.ids() == [0, 1]
+
+    {_, heap} = Heap.list_pop(heap, id)
+    heap = Heap.collect(heap, [list])
+    assert Heap.ids() == [0]
+    assert Heap.list_items(heap, id) == []
   end
 
   test "collect? waits until allocation outgrows what the last collection traced" do

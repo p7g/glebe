@@ -246,8 +246,12 @@ defmodule Glebe.Value do
   error map.
   """
   def packed_to_elixir(packed) do
-    {value, heap} = unpack(packed, Heap.new())
-    to_elixir(value, heap)
+    # Unpack into objects that last only for the conversion, since the
+    # calling process holds one heap (see `Glebe.Heap`).
+    Heap.scratch(fn ->
+      {value, heap} = unpack(packed, Heap.new())
+      to_elixir(value, heap)
+    end)
   catch
     {:glebe_error, kind, message} -> %{"kind" => Atom.to_string(kind), "message" => message}
   end

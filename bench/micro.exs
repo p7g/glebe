@@ -29,14 +29,18 @@ defmodule Bench do
   def runner(module, name, args) do
     index = Map.fetch!(module.functions, name)
 
+    # Erase the turn's objects afterwards, since nothing collects this
+    # process's heap and the next run would trace or copy them.
     fn ->
-      {:ok, _, _, _, fuel} =
-        Turn.run(Heap.new(), {}, 1_000_000_000_000, fn ->
-          args = Enum.map(args, fn a -> Turn.alloc(&Glebe.Value.from_elixir(a, &1)) end)
-          Code.call(module.hash, index, args)
-        end)
+      Heap.scratch(fn ->
+        {:ok, _, _, _, fuel} =
+          Turn.run(Heap.new(), {}, 1_000_000_000_000, fn ->
+            args = Enum.map(args, fn a -> Turn.alloc(&Glebe.Value.from_elixir(a, &1)) end)
+            Code.call(module.hash, index, args)
+          end)
 
-      fuel
+        fuel
+      end)
     end
   end
 
@@ -364,7 +368,21 @@ defmodule Bench.Collect do
         end)
         |> then(fn {items, heap} -> Heap.new_list(heap, items) end)
 
-      us = Bench.time(fn -> Heap.collect(heap, [root]) end, 5)
+      # Collection erases the garbage in place, so allocate it again before
+      # each timed run.
+      refill = fn ->
+        Enum.reduce(1..live, heap, fn i, heap -> elem(Heap.new_list(heap, [i]), 1) end)
+      end
+
+      us =
+        Enum.map(1..6, fn _ ->
+          heap = refill.()
+          elem(:timer.tc(fn -> Heap.collect(heap, [root]) end), 0)
+        end)
+        |> tl()
+        |> Enum.sort()
+        |> Enum.at(2)
+
       Bench.row([live, us, Bench.round(us * 1000 / live)])
     end
   end

@@ -7,8 +7,9 @@ defmodule Glebe.Turn do
   turn, which is the actor's own process. Compiled code reads and changes
   it in place, so an error thrown anywhere in a turn, even inside
   `Glebe.Ops`, never loses the changes made before it. A turn that fails
-  is undone by putting back the heap and fields from before it, which
-  copies nothing because both are immutable.
+  is undone by putting back the fields from before it, which copies
+  nothing because they are immutable, and by `Glebe.Heap.rollback/1`,
+  which puts back the heap objects the turn changed.
   """
 
   alias Glebe.{Heap, Value}
@@ -44,10 +45,15 @@ defmodule Glebe.Turn do
   it is the error value packed by `Glebe.Value.pack/3` for another actor.
   Either is made from the heap as it was when the error was raised. An
   Elixir exception from a bug in the library is logged and becomes an
-  error of kind `internal`.
+  error of kind `internal`. After an error, the heap's objects and
+  counters are as they were before the turn, so `heap` is still current.
+
+  `heap` must be the calling process's current heap: the one the last
+  turn in this process returned, or a new one.
   """
   def run(heap, fields, budget, fun, opts \\ []) do
     :erlang.put(@heap, heap)
+    checkpoint = Heap.begin()
     :erlang.put(@fields, fields)
     :erlang.put(@budget, budget)
     fill(budget)
@@ -62,13 +68,18 @@ defmodule Glebe.Turn do
     try do
       value = fun.()
       check_cpu()
+      Heap.commit()
       {:ok, value, :erlang.get(@heap), :erlang.get(@fields), used()}
     catch
+      # Build the error before rolling back, since it may read the heap.
       :throw, thrown ->
-        {:error, error(form, thrown), used()}
+        error = error(form, thrown)
+        Heap.rollback(checkpoint)
+        {:error, error, used()}
 
       kind, reason ->
         Logger.error("Glebe internal error: " <> Exception.format(kind, reason, __STACKTRACE__))
+        Heap.rollback(checkpoint)
         {:error, error(form, {:glebe_error, :internal, "the runtime failed"}), used()}
     after
       Enum.each([@heap, @fields, @left, @reserve, @budget, @self, @cpu], &Process.delete/1)
