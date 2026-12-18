@@ -253,18 +253,31 @@ defmodule Glebe.Actor do
 
   @doc """
   Sends `message` to `target` as `call/4` does, and returns without
-  waiting. Returns `:ok`, or `{:error, error}` when `message` isn't a
-  message. An error the handler raises goes where unhandled errors go
-  (see above).
-  """
-  def send_message(target, message, max \\ @defaults.message) do
-    {pid, gates} = target(target)
+  waiting. Returns `:ok`, or `{:error, error}` when `message` or
+  `on_error` isn't a message.
 
-    with {:ok, packed} <- pack_message(message, max) do
-      send(pid, {:glebe_send, self(), packed, nil, gates})
+  Options:
+
+    * `:on_error` - the message `from` gets back, with the error
+      appended, if the handler fails. Default nil: the error goes where
+      unhandled errors go (see above).
+    * `:from` - the pid that gets `on_error` back. Default: the calling
+      process.
+    * `:max` - the most values the message may hold. Default 100,000.
+  """
+  def send_message(target, message, opts \\ []) do
+    {pid, gates} = target(target)
+    max = Keyword.get(opts, :max, @defaults.message)
+
+    with {:ok, packed} <- pack_message(message, max),
+         {:ok, on_error} <- pack_on_error(Keyword.get(opts, :on_error), max) do
+      send(pid, {:glebe_send, Keyword.get(opts, :from, self()), packed, on_error, gates})
       :ok
     end
   end
+
+  defp pack_on_error(nil, _max), do: {:ok, nil}
+  defp pack_on_error(on_error, max), do: pack_message(on_error, max)
 
   defp target(%Glebe.Ref{pid: pid, gates: gates}), do: {pid, gates}
   defp target(pid) when is_pid(pid), do: {pid, []}

@@ -53,7 +53,9 @@ defmodule Glebe.Native do
   alias Glebe.{Actor, Heap, Ref, Value}
 
   @typedoc "Where a message came from, for `reply/2` and `reply_error/2`."
-  @opaque from :: {:call, reference(), pos_integer()} | {:send, pid(), term(), term(), map()}
+  @opaque from ::
+            {:call, reference(), pos_integer(), term()}
+            | {:send, pid(), term(), term(), map(), term()}
 
   @typedoc "An error: a map with string keys `\"kind\"` and `\"message\"`."
   @type error :: %{required(String.t()) => term()}
@@ -109,25 +111,45 @@ defmodule Glebe.Native do
   returned `{:noreply, state}`. Any process may call it, once per call.
   Does nothing for a message that came by `send`. Returns `:ok`.
   """
-  def reply({:call, reply_to, max}, value) do
+  def reply({:call, reply_to, max, _facet}, value) do
     send(reply_to, {:glebe_reply, reply_to, pack_reply(value, max)})
     :ok
   end
 
-  def reply({:send, _sender, _on_error, _msg, _context}, _value), do: :ok
+  def reply({:send, _sender, _on_error, _msg, _context, _facet}, _value), do: :ok
 
   @doc """
   Fails the call or send `from` with `error`, as if `handle_message/3`
   had returned it. Returns `:ok`.
   """
-  def reply_error({:call, reply_to, max}, error) do
+  def reply_error({:call, reply_to, max, _facet}, error) do
     send(reply_to, {:glebe_reply, reply_to, {:error, pack_error(error, max)}})
     :ok
   end
 
-  def reply_error({:send, sender, on_error, msg, context}, error) do
+  def reply_error({:send, sender, on_error, msg, context, _facet}, error) do
     Actor.bounce(sender, on_error, pack_error(error, context.max), msg, context)
   end
+
+  @doc """
+  Returns a `Glebe.Ref` to the running native actor that carries
+  `facet`, any Elixir term. Messages through it, and through references
+  made from it with `revocable`, give `facet(from)` that term. Call it
+  only in the native actor's own process, such as in
+  `handle_message/3`.
+
+  A facet lets one actor hand out references with different authority,
+  as the store's `(:scope, prefix)` does. Guest code can't make or
+  change one: it can only pass on the references it was given.
+  """
+  def facet_ref(facet), do: %Ref{pid: self(), gates: [{:facet, facet}]}
+
+  @doc """
+  Returns the facet of the reference a message came through, or nil for
+  a reference with none.
+  """
+  def facet({:call, _reply_to, _max, facet}), do: facet
+  def facet({:send, _sender, _on_error, _msg, _context, facet}), do: facet
 
   # ---------------------------------------------------------------------
   # Process
@@ -177,11 +199,11 @@ defmodule Glebe.Native do
   defp loop(s) do
     receive do
       {:glebe_call, reply_to, msg, _deadline, gates} ->
-        from = {:call, reply_to, s.context.max}
+        from = {:call, reply_to, s.context.max, gate_facet(gates)}
         s |> message(msg, gates, from) |> loop()
 
       {:glebe_send, sender, msg, on_error, gates} ->
-        from = {:send, sender, on_error, msg, s.context}
+        from = {:send, sender, on_error, msg, s.context, gate_facet(gates)}
         s |> message(msg, gates, from) |> loop()
 
       {:glebe_host_stop} ->
@@ -285,8 +307,8 @@ defmodule Glebe.Native do
 
   # Fails the call with `error`. For a send, the error goes to the
   # sender's `on_error` without a second report of the crash.
-  defp answer_crash({:call, _, _} = from, error, _max), do: reply_error(from, error)
-  defp answer_crash({:send, _, nil, _, _}, _error, _max), do: :ok
+  defp answer_crash({:call, _, _, _} = from, error, _max), do: reply_error(from, error)
+  defp answer_crash({:send, _, nil, _, _, _}, _error, _max), do: :ok
   defp answer_crash(from, error, _max), do: reply_error(from, error)
 
   defp report(s, error, packed, reason) do
@@ -300,14 +322,23 @@ defmodule Glebe.Native do
 
     receive do
       {:glebe_call, reply_to, _msg, _deadline, _gates} ->
-        reply_error({:call, reply_to, s.context.max}, stopped)
+        reply_error({:call, reply_to, s.context.max, nil}, stopped)
         finish(s)
 
       {:glebe_send, sender, msg, on_error, _gates} ->
-        reply_error({:send, sender, on_error, msg, s.context}, stopped)
+        reply_error({:send, sender, on_error, msg, s.context, nil}, stopped)
         finish(s)
     after
       0 -> exit(:normal)
+    end
+  end
+
+  defp gate_facet({:revoker, _token}), do: nil
+
+  defp gate_facet(gates) do
+    case List.keyfind(gates, :facet, 0) do
+      {:facet, facet} -> facet
+      nil -> nil
     end
   end
 
