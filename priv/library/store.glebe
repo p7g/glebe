@@ -1,0 +1,35 @@
+// Functions over a store reference, which a host makes with
+// Glebe.Store.start. Keys are strings.
+
+/// Returns the value stored under `key`, or nil.
+fn get(store, key) {
+  return call(store, (:get, key))
+}
+
+/// Stores `value` under `key` and returns nil. Raises `bad_value` if
+/// `value` holds a reference, a function or an actor definition.
+fn put(store, key, value) {
+  return call(store, (:put, key, value))
+}
+
+/// Removes `key` and returns nil.
+fn delete(store, key) {
+  return call(store, (:delete, key))
+}
+
+/// Returns every key, sorted.
+fn keys(store) {
+  return call(store, (:keys,))
+}
+
+/// Returns the keys that start with `prefix`, sorted.
+fn keys_under(store, prefix) {
+  return call(store, (:keys, prefix))
+}
+
+/// Returns a reference to the same store that sees only the keys under
+/// `prefix`, with `prefix` removed from them. A scope of a scope adds
+/// the prefixes.
+fn scope(store, prefix) {
+  return call(store, (:scope, prefix))
+}

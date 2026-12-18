@@ -1,0 +1,19 @@
+// Functions over a random source reference, which a host makes with
+// Glebe.Random.start.
+
+/// Returns an integer from `low` to `high`, both included.
+fn int(random, low, high) {
+  return call(random, (:int, low, high))
+}
+
+/// Returns a float from 0.0 up to but not including 1.0.
+fn float(random) {
+  return call(random, (:float,))
+}
+
+/// Returns a list of `n` integers from 0 to 255, at most 65,536 of
+/// them. Unless the host gave the source a seed, they are strong enough
+/// for tokens.
+fn bytes(random, n) {
+  return call(random, (:bytes, n))
+}

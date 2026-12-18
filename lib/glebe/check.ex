@@ -28,7 +28,7 @@ defmodule Glebe.Check do
   imported under. Local ids are described in `Glebe.Check.Function`.
   """
 
-  alias Glebe.{Builtins, Heap, Ops, Syntax, Version}
+  alias Glebe.{Builtins, Heap, Library, Ops, Syntax, Version}
   alias Glebe.Check.{Actor, Function, Module}
 
   # Names of constant expressions in error messages.
@@ -37,15 +37,29 @@ defmodule Glebe.Check do
 
   @doc """
   Parses and checks `sources`, a map from each module's path to its
-  source text. Every import must name a module in the map.
+  source text. Every import must name a module in the map or in the
+  standard library (`Glebe.Library`), whose imported modules are checked
+  and returned too. No path in `sources` may start with the library's
+  prefix, `glebe/`.
 
   Returns `{:ok, modules}`, a map from path to `Glebe.Check.Module`, or
   `{:error, errors}`, where each error is a map with `:module`, `:line`,
   `:column` and `:message`, sorted by module and position.
   """
   def run(sources) when is_map(sources) do
+    reserved =
+      for path <- Map.keys(sources), String.starts_with?(path, Library.prefix()) do
+        message = ~s(the path prefix "#{Library.prefix()}" is reserved for the standard library)
+        %{module: path, line: 1, column: 1, message: message}
+      end
+
+    if reserved == [], do: parse(sources), else: {:error, sort(reserved)}
+  end
+
+  defp parse(sources) do
     parsed =
       Map.new(sources, fn {path, source} -> {path, Syntax.parse(source)} end)
+      |> with_library()
 
     syntax_errors =
       for {path, {:error, e}} <- parsed, do: Map.put(e, :module, path)
@@ -55,6 +69,27 @@ defmodule Glebe.Check do
     else
       bodies = Map.new(parsed, fn {path, {:ok, body}} -> {path, body} end)
       check(bodies)
+    end
+  end
+
+  # Adds the standard library modules that `parsed` imports, and the ones
+  # they import.
+  defp with_library(parsed) do
+    missing =
+      for {_path, {:ok, body}} <- parsed,
+          {:import, _, target, _} <- body,
+          not Map.has_key?(parsed, target),
+          Map.has_key?(Library.sources(), target),
+          uniq: true,
+          do: target
+
+    if missing == [] do
+      parsed
+    else
+      missing
+      |> Map.new(&{&1, Syntax.parse(Library.sources()[&1])})
+      |> Map.merge(parsed)
+      |> with_library()
     end
   end
 

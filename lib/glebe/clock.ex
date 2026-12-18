@@ -4,7 +4,8 @@ defmodule Glebe.Clock do
 
       {:ok, clock} = Glebe.Clock.start(rt)
 
-  Guest code sends it:
+  Guest code sends it these messages, or calls the functions of the
+  library module `glebe/clock`, which send them:
 
     * `(:now,)` - returns the seconds since the Unix epoch, as a float
       with microsecond precision, from the node's system clock.

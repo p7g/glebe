@@ -49,7 +49,8 @@ defmodule Glebe.Code do
   Checks and compiles `sources`, a map from each module's path to its
   source text, and loads the modules into the runtime `rt`, so
   `Glebe.Runtime.spawn_root/3` can find their definitions by path. A
-  module's imports must be among `sources`.
+  module's imports must be among `sources` or in the standard library
+  (`Glebe.Library`); the library modules it imports are loaded with it.
 
   Loading is all or nothing. Returns `{:ok, versions}`, a map from path
   to the module's version hash, or `{:error, errors}` as

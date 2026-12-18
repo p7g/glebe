@@ -1,0 +1,18 @@
+// Functions over a clock reference, which a host makes with
+// Glebe.Clock.start.
+
+/// Returns the seconds since the Unix epoch, as a float with microsecond
+/// precision.
+fn now(clock) {
+  return call(clock, (:now,))
+}
+
+/// Sends `msg` to the reference `target` once `seconds` have passed, as
+/// if `target` had sent it to itself, and returns nil at once. If the
+/// handler fails, `on_error`, with the error appended, goes back to
+/// `target`; with `on_error` nil, the error goes to the runtime's error
+/// hook. `seconds` is a number from 0 to about 49 days. Messages waiting
+/// to be sent are lost if the clock ends.
+fn after(clock, seconds, target, msg, on_error) {
+  return call(clock, (:after, seconds, target, msg, on_error))
+}

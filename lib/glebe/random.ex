@@ -6,7 +6,8 @@ defmodule Glebe.Random do
 
       {:ok, random} = Glebe.Random.start(rt)
 
-  Guest code sends it:
+  Guest code sends it these messages, or calls the functions of the
+  library module `glebe/random`, which send them:
 
     * `(:int, low, high)` - returns an integer from `low` to `high`,
       both included.

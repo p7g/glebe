@@ -199,6 +199,63 @@ defmodule Glebe.StandardTest do
     end
   end
 
+  describe "library" do
+    @library_user """
+    import "glebe/clock"
+    import "glebe/store"
+    import "glebe/random"
+
+    actor Library {
+      on run(clock, store, random) {
+        Store.put(store, "n", Random.int(random, 5, 5))
+        let scoped = Store.scope(store, "a/")
+        Store.put(scoped, "x", Store.get(store, "n") + 1)
+        Store.delete(store, "n")
+        Clock.after(clock, 0, this, (:done,), nil)
+        return (Clock.now(clock) > 0, Store.keys(store), Store.keys_under(store, "a"),
+          List.len(Random.bytes(random, 3)), Random.float(random) < 1)
+      }
+
+      on done() {}
+    }
+    """
+
+    test "wraps each reference's messages", %{rt: rt} do
+      assert {:ok, versions} = Code.load(rt, %{"lib_user" => @library_user})
+      assert Map.keys(versions) == ["glebe/clock", "glebe/random", "glebe/store", "lib_user"]
+
+      {:ok, user, _} = Runtime.spawn_root(rt, "lib_user.Library")
+      {:ok, clock} = Clock.start(rt)
+      {:ok, store} = Store.start(rt, Store.Memory)
+      {:ok, random} = Glebe.Random.start(rt)
+
+      assert {:ok, {true, ["a/x"], ["a/x"], 3, true}} =
+               Runtime.call(rt, user, {:run, clock, store, random})
+
+      assert {:ok, 6} = Runtime.call(rt, store, {:get, "a/x"})
+    end
+
+    test "a wrong number of arguments fails when the module loads", %{rt: rt} do
+      source = "import \"glebe/clock\"\nfn f(c) { return Clock.now(c, 1) }"
+
+      assert {:error, [%{module: "m", line: 2, message: "now takes 1 argument, not 2"}]} =
+               Code.load(rt, %{"m" => source})
+    end
+
+    test "the glebe/ prefix is reserved", %{rt: rt} do
+      assert {:error, [%{module: "glebe/mine", message: message}]} =
+               Code.load(rt, %{"glebe/mine" => "fn f() {}"})
+
+      assert message == ~s(the path prefix "glebe/" is reserved for the standard library)
+    end
+
+    test "every library module checks on its own" do
+      for path <- Map.keys(Glebe.Library.sources()) do
+        assert {:ok, _} = Glebe.Check.run(%{"m" => ~s(import "#{path}")}), path
+      end
+    end
+  end
+
   describe "random" do
     test "returns values in range", %{rt: rt} do
       {:ok, random} = Glebe.Random.start(rt)

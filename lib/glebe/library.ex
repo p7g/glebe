@@ -1,0 +1,33 @@
+defmodule Glebe.Library do
+  @moduledoc """
+  Holds the standard library: Glebe modules whose paths start with
+  `glebe/`, which any module can import without loading them itself.
+
+    * `glebe/clock` - `now` and `after`, over a `Glebe.Clock`.
+    * `glebe/store` - `get`, `put`, `delete`, `keys`, `keys_under` and
+      `scope`, over a `Glebe.Store`.
+    * `glebe/random` - `int`, `float` and `bytes`, over a `Glebe.Random`.
+
+  Each function sends one message with `call` and returns the reply, so
+  a mistake in a message's name or arguments fails when the module that
+  uses it is loaded, not when the message arrives.
+  """
+
+  @dir Path.expand("../../priv/library", __DIR__)
+  @files Path.wildcard(Path.join(@dir, "*.glebe"))
+
+  for file <- @files, do: @external_resource(file)
+
+  @sources Map.new(@files, &{"glebe/" <> Path.basename(&1, ".glebe"), File.read!(&1)})
+
+  @doc "Returns the path prefix the standard library reserves."
+  def prefix, do: "glebe/"
+
+  @doc "Returns a map from each standard library module's path to its source."
+  def sources, do: @sources
+
+  # Recompile when a library file is added or removed, which
+  # @external_resource doesn't catch.
+  @doc false
+  def __mix_recompile__?, do: Path.wildcard(Path.join(@dir, "*.glebe")) != @files
+end

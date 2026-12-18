@@ -5,7 +5,8 @@ defmodule Glebe.Store do
 
       {:ok, store} = Glebe.Store.start(rt, Glebe.Store.DETS, path: "data/app.dets")
 
-  Guest code sends it:
+  Guest code sends it these messages, or calls the functions of the
+  library module `glebe/store`, which send them:
 
     * `(:get, key)` - returns the value stored under `key`, or nil.
     * `(:put, key, value)` - stores `value` under `key`. Returns nil.
