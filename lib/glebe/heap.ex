@@ -82,6 +82,16 @@ defmodule Glebe.Heap do
   end
 
   @doc """
+  Removes the last element of the list `id` and returns `{element, heap}`.
+  Assumes the list isn't empty.
+  """
+  def list_pop(heap, id) do
+    array = list(heap, id)
+    last = :array.size(array) - 1
+    {:array.get(last, array), put(heap, id, {:list, :array.resize(last, array)})}
+  end
+
+  @doc """
   Replaces the elements of the list `id` with `items`. Every holder of the
   list sees the change. Counts the new elements as allocated.
   """
@@ -149,8 +159,11 @@ defmodule Glebe.Heap do
   """
   def map_get(heap, id, key) do
     case map_fetch(heap, id, key) do
-      {:ok, value} -> value
-      :error -> raise_error(:missing_key, "the map has no key #{Glebe.Ops.show(key, heap)}")
+      {:ok, value} ->
+        value
+
+      :error ->
+        raise_error(:missing_key, "the map has no key #{Glebe.Ops.show(key, heap, limit: 200)}")
     end
   end
 

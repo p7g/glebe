@@ -40,6 +40,20 @@ defmodule Bench do
     end
   end
 
+  # Returns a function like `runner/3`'s, but converts `args` into a heap
+  # before it's called, so their conversion isn't timed.
+  def prepared(module, name, args) do
+    index = Map.fetch!(module.functions, name)
+    {args, heap} = Enum.map_reduce(args, Heap.new(), &Glebe.Value.from_elixir/2)
+
+    fn ->
+      {:ok, _, _, _, fuel} =
+        Turn.run(heap, {}, 1_000_000_000_000, fn -> Code.call(module.hash, index, args) end)
+
+      fuel
+    end
+  end
+
   def row(cells), do: IO.puts(Enum.join(cells, "\t"))
 
   # Returns the slope and intercept of the least-squares line through
@@ -188,53 +202,123 @@ defmodule Bench.Turns do
 end
 
 defmodule Bench.Builtins do
-  # Each built-in is called from a Glebe function on inputs of several
-  # sizes. The slope of time against size is its cost per element.
+  # Each Glebe function below calls one built-in. We time it on inputs of
+  # several sizes, built before timing, and fit a line to time against the
+  # built-in's units of work. The slope is the time per unit, and the
+  # suggested price is that time over 10 ns per unit of fuel, rounded up to
+  # a tenth (see Glebe.Cost).
   @source """
-  fn sort(xs) { return List.sort(xs) }
   fn contains(xs) { return List.contains(xs, -1) }
+  fn index_of(xs) { return List.index_of(xs, -1) }
   fn reverse(xs) { return List.reverse(xs) }
-  fn concat(xs) { return List.concat(xs, xs) }
-  fn slice(xs) { return List.slice(xs, 0, -1) }
+  fn slice(xs) { return List.slice(xs, 1, -1) }
   fn sum(xs) { return List.sum(xs) }
   fn enumerate(xs) { return List.enumerate(xs) }
-  fn map_int(xs) { return List.map(xs, int) }
-  fn equal(xs) { return xs == List.reverse(List.reverse(xs)) }
-  fn copy_list(xs) { return copy(xs) }
-  fn inspect_list(xs) { return String.len(inspect(xs)) }
-  fn join(xs) { return List.join(List.map(xs, string), ",") }
-  fn keys(xs) { let m = {}
-    for x in xs { m[x] = x }
-    return Map.keys(m) }
-  fn codes(s) { return String.codes(s) }
-  fn from_codes(s) { return String.from_codes(String.codes(s)) }
+  fn insert(xs) { return List.insert(xs, 0, 0) }
+  fn remove_at(xs) { return List.remove_at(xs, 0) }
+  fn map(xs) { return List.map(xs, int) }
+  fn filter(xs) { return List.filter(xs, int) }
+  fn find(zs) { return List.find(zs, int) }
+  fn any(zs) { return List.any(zs, int) }
+  fn all(xs) { return List.all(xs, int) }
+  fn count(xs) { return List.count(xs, int) }
+  fn reduce(xs) { return List.reduce(xs, 0, max) }
+  fn sort(xs) { return List.sort(xs) }
+  fn concat(xs) { return List.concat(xs, xs) }
+  fn join(ss) { return List.join(ss, ",") }
+  fn keys(m) { return Map.keys(m) }
+  fn values(m) { return Map.values(m) }
+  fn items(m) { return Map.items(m) }
+  fn merge(m) { return Map.merge(m, m) }
+  fn len(s) { return String.len(s) }
   fn upper(s) { return String.upper(s) }
+  fn lower(s) { return String.lower(s) }
+  fn trim(s) { return String.trim(s) }
   fn split(s) { return String.split(s, "a") }
-  fn replace(s) { return String.replace(s, "a", "bb") }
   fn str_contains(s) { return String.contains(s, "zz") }
-  fn empty(xs) { return nil }
+  fn str_slice(s) { return String.slice(s, 1, -1) }
+  fn codes(s) { return String.codes(s) }
+  fn from_codes(cs) { return String.from_codes(cs) }
+  fn parse_int(d) { return int(d) }
+  fn parse_float(d) { return float(d) }
+  fn replace(s) { return String.replace(s, "a", "bb") }
+  fn repeat(s) { return String.repeat(s, 2) }
+  fn plus(s) { return s + s }
+  fn inspect_list(xs) { return inspect(xs) }
+  fn copy_list(xs) { return copy(xs) }
   """
 
-  @list_fns ~w(sort contains reverse concat slice sum enumerate map_int equal copy_list inspect_list join keys empty)
-  @string_fns ~w(codes from_codes upper split replace str_contains)
-  @sizes [100, 1_000, 10_000, 50_000]
+  # name => {table name, argument for size n, units of work for size n}
+  defp cases do
+    ints = fn n -> Enum.to_list(n..1//-1) end
+    text = fn n -> String.duplicate("abc ", div(n, 4)) end
+    log = fn n -> ceil(n * :math.log2(n + 1)) end
 
-  def run do
+    %{
+      "contains" => {"List.contains", ints, & &1},
+      "index_of" => {"List.index_of", ints, & &1},
+      "reverse" => {"List.reverse", ints, & &1},
+      "slice" => {"List.slice", ints, & &1},
+      "sum" => {"List.sum", ints, & &1},
+      "enumerate" => {"List.enumerate", ints, & &1},
+      "insert" => {"List.insert", ints, & &1},
+      "remove_at" => {"List.remove_at", ints, & &1},
+      "map" => {"List.map", ints, & &1},
+      "filter" => {"List.filter", ints, & &1},
+      "find" => {"List.find", &List.duplicate(0, &1), & &1},
+      "any" => {"List.any", &List.duplicate(0, &1), & &1},
+      "all" => {"List.all", ints, & &1},
+      "count" => {"List.count", ints, & &1},
+      "reduce" => {"List.reduce", ints, & &1},
+      "sort" => {"List.sort", &Enum.shuffle(ints.(&1)), log},
+      "concat" => {"List.concat", ints, &(2 * &1)},
+      "join" => {"List.join", &List.duplicate("abcdefg", div(&1, 8)), & &1},
+      "keys" => {"Map.keys", &Map.new(ints.(&1), fn i -> {i, i} end), & &1},
+      "values" => {"Map.values", &Map.new(ints.(&1), fn i -> {i, i} end), & &1},
+      "items" => {"Map.items", &Map.new(ints.(&1), fn i -> {i, i} end), & &1},
+      "merge" => {"Map.merge", &Map.new(ints.(&1), fn i -> {i, i} end), &(2 * &1)},
+      "len" => {"String.len", text, & &1},
+      "upper" => {"String.upper", text, & &1},
+      "lower" => {"String.lower", text, & &1},
+      "trim" => {"String.trim", &(" " <> text.(&1)), & &1},
+      "split" => {"String.split", text, & &1},
+      "str_contains" => {"String.contains", text, & &1},
+      "str_slice" => {"String.slice", text, & &1},
+      "codes" => {"String.codes", text, & &1},
+      "from_codes" => {"String.from_codes", &List.duplicate(?a, &1), & &1},
+      "parse_int" => {"int", &String.duplicate("7", div(&1, 16)), &div(&1, 16)},
+      "parse_float" => {"float", &("0." <> String.duplicate("7", &1 - 2)), & &1},
+      "replace" => {"String.replace", text, &(div(&1, 4) * 5)},
+      "repeat" => {"String.repeat", text, &(2 * &1)},
+      "plus" => {"+", text, &(2 * &1)},
+      "inspect_list" => {"inspect", ints, &(&1 |> ints.() |> inspect(limit: :infinity) |> byte_size())},
+      "copy_list" => {"copy", ints, & &1}
+    }
+  end
+
+  @sizes [1_000, 4_000, 16_000, 64_000]
+
+  def run(names \\ nil) do
     module = Bench.load(@source)
-    Bench.row(~w(builtin ns_per_element fuel_per_call_at_10000 ns_per_fuel_charged))
+    cases = cases()
+    names = names || cases |> Map.keys() |> Enum.sort()
+    Bench.row(~w(builtin table_name ns_per_unit suggested_milli current_milli ns_per_fuel_charged))
 
-    for name <- @list_fns ++ @string_fns do
+    for name <- names do
+      {table_name, arg, units} = Map.fetch!(cases, name)
+
       points =
         for n <- @sizes do
-          arg = if name in @string_fns, do: String.duplicate("abc ", div(n, 4)), else: Enum.to_list(n..1//-1)
-          {n, Bench.time(Bench.runner(module, name, [arg]), 5) * 1000}
+          run = Bench.prepared(module, name, [arg.(n)])
+          {units.(n), Bench.time(run, 5) * 1000}
         end
 
       {slope, _} = Bench.fit(points)
-      arg = if name in @string_fns, do: String.duplicate("abc ", 2500), else: Enum.to_list(10_000..1//-1)
-      fuel = Bench.runner(module, name, [arg]).()
-      {_, ns} = Enum.find(points, fn {n, _} -> n == 10_000 end)
-      Bench.row([name, Bench.round(slope), fuel, Bench.round(ns / fuel)])
+      {_, ns} = List.last(points)
+      fuel = Bench.prepared(module, name, [arg.(List.last(@sizes))]).()
+      suggested = ceil(slope * 10) * 10
+      current = Map.get(Glebe.Cost.prices(), table_name)
+      Bench.row([name, table_name, Bench.round(slope), suggested, current, Bench.round(ns / fuel)])
     end
   end
 end
@@ -265,7 +349,7 @@ end
 sections = %{
   "fuel" => &Bench.Fuel.run/0,
   "turns" => &Bench.Turns.run/0,
-  "builtins" => &Bench.Builtins.run/0,
+  "builtins" => fn -> Bench.Builtins.run() end,
   "collect" => &Bench.Collect.run/0
 }
 

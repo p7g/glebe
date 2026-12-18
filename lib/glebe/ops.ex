@@ -193,49 +193,124 @@ defmodule Glebe.Ops do
   Returns `value` written as Glebe source, as the `inspect` built-in does.
   A list or map that contains itself is shown as `[...]` or `{...}` where
   it repeats.
+
+  Options:
+
+    * `:limit` - the most bytes to write. Past it the text ends with
+      `...`, and the rest of `value` isn't visited. Default: no limit.
+    * `:charge` - a function called with the size of each piece of text
+      as it is written, before the next piece. Default: none.
   """
-  def show(value, heap), do: show(value, heap, MapSet.new())
-
-  defp show(nil, _heap, _seen), do: "nil"
-  defp show(value, _heap, _seen) when is_boolean(value) or is_integer(value), do: to_string(value)
-  defp show(value, _heap, _seen) when is_float(value), do: Float.to_string(value)
-  defp show(value, _heap, _seen) when is_binary(value), do: Kernel.inspect(value)
-  defp show({:sym, name}, _heap, _seen), do: ":" <> name
-  defp show({:range, a, b, true}, _heap, _seen), do: "#{a}..=#{b}"
-  defp show({:range, a, b, false}, _heap, _seen), do: "#{a}..#{b}"
-
-  defp show({:tup, elements}, heap, seen) do
-    case Tuple.to_list(elements) do
-      [one] -> "(" <> show(one, heap, seen) <> ",)"
-      items -> "(" <> Enum.map_join(items, ", ", &show(&1, heap, seen)) <> ")"
-    end
+  def show(value, heap, opts \\ []) do
+    state = {0, Keyword.get(opts, :limit, :infinity), Keyword.get(opts, :charge)}
+    {text, _state} = show(value, heap, MapSet.new(), state)
+    IO.iodata_to_binary(text)
   end
 
-  defp show({:obj, id}, heap, seen) do
+  defp show(nil, _heap, _seen, state), do: emit("nil", state)
+
+  defp show(value, _heap, _seen, state) when is_boolean(value) or is_integer(value),
+    do: emit(to_string(value), state)
+
+  defp show(value, _heap, _seen, state) when is_float(value),
+    do: emit(Float.to_string(value), state)
+
+  defp show(value, _heap, _seen, state) when is_binary(value),
+    do: emit(Kernel.inspect(value), state)
+
+  defp show({:sym, name}, _heap, _seen, state), do: emit(":" <> name, state)
+  defp show({:range, a, b, true}, _heap, _seen, state), do: emit("#{a}..=#{b}", state)
+  defp show({:range, a, b, false}, _heap, _seen, state), do: emit("#{a}..#{b}", state)
+
+  defp show({:tup, {one}}, heap, seen, state) do
+    {open, state} = emit("(", state)
+    {inner, state} = show(one, heap, seen, state)
+    {close, state} = emit(",)", state)
+    {[open, inner, close], state}
+  end
+
+  defp show({:tup, elements}, heap, seen, state) do
+    show_all(Tuple.to_list(elements), "(", ")", state, &show(&1, heap, seen, &2))
+  end
+
+  defp show({:obj, id}, heap, seen, state) do
     kind = Heap.kind(heap, id)
 
     cond do
       MapSet.member?(seen, id) and kind == :list ->
-        "[...]"
+        emit("[...]", state)
 
       MapSet.member?(seen, id) ->
-        "{...}"
+        emit("{...}", state)
 
       kind == :list ->
         seen = MapSet.put(seen, id)
-        "[" <> Enum.map_join(Heap.list_items(heap, id), ", ", &show(&1, heap, seen)) <> "]"
+        show_all(Heap.list_items(heap, id), "[", "]", state, &show(&1, heap, seen, &2))
 
       true ->
         seen = MapSet.put(seen, id)
 
-        "{" <>
-          Enum.map_join(Heap.map_entries(heap, id), ", ", fn {k, v} ->
-            show(k, heap, seen) <> ": " <> show(v, heap, seen)
-          end) <> "}"
+        show_all(Heap.map_entries(heap, id), "{", "}", state, fn {k, v}, state ->
+          {key, state} = show(k, heap, seen, state)
+          {colon, state} = emit(": ", state)
+          {value, state} = show(v, heap, seen, state)
+          {[key, colon, value], state}
+        end)
     end
   end
 
-  defp show(_value, _heap, _seen), do: "<function>"
+  defp show(_value, _heap, _seen, state), do: emit("<function>", state)
+
+  # Writes `items` with `show_item`, between `open` and `close` and
+  # separated by commas. Stops visiting items once the limit is reached.
+  defp show_all(items, open, close, state, show_item) do
+    {first, state} = emit(open, state)
+
+    {parts, state} =
+      items
+      |> Enum.with_index()
+      |> Enum.reduce_while({[], state}, fn {item, i}, {parts, state} ->
+        if full?(state) do
+          {:halt, {parts, state}}
+        else
+          {comma, state} = if i == 0, do: {[], state}, else: emit(", ", state)
+          {text, state} = show_item.(item, state)
+          {:cont, {[parts, comma, text], state}}
+        end
+      end)
+
+    {last, state} = emit(close, state)
+    {[first, parts, last], state}
+  end
+
+  defp full?({used, limit, _charge}), do: used >= limit
+
+  # Drops a character cut off at the end of `prefix`, so the text stays
+  # valid UTF-8.
+  defp whole_chars(prefix) do
+    case :unicode.characters_to_binary(prefix) do
+      {:incomplete, whole, _rest} -> whole
+      whole when is_binary(whole) -> whole
+    end
+  end
+
+  # Returns `text`, cut to the limit, and the state after writing it. Once
+  # the limit is reached, ends the text with `...` and writes nothing more.
+  defp emit(text, {used, limit, charge} = state) do
+    size = byte_size(text)
+
+    cond do
+      used >= limit ->
+        {[], state}
+
+      used + size > limit ->
+        {[whole_chars(binary_part(text, 0, limit - used)), "..."], {limit, limit, charge}}
+
+      true ->
+        if charge, do: charge.(size)
+        {text, {used + size, limit, charge}}
+    end
+  end
 
   @doc """
   Returns a short description of the kind of `value`, such as "a number"

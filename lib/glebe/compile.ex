@@ -474,7 +474,7 @@ defmodule Glebe.Compile do
     if Heap.kind(heap, id) != :map or not is_binary(fetch(heap, id, "kind")) do
       raise_error(
         :type,
-        ~s(raise takes a map with a "kind" string, not #{Ops.show(error, heap)})
+        ~s(raise takes a map with a "kind" string, not #{Ops.show(error, heap, limit: 200)})
       )
     end
   end
@@ -612,8 +612,19 @@ defmodule Glebe.Compile do
         :"/=" -> :/
       end
 
-    fn read, value -> Ops.binary(binop, read.(), value, Turn.heap()) end
+    if binop == :+,
+      do: fn read, value -> add(read.(), value) end,
+      else: fn read, value -> Ops.binary(binop, read.(), value, Turn.heap()) end
   end
+
+  # Charges for the bytes of a string `+` builds, so joining strings in a
+  # loop can't build a large string for one unit of fuel per step.
+  defp add(a, b) when is_binary(a) and is_binary(b) do
+    Glebe.Cost.charge("+", byte_size(a) + byte_size(b))
+    a <> b
+  end
+
+  defp add(a, b), do: Ops.binary(:+, a, b, Turn.heap())
 
   defp get({:obj, id} = container, key) do
     heap = Turn.heap()
@@ -747,6 +758,12 @@ defmodule Glebe.Compile do
     left = expr(left, ctx)
     right = expr(right, ctx)
     fn frame -> left.(frame) === right.(frame) end
+  end
+
+  defp expr({:binop, _, :+, left, right}, ctx) do
+    left = expr(left, ctx)
+    right = expr(right, ctx)
+    fn frame -> add(left.(frame), right.(frame)) end
   end
 
   defp expr({:binop, _, op, left, right}, ctx) do

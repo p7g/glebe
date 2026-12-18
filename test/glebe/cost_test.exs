@@ -1,0 +1,135 @@
+defmodule Glebe.CostTest do
+  use ExUnit.Case, async: true
+
+  alias Glebe.TestRun
+
+  # The fuel each program uses with version 1 of the price table. A change
+  # to the compiler's charging or to a price changes these, and a
+  # deliberate change updates them along with `Glebe.Cost.version/0`.
+  @recorded [
+    {"loop", "let s = 0\nfor i in 0..100 { s += i }\nreturn s", 408},
+    {"calls",
+     "fn f(x) { return x + 1 }\nfn main() { let s = 0\nwhile s < 50 { s = f(s) }\nreturn s }",
+     658},
+    {"lists",
+     "let xs = []\nfor i in 0..1000 { List.push(xs, 1000 - i) }\nreturn List.sum(List.sort(xs))",
+     18_084},
+    {"strings",
+     ~s|let s = String.repeat("ab ", 300)\nreturn List.join(String.split(s, " "), "-")|, 914},
+    {"maps", "let m = {}\nfor i in 0..200 { m[i] = i * i }\nreturn List.len(Map.keys(m))", 2772},
+    {"inspect", "return inspect([1, (2, \"three\"), {\"four\": [5]}])", 108}
+  ]
+
+  describe "recorded fuel" do
+    for {name, body, fuel} <- @recorded do
+      test name do
+        assert {:ok, _, unquote(fuel)} = TestRun.fuel(source(unquote(body)), "main")
+      end
+    end
+  end
+
+  test "every built-in that charges has a price" do
+    body = ~S"""
+    let xs = [3, 1, 2]
+    let m = {"a": 1}
+    let s = " Ab c "
+    List.contains(xs, 1)
+    List.index_of(xs, 1)
+    List.reverse(xs)
+    List.slice(xs, 0, 2)
+    List.sum(xs)
+    List.enumerate(xs)
+    List.insert(xs, 0, 9)
+    List.remove_at(xs, 0)
+    List.pop(xs)
+    List.map(xs, int)
+    List.filter(xs, int)
+    List.find(xs, int)
+    List.any(xs, int)
+    List.all(xs, int)
+    List.count(xs, int)
+    List.reduce(xs, 0, max)
+    List.sort(xs)
+    List.sort(xs, fn(x) => -x)
+    List.concat(xs, xs)
+    List.join(["a", "b"], ",")
+    Map.keys(m)
+    Map.values(m)
+    Map.items(m)
+    Map.merge(m, m)
+    String.len(s)
+    String.is_empty(s)
+    String.upper(s)
+    String.lower(s)
+    String.trim(s)
+    String.split(s, "b")
+    String.contains(s, "b")
+    String.starts_with(s, "b")
+    String.ends_with(s, "b")
+    String.slice(s, 0, 2)
+    String.codes(s)
+    String.from_codes([97])
+    String.replace(s, "b", "c")
+    String.repeat(s, 2)
+    int("12")
+    float("1.5")
+    inspect(xs)
+    string(xs)
+    copy((xs, m))
+    return s + s
+    """
+
+    assert {:ok, _} = TestRun.call(source(body), "main")
+  end
+
+  describe "built-ins charge for what they build" do
+    test "doubling a string runs out of fuel before memory" do
+      body = ~s|let s = "x"\nwhile true { s = s + s }|
+      assert {:error, %{"kind" => "fuel"}} = TestRun.call(source(body), "main", [], 100_000)
+    end
+
+    test "joining a long string many times charges by the bytes built" do
+      body =
+        ~s|let s = String.repeat("x", 10000)\nreturn List.join([s, s, s, s, s, s, s, s, s, s], "")|
+
+      assert {:error, %{"kind" => "fuel"}} = TestRun.call(source(body), "main", [], 20_000)
+      assert {:ok, _} = TestRun.call(source(body), "main", [], 40_000)
+    end
+
+    test "replacing with a longer string charges by the bytes built" do
+      body =
+        ~s|let s = String.repeat("a", 10000)\nreturn String.len(String.replace(s, "a", String.repeat("b", 100)))|
+
+      assert {:error, %{"kind" => "fuel"}} = TestRun.call(source(body), "main", [], 50_000)
+    end
+
+    test "inspecting shared structure stops when fuel runs out" do
+      # The text of `x` is 2^40 copies of "1", though `x` holds 41 lists.
+      body = "let x = [1]\nfor i in 0..40 { x = [x, x] }\nreturn inspect(x)"
+      assert {:error, %{"kind" => "fuel"}} = TestRun.call(source(body), "main", [], 100_000)
+    end
+
+    test "int takes at most 4,300 digits" do
+      four_thousand = ~s|return int(String.repeat("7", 4300))|
+      assert {:ok, n} = TestRun.call(source(four_thousand), "main")
+      assert n == String.to_integer(String.duplicate("7", 4300))
+
+      too_long = ~s|return int(String.repeat("7", 4301))|
+      assert {:error, %{"kind" => "type"}} = TestRun.call(source(too_long), "main")
+    end
+  end
+
+  test "an error message shows at most 200 bytes of a value" do
+    body = ~s|let m = {}\nreturn m[(String.repeat("x", 10000),)]|
+
+    assert {:error, %{"kind" => "missing_key", "message" => message}} =
+             TestRun.call(source(body), "main")
+
+    assert byte_size(message) < 300
+    assert String.ends_with?(message, "...")
+  end
+
+  defp source(body) do
+    if String.starts_with?(body, "fn "), do: body, else: "fn main() {\n#{body}\n}"
+  end
+end
