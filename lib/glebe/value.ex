@@ -144,13 +144,12 @@ defmodule Glebe.Value do
   Returns `value`, whose lists, maps and boxes are in `heap`, packed for
   `unpack/2` to copy into another heap, as `{packed, count}`.
 
-  `packed` is `{root, objects, pids}`. `objects` is an Elixir tuple holding each
+  `packed` is `{root, objects}`. `objects` is an Elixir tuple holding each
   list, map and box reachable from `value` once, as `{:list, items}`,
   `{:map, pairs}` in insertion order, or `{:box, value}`. In `root` and in
   `objects`, each `{:obj, id}` becomes `{:obj, i}`, with `i` the object's
   position in `objects`, so objects shared within the value, and cycles,
-  stay shared. `pids` lists, once each, the pid of every actor a
-  reference in `value` names.
+  stay shared.
 
   `count` is the number of values walked, counting a tuple's elements each
   time the tuple is walked and an object's contents once. Raises
@@ -158,22 +157,12 @@ defmodule Glebe.Value do
   count in pieces as the walk goes, so a walk stops when it throws.
   """
   def pack(value, heap, charge \\ fn _count -> :ok end) do
-    state = %{
-      heap: heap,
-      charge: charge,
-      count: 0,
-      ids: %{},
-      next: 0,
-      queue: [],
-      objects: %{},
-      pids: %{}
-    }
-
+    state = %{heap: heap, charge: charge, count: 0, ids: %{}, next: 0, queue: [], objects: %{}}
     {root, state} = walk(value, state)
     state = contents(state)
     charge.(rem(state.count, @charge_every))
     objects = List.to_tuple(for i <- 0..(state.next - 1)//1, do: Map.fetch!(state.objects, i))
-    {{root, objects, Map.keys(state.pids)}, state.count}
+    {{root, objects}, state.count}
   end
 
   defp walk({:obj, id}, state) do
@@ -199,9 +188,6 @@ defmodule Glebe.Value do
     {captures, state} = walk(captures, count(state))
     {{:fn, hash, index, captures}, state}
   end
-
-  defp walk({:ref, pid, _} = ref, state),
-    do: {ref, count(%{state | pids: Map.put(state.pids, pid, true)})}
 
   defp walk(value, state), do: {value, count(state)}
 
@@ -252,10 +238,7 @@ defmodule Glebe.Value do
   `pack/3` would pack it.
   """
   def packed_error(kind, message),
-    do: {{:obj, 0}, {{:map, [{"kind", Atom.to_string(kind)}, {"message", message}]}}, []}
-
-  @doc "Returns the pids of the actors that references in `packed` name."
-  def packed_pids({_root, _objects, pids}), do: pids
+    do: {{:obj, 0}, {{:map, [{"kind", Atom.to_string(kind)}, {"message", message}]}}}
 
   @doc """
   Returns the error `packed` holds as an Elixir term, as `to_elixir/2`
@@ -277,9 +260,9 @@ defmodule Glebe.Value do
   Returns the value `packed` holds, as `pack/3` made it, with a fresh
   object in `heap` for each object it holds, as `{value, heap}`.
   """
-  def unpack({root, {}, _pids}, heap), do: {root, heap}
+  def unpack({root, {}}, heap), do: {root, heap}
 
-  def unpack({root, objects, _pids}, heap) do
+  def unpack({root, objects}, heap) do
     entries = Tuple.to_list(objects)
 
     # Allocate every object empty first, so that objects can refer to each

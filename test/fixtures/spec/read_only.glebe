@@ -10,5 +10,5 @@ actor ReadOnly {
   }
 }
 
-let ro = spawn(ReadOnly)
+let ro, ro_control = spawn(ReadOnly)
 call(ro, (:initialize, store))

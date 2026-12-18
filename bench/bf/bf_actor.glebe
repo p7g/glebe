@@ -78,7 +78,7 @@ fn run(ops, tape, out) {
 actor Interpreter {
   on run(source) {
     let out = [0, 0]
-    run(parse(source), spawn(Tape), out)
+    run(parse(source), spawn(Tape)[0], out)
     return out[1] * 256 + out[0]
   }
 }

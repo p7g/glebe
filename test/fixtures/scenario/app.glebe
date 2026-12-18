@@ -29,7 +29,7 @@ actor App {
   // Spawns a task list on its part of the store, and asks to be told
   // when it ends.
   fn spawn_tasks() {
-    let ref = spawn(Tasks.TaskList)
+    let ref, control = spawn(Tasks.TaskList)
     call(ref, (:initialize, call(this.store, (:scope, "tasks")), this.clock))
     monitor(ref, (:tasks_ended,))
     return ref
@@ -38,9 +38,9 @@ actor App {
   // Starts everything.
   on start() {
     this.task_list = spawn_tasks()
-    this.model = spawn(Gateway.Metered)
+    this.model = spawn(Gateway.Metered)[0]
     call(this.model, (:initialize, this.provider, this.clock, 2.0))
-    this.digest = spawn(Digest.Daily)
+    this.digest = spawn(Digest.Daily)[0]
     call(this.digest, (:initialize, this.task_list, this.model, this.owner, this.clock))
     send(this.digest, (:start,), nil)
   }

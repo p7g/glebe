@@ -24,7 +24,11 @@ defmodule Glebe.Actor do
       10,000.
 
   An actor spawned by another gets its owner's limits, unless `spawn`
-  lowers them, and ends when its owner ends.
+  lowers them, and ends when its owner ends. Its owner also gets its
+  control capability: a reference whose messages the runtime handles
+  instead of the actor's handlers. `(:stop,)` ends the actor, and
+  `(:limits, map)` changes its limits, each at most its owner's when it
+  was spawned.
 
   Errors that no `on_error` takes, such as those of a `send` whose
   `on_error` is nil, are logged. With the option `errors: pid`, they are
@@ -36,20 +40,18 @@ defmodule Glebe.Actor do
   """
 
   require Logger
-  alias Glebe.{Census, Code, Cost, Heap, Holders, Turn, Value, Watchdog}
+  alias Glebe.{Census, Code, Cost, Heap, Turn, Value, Watchdog}
 
   # Messages between processes. `msg` and `on_error` are packed by
   # `Glebe.Value.pack/3`, and `reply_to` is an alias that is also a
   # monitor of the callee, so a late reply is dropped once the caller
   # stops waiting.
   #
-  #   {:glebe_call, from, reply_to, msg, deadline, gates}  caller -> callee
+  #   {:glebe_call, reply_to, msg, deadline, gates}  caller -> callee
   #   {:glebe_send, from, msg, on_error, gates}       sender -> target
-  #   {:glebe_failed, from, on_error, error}          target -> sender
+  #   {:glebe_failed, on_error, error}                target -> sender
   #   {:glebe_reply, reply_to, result}                callee -> caller
   #   {:glebe_probe, initiator, id, path, sent_at}    waiting -> its callee
-  #   {:glebe_hold, holder, n}                        any -> target
-  #   {:glebe_release, holder, n}                     holder -> target
   #   {:glebe_host_call, reply_to, term, deadline}    Elixir -> actor
   #   {:glebe_host_info, reply_to, key}               Elixir -> actor
   #   {:glebe_host_stop}                              Elixir -> actor
@@ -57,7 +59,11 @@ defmodule Glebe.Actor do
   # A deadline is the milliseconds left, or :infinity, because monotonic
   # time is per node. Probes are deadlock detection's (see
   # `Glebe.Builtins.Actors.call/3`); an actor that isn't waiting drops
-  # them. Holds and releases are `Glebe.Holders`'.
+  # them.
+  #
+  # `gates` is a list of tokens, or `{:revoker, token}` for a revoker. A
+  # token is a revocation token, or `{:control, token}` for a control
+  # capability, whose token the actor's context records as `control`.
 
   @defaults %{
     fuel: 1_000_000,
@@ -76,11 +82,6 @@ defmodule Glebe.Actor do
   @revoked :glebe_revoked
   @monitors :glebe_monitors
 
-  # An actor that holds references and has handled a message since its
-  # last collection collects after this many idle milliseconds, so that
-  # it releases the references its fields dropped.
-  @idle_collect 50
-
   @doc """
   Starts an actor from the definition `name` in the loaded `module`, with
   its fields at their declared values, and with no owner. Runs no
@@ -95,7 +96,9 @@ defmodule Glebe.Actor do
       name: name,
       limits: limits,
       counters: [Census.new_counter(actors)],
-      errors: Keyword.get(opts, :errors)
+      errors: Keyword.get(opts, :errors),
+      control: make_ref(),
+      ceiling: nil
     }
 
     {:ok, spawn_actor(module.hash, context, nil)}
@@ -116,6 +119,58 @@ defmodule Glebe.Actor do
   def cpu_for(fuel), do: fuel * @cpu_per_fuel
 
   @doc false
+  # Returns the limits in `context` that `spawn` and a control capability
+  # can change, as a map with `:fuel`, `:cpu`, `:memory` and `:actors`.
+  def limits(context) do
+    %{
+      fuel: context.limits.fuel,
+      cpu: context.limits.cpu,
+      memory: context.limits.memory,
+      actors: Census.limit(hd(context.counters))
+    }
+  end
+
+  @doc false
+  # Returns `{:ok, limits}` with `limits`, a map as `limits/1` returns,
+  # changed by `pairs`, a list of `{key, n}` with each key "fuel", "memory"
+  # or "actors". Returns `{:error, {kind, message}}` when a pair isn't
+  # valid, or when a value is above `ceiling`, a map of the same form, or
+  # nil for no ceiling.
+  def change_limits(limits, pairs, ceiling) do
+    Enum.reduce_while(pairs, {:ok, limits}, fn {key, n}, {:ok, limits} ->
+      case change_limit(limits, key, n, ceiling) do
+        {:ok, limits} -> {:cont, {:ok, limits}}
+        error -> {:halt, error}
+      end
+    end)
+  end
+
+  defp change_limit(limits, key, n, ceiling) do
+    atom = Map.get(%{"fuel" => :fuel, "memory" => :memory, "actors" => :actors}, key)
+
+    cond do
+      atom == nil ->
+        {:error, {:type, "limits take \"fuel\", \"memory\" and \"actors\", not #{inspect(key)}"}}
+
+      not (is_integer(n) and n > 0) ->
+        {:error, {:type, "the #{key} limit must be a positive integer, not #{inspect(n)}"}}
+
+      ceiling != nil and n > Map.fetch!(ceiling, atom) ->
+        {:error, {:limits, "a child's #{key} limit can't exceed its owner's, #{Map.fetch!(ceiling, atom)}"}}
+
+      atom == :fuel ->
+        # A turn with more fuel needs a higher reduction ceiling, but never
+        # one above the owner's.
+        cpu = cpu_for(n)
+        cpu = if ceiling, do: min(cpu, ceiling.cpu), else: cpu
+        {:ok, %{limits | fuel: n, cpu: cpu}}
+
+      true ->
+        {:ok, Map.put(limits, atom, n)}
+    end
+  end
+
+  @doc false
   # Starts an actor from the definition `context.name` in the module
   # `hash`, owned by `owner` when it isn't nil, and returns its pid.
   # Raises `limits` when a subtree in `context.counters` is full.
@@ -127,14 +182,17 @@ defmodule Glebe.Actor do
   end
 
   defp start_process(hash, context, owner) do
-    max_heap = %{
-      size: div(context.limits.memory, :erlang.system_info(:wordsize)),
+    max_heap = max_heap(context.limits.memory)
+    :proc_lib.spawn_opt(__MODULE__, :init, [hash, context, owner], max_heap_size: max_heap)
+  end
+
+  defp max_heap(memory) do
+    %{
+      size: div(memory, :erlang.system_info(:wordsize)),
       kill: true,
       error_logger: false,
       include_shared_binaries: true
     }
-
-    :proc_lib.spawn_opt(__MODULE__, :init, [hash, context, owner], max_heap_size: max_heap)
   end
 
   @doc """
@@ -164,12 +222,8 @@ defmodule Glebe.Actor do
   def heap(pid), do: info(pid, :heap)
 
   @doc false
-  # Returns the actor's `held` table (see `Glebe.Holders`), for tests.
-  def held(pid), do: info(pid, :held)
-
-  @doc false
-  # Returns the actor's holders table (see `Glebe.Holders`), for tests.
-  def holders(pid), do: info(pid, :holders)
+  # Returns the actor's limits as `limits/1` returns them, for tests.
+  def current_limits(pid), do: info(pid, :limits)
 
   defp info(pid, key) do
     case request(pid, {:glebe_host_info, :reply_to, key}, :infinity) do
@@ -280,9 +334,7 @@ defmodule Glebe.Actor do
         unhandled(context, error)
 
       true ->
-        Holders.hold(from, Value.packed_pids(on_error) ++ Value.packed_pids(error))
-        if from == self(), do: Holders.sent_self()
-        send(from, {:glebe_failed, self(), on_error, error})
+        send(from, {:glebe_failed, on_error, error})
     end
 
     :ok
@@ -295,7 +347,6 @@ defmodule Glebe.Actor do
   def init(hash, context, owner) do
     :erlang.put(@context, context)
     :erlang.put(@revoked, MapSet.new())
-    Holders.init(owner || :host)
     owner_ref = owner && Process.monitor(owner)
     definition = Map.fetch!(Code.fetch(hash).actors, context.name)
     empty = List.to_tuple(Enum.map(definition.fields, fn _ -> nil end))
@@ -322,34 +373,35 @@ defmodule Glebe.Actor do
       turns: 0,
       exiting: false,
       monitors: %{},
-      dirty: false,
       watched: Watchdog.new_cell()
     })
   end
 
   defp loop(state) do
     receive do
-      {:glebe_call, from, reply_to, msg, deadline, gates} ->
-        Holders.received(Value.packed_pids(msg))
-
+      {:glebe_call, reply_to, msg, deadline, gates} ->
         {result, state} =
           case dispatch(state, msg, gates) do
             {:ok, index} -> turn(state, call_run(state, index, msg), :packed, deadline)
-            :revoked -> {{:ok, {nil, {}, []}}, state}
+            :control -> control(state, msg)
+            :revoked -> {{:ok, {nil, {}}}, state}
             {:error, error} -> {{:error, packed(error)}, state}
           end
 
-        Holders.hold(from, Value.packed_pids(elem(result, 1)))
         send(reply_to, {:glebe_reply, reply_to, result})
         next(state)
 
       {:glebe_send, from, msg, on_error, gates} ->
-        Holders.received(Value.packed_pids(msg) ++ if(on_error, do: Value.packed_pids(on_error), else: []))
-
         state =
           case dispatch(state, msg, gates) do
             {:ok, index} ->
               case turn(state, send_run(state, index, msg), :packed, :infinity) do
+                {{:ok, _}, state} -> state
+                {{:error, error}, state} -> bounced(state, from, on_error, error)
+              end
+
+            :control ->
+              case control(state, msg) do
                 {{:ok, _}, state} -> state
                 {{:error, error}, state} -> bounced(state, from, on_error, error)
               end
@@ -361,10 +413,9 @@ defmodule Glebe.Actor do
               bounced(state, from, on_error, packed(error))
           end
 
-        handled(state, from)
+        next(state)
 
-      {:glebe_failed, from, on_error, error} ->
-        Holders.received(Value.packed_pids(on_error) ++ Value.packed_pids(error))
+      {:glebe_failed, on_error, error} ->
         {name, arity} = packed_tag(on_error)
 
         state =
@@ -380,7 +431,7 @@ defmodule Glebe.Actor do
               unhandled_in(state, error)
           end
 
-        handled(state, from)
+        next(state)
 
       {:glebe_host_call, reply_to, message, deadline} ->
         {result, state} =
@@ -389,16 +440,13 @@ defmodule Glebe.Actor do
             {:error, error} -> {{:error, error_map(error)}, state}
           end
 
-        Holders.hold(:host, host_pids(result, %{}) |> Map.keys())
-
         send(reply_to, {:glebe_reply, reply_to, result})
         next(state)
 
       {:glebe_host_info, reply_to, key} ->
         value =
           case key do
-            :held -> Holders.held()
-            :holders -> Holders.holders()
+            :limits -> limits(state.context)
             _ -> Map.fetch!(state, key)
           end
 
@@ -407,12 +455,6 @@ defmodule Glebe.Actor do
 
       {:glebe_host_stop} ->
         finish(state)
-
-      {:glebe_hold, holder, n} ->
-        if Holders.change(holder, n), do: loop(state), else: finish(state)
-
-      {:glebe_release, holder, n} ->
-        if Holders.change(holder, -n), do: loop(state), else: finish(state)
 
       {:DOWN, ref, :process, _, _} when ref == state.owner ->
         finish(state)
@@ -436,54 +478,48 @@ defmodule Glebe.Actor do
 
         next(state)
 
-      {:DOWN, ref, :process, pid, _} ->
-        if Holders.down(pid, ref) == false, do: finish(state), else: loop(state)
-
       _other ->
         loop(state)
-    after
-      idle(state) ->
-        loop(%{state | heap: collect(state, state.heap), dirty: false})
     end
   end
 
-  defp idle(%{dirty: true}), do: if(Holders.holding?(), do: @idle_collect, else: :infinity)
-  defp idle(_state), do: :infinity
-
   defp next(%{exiting: true} = state), do: finish(state)
-  defp next(state), do: loop(%{state | dirty: true})
+  defp next(state), do: loop(state)
 
-  # Goes on after a message from `from`. A message the actor sent itself
-  # stops counting as a holder once handled, so the actor may end here.
-  defp handled(state, from) do
-    if from == self() and not Holders.handled_self(), do: finish(state), else: next(state)
+  # Handles `msg`, which came through the actor's control capability, and
+  # returns `{{:ok, packed} | {:error, packed}, state}` as `turn/4` does.
+  # No turn runs and no fuel is spent; the sender paid for the message.
+  defp control(state, msg) do
+    case Value.packed_to_elixir(msg) do
+      {:stop} ->
+        {{:ok, {nil, {}}}, %{state | exiting: true}}
+
+      {:limits, pairs} when is_map(pairs) ->
+        case set_limits(state, Map.to_list(pairs)) do
+          {:ok, state} -> {{:ok, {nil, {}}}, state}
+          {:error, error} -> {{:error, packed(error)}, state}
+        end
+
+      _ ->
+        {{:error, packed({:no_handler, "a control capability takes (:stop,) or (:limits, map)"})}, state}
+    end
   end
 
-  # Collects the heap, releases the references nothing reaches any more,
-  # and returns the heap. Monitor messages hold references too.
-  defp collect(state, heap) do
-    {heap, reached} = Heap.collect_reaching(heap, Tuple.to_list(state.fields))
+  # Changes the actor's limits by `pairs`, up to its ceiling, and returns
+  # `{:ok, state}` or `{:error, {kind, message}}`.
+  defp set_limits(state, pairs) do
+    context = state.context
+    old = limits(context)
 
-    reached =
-      Enum.reduce(state.monitors, reached, fn {_, msg}, reached ->
-        Enum.reduce(Value.packed_pids(msg), reached, &Map.put(&2, &1, true))
-      end)
-
-    Holders.release(reached)
-    heap
+    with {:ok, new} <- change_limits(old, pairs, context.ceiling) do
+      if new.memory != old.memory, do: Process.flag(:max_heap_size, max_heap(new.memory))
+      if new.actors != old.actors, do: Census.set_limit(hd(context.counters), new.actors)
+      limits = %{context.limits | fuel: new.fuel, cpu: new.cpu, memory: new.memory}
+      context = %{context | limits: limits}
+      :erlang.put(@context, context)
+      {:ok, %{state | context: context}}
+    end
   end
-
-  # Adds the pids of the references in `term`, from `Glebe.Value.to_elixir/2`,
-  # to `pids`.
-  defp host_pids(%Value.Opaque{value: {:ref, pid, _}}, pids), do: Map.put(pids, pid, true)
-  defp host_pids(%_{}, pids), do: pids
-  defp host_pids(term, pids) when is_map(term), do: Enum.reduce(term, pids, &host_pids/2)
-  defp host_pids(term, pids) when is_list(term), do: Enum.reduce(term, pids, &host_pids/2)
-
-  defp host_pids(term, pids) when is_tuple(term),
-    do: term |> Tuple.to_list() |> Enum.reduce(pids, &host_pids/2)
-
-  defp host_pids(_term, pids), do: pids
 
   defp bounced(state, from, on_error, error) do
     bounce(from, on_error, error, state.context)
@@ -501,7 +537,7 @@ defmodule Glebe.Actor do
     stopped = packed(stopped())
 
     receive do
-      {:glebe_call, _from, reply_to, _msg, _deadline, _gates} ->
+      {:glebe_call, reply_to, _msg, _deadline, _gates} ->
         send(reply_to, {:glebe_reply, reply_to, {:error, stopped}})
         finish(state)
 
@@ -509,7 +545,7 @@ defmodule Glebe.Actor do
         bounce(from, on_error, stopped, state.context)
         finish(state)
 
-      {:glebe_failed, _from, _on_error, error} ->
+      {:glebe_failed, _on_error, error} ->
         unhandled(state.context, error)
         finish(state)
 
@@ -525,14 +561,15 @@ defmodule Glebe.Actor do
 
   # Returns the handler name and the number of arguments of a packed
   # message, which its sender checked is a tuple starting with a symbol.
-  defp packed_tag({{:tup, elements, _}, _objects, _pids}) do
+  defp packed_tag({{:tup, elements, _}, _objects}) do
     {:sym, name} = elem(elements, 0)
     {name, tuple_size(elements) - 1}
   end
 
   # Returns what to do with a message that came through a reference with
-  # `gates`: `{:ok, index}` to run the handler `index`, `:revoked` when the
-  # message revoked a token, or `{:error, {kind, message}}`.
+  # `gates`: `{:ok, index}` to run the handler `index`, `:control` to
+  # handle it as a control message, `:revoked` when the message revoked a
+  # token, or `{:error, {kind, message}}`.
   defp dispatch(_state, msg, {:revoker, token}) do
     case packed_tag(msg) do
       {"revoke", 0} ->
@@ -547,10 +584,18 @@ defmodule Glebe.Actor do
   defp dispatch(state, msg, gates) do
     revoked = :erlang.get(@revoked)
 
-    if Enum.any?(gates, &MapSet.member?(revoked, &1)) do
-      {:error, {:revoked, "this reference was revoked"}}
-    else
-      handler(state, packed_tag(msg))
+    cond do
+      Enum.any?(gates, &MapSet.member?(revoked, &1)) ->
+        {:error, {:revoked, "this reference was revoked"}}
+
+      List.keymember?(gates, :control, 0) ->
+        # Only this actor's spawn minted its control token, so a control
+        # gate with another token can't reach it.
+        {:control, token} = List.keyfind(gates, :control, 0)
+        if token == state.context.control, do: :control, else: {:error, {:revoked, "this reference was revoked"}}
+
+      true ->
+        handler(state, packed_tag(msg))
     end
   end
 
@@ -676,7 +721,7 @@ defmodule Glebe.Actor do
             monitors: monitors
         }
 
-        heap = if Heap.collect?(heap), do: collect(state, heap), else: heap
+        heap = if Heap.collect?(heap), do: Heap.collect(heap, Tuple.to_list(fields)), else: heap
         {{:ok, value}, %{state | heap: heap}}
 
       {:error, error, fuel} ->

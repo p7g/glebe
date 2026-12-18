@@ -16,7 +16,9 @@ defmodule Glebe.Ops do
       value of the values it captured;
     * an actor definition, `{:def, ...}`;
     * a reference to an actor, `{:ref, pid, gates}`, with `gates` a list
-      of the revocation tokens messages through it must pass;
+      of the revocation tokens messages through it must pass, which holds
+      `{:control, token}` for a control capability, or `{:revoker, token}`
+      for a revoker;
     * or any other term, which is equal only to itself and counts as true.
 
   Functions that read lists or maps take the heap that holds them. Errors

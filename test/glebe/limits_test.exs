@@ -28,7 +28,7 @@ defmodule Glebe.LimitsTest do
 
     on child(limits) {
       try {
-        let child = spawn(Worker, limits)
+        let child = spawn(Worker, limits)[0]
         List.push(this.children, child)
         return child
       } catch e {
@@ -38,7 +38,7 @@ defmodule Glebe.LimitsTest do
 
     on parent(limits) {
       try {
-        let child = spawn(Parent, limits)
+        let child = spawn(Parent, limits)[0]
         List.push(this.children, child)
         return child
       } catch e {

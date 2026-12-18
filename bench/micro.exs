@@ -403,7 +403,7 @@ defmodule Bench.Actors do
   actor Driver {
     echo = nil
 
-    on setup() { this.echo = spawn(Echo) }
+    on setup() { this.echo = spawn(Echo)[0] }
     on sync() { call(this.echo, (:noop,)) }
 
     on base(n) { let e = this.echo; for i in 0..n { e } }

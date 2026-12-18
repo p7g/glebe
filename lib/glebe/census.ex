@@ -1,10 +1,11 @@
 defmodule Glebe.Census do
   @moduledoc """
-  Counts the live actors in each subtree that has a limit on them.
+  Counts the live actors in each actor's subtree, against a limit.
 
-  A counter is an `:atomics` array of one element, paired with its limit.
-  Each actor holds the counters of the subtrees it belongs to, from its
-  own up to its root's. `enter/1` adds an actor to each before it starts,
+  A counter is an `:atomics` array of two elements: the count, and the
+  limit, which the subtree's control capability can change. Each actor
+  holds the counters of the subtrees it belongs to, from its own up to
+  its root's. `enter/1` adds an actor to each before it starts,
   and the census process, one per node, removes it when the actor ends,
   however it ends, by monitoring it.
   """
@@ -17,17 +18,32 @@ defmodule Glebe.Census do
   def start_link(_opts), do: GenServer.start_link(__MODULE__, nil, name: __MODULE__)
 
   @doc "Returns a new counter for a subtree of at most `limit` actors."
-  def new_counter(limit), do: {:atomics.new(1, signed: true), limit}
+  def new_counter(limit) do
+    counter = :atomics.new(2, signed: true)
+    :atomics.put(counter, 2, limit)
+    counter
+  end
+
+  @doc "Returns the limit of `counter`."
+  def limit(counter), do: :atomics.get(counter, 2)
+
+  @doc """
+  Sets the limit of `counter` to `limit`. A limit below the count stops
+  new actors from entering, and ends none.
+  """
+  def set_limit(counter, limit), do: :atomics.put(counter, 2, limit)
 
   @doc """
   Counts one more actor in each of `counters`. Raises `limits`, counting
   nothing, when that would put any counter past its limit.
   """
   def enter(counters) do
-    Enum.reduce(counters, [], fn {ref, limit} = counter, done ->
-      if :atomics.add_get(ref, 1, 1) > limit do
-        :atomics.sub(ref, 1, 1)
-        Enum.each(done, fn {ref, _} -> :atomics.sub(ref, 1, 1) end)
+    Enum.reduce(counters, [], fn counter, done ->
+      limit = limit(counter)
+
+      if :atomics.add_get(counter, 1, 1) > limit do
+        :atomics.sub(counter, 1, 1)
+        Enum.each(done, &:atomics.sub(&1, 1, 1))
         raise_error(:limits, "the actor tree already holds its limit of #{limit} live actors")
       end
 
@@ -44,7 +60,7 @@ defmodule Glebe.Census do
   def watch(pid, counters), do: GenServer.cast(__MODULE__, {:watch, pid, counters})
 
   @doc "Returns the number of live actors `counter` counts."
-  def count({ref, _limit}), do: :atomics.get(ref, 1)
+  def count(counter), do: :atomics.get(counter, 1)
 
   @impl true
   def init(nil), do: {:ok, %{}}
@@ -57,7 +73,7 @@ defmodule Glebe.Census do
   @impl true
   def handle_info({:DOWN, ref, :process, _pid, _reason}, watched) do
     {counters, watched} = Map.pop(watched, ref, [])
-    Enum.each(counters, fn {ref, _} -> :atomics.sub(ref, 1, 1) end)
+    Enum.each(counters, &:atomics.sub(&1, 1, 1))
     {:noreply, watched}
   end
 end

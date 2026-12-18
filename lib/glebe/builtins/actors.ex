@@ -10,11 +10,12 @@ defmodule Glebe.Builtins.Actors do
 
   import Kernel, except: [spawn: 1]
   import Glebe.Error, only: [raise_error: 2]
-  alias Glebe.{Actor, Census, Code, Cost, Heap, Holders, Ops, Turn, Value, Watchdog}
+  alias Glebe.{Actor, Census, Code, Cost, Heap, Ops, Turn, Value, Watchdog}
 
   @doc """
   Starts an actor from the definition `definition`, owned by the running
-  actor, and returns a reference to it.
+  actor, and returns `(ref, control)`: a reference to it, and its control
+  capability (see `Glebe.Actor`).
 
   The child gets its owner's limits, lowered by `limits`, a map with any
   of "fuel", "memory" and "actors", each a positive integer. Raises
@@ -25,14 +26,33 @@ defmodule Glebe.Builtins.Actors do
   def spawn(definition, limits \\ nil)
 
   def spawn({:def, hash, index}, limits) do
-    lowered = limits!(limits)
+    pairs = limits!(limits)
     Cost.charge("spawn", 1)
     {name, _} = Enum.find(Code.fetch(hash).actors, fn {_, actor} -> actor.index == index end)
-    context = Enum.reduce(lowered, %{Actor.context() | name: name}, &lower/2)
+    owner = Actor.context()
+    ceiling = Actor.limits(owner)
+
+    child =
+      case Actor.change_limits(ceiling, pairs, ceiling) do
+        {:ok, child} -> child
+        {:error, {kind, message}} -> raise_error(kind, message)
+      end
+
+    token = make_ref()
+
+    context = %{
+      owner
+      | name: name,
+        limits: %{owner.limits | fuel: child.fuel, cpu: child.cpu, memory: child.memory},
+        # Give every child a counter of its own, so its control capability
+        # can change the limit on its subtree.
+        counters: [Census.new_counter(child.actors) | owner.counters],
+        control: token,
+        ceiling: ceiling
+    }
+
     pid = Actor.spawn_actor(hash, context, self())
-    # The child starts with us holding one copy of its reference.
-    Holders.received([pid])
-    {:ref, pid, []}
+    {:tup, {{:ref, pid, []}, {:ref, pid, [{:control, token}]}}, 2}
   end
 
   def spawn(other, _limits),
@@ -40,6 +60,7 @@ defmodule Glebe.Builtins.Actors do
 
   @limit_keys ["fuel", "memory", "actors"]
 
+  # Returns the pairs of `limits`, a map value or nil, as `{key, n}`.
   defp limits!(nil), do: []
 
   defp limits!({:obj, id} = value) do
@@ -63,30 +84,6 @@ defmodule Glebe.Builtins.Actors do
   end
 
   defp limits!(other), do: raise_error(:type, "spawn's limits must be a map, not #{describe(other)}")
-
-  # Returns `context` with the limit `key` lowered to `n`.
-  defp lower({"fuel", n}, context) do
-    owner = context.limits.fuel
-    not_above!("fuel", n, owner)
-    cpu = min(context.limits.cpu, Actor.cpu_for(n))
-    %{context | limits: %{context.limits | fuel: n, cpu: cpu}}
-  end
-
-  defp lower({"memory", n}, context) do
-    not_above!("memory", n, context.limits.memory)
-    %{context | limits: %{context.limits | memory: n}}
-  end
-
-  defp lower({"actors", n}, context) do
-    [{_, owner} | _] = context.counters
-    not_above!("actors", n, owner)
-    %{context | counters: [Census.new_counter(n) | context.counters]}
-  end
-
-  defp not_above!(key, n, owner) when n > owner,
-    do: raise_error(:limits, "a child's #{key} limit can't exceed its owner's, #{owner}")
-
-  defp not_above!(_key, _n, _owner), do: :ok
 
   defp describe_key(key) when is_binary(key), do: inspect(key)
   defp describe_key(key), do: describe(key)
@@ -140,19 +137,16 @@ defmodule Glebe.Builtins.Actors do
     # Send the probe first, so it was sent before any wait the call
     # causes the callee to start.
     send(pid, {:glebe_probe, self(), reply_to, [me()], System.monotonic_time()})
-    Holders.hold(pid, Value.packed_pids(packed))
-    send(pid, {:glebe_call, self(), reply_to, packed, left(deadline), gates})
+    send(pid, {:glebe_call, reply_to, packed, left(deadline), gates})
     Watchdog.pause()
     result = wait(pid, reply_to, deadline, started)
     Watchdog.resume()
 
     case result do
       {:ok, packed} ->
-        Holders.received(Value.packed_pids(packed))
         Turn.alloc(&Value.unpack(packed, &1))
 
       {:error, packed} ->
-        Holders.received(Value.packed_pids(packed))
         throw({:glebe_raise, Turn.alloc(&Value.unpack(packed, &1))})
 
       {:down, reason} ->
@@ -261,8 +255,6 @@ defmodule Glebe.Builtins.Actors do
       {kind, message} = Actor.down_error(:noproc)
       Actor.bounce(self(), on_error, Value.packed_error(kind, message), Actor.context())
     else
-      Holders.hold(pid, Value.packed_pids(packed) ++ if(on_error, do: Value.packed_pids(on_error), else: []))
-      if pid == self(), do: Holders.sent_self()
       Kernel.send(pid, {:glebe_send, self(), packed, on_error, gates})
     end
 
@@ -272,16 +264,13 @@ defmodule Glebe.Builtins.Actors do
   @doc """
   Sends `msg` to the running actor, as a send with no on_error, when the
   actor `ref` names ends or can't be reached. Returns nil. The monitor is
-  removed if the turn fails, and doesn't keep the actor alive.
+  removed if the turn fails.
   """
   def monitor(ref, msg) do
     {pid, _gates} = reference!(ref, "monitor")
     message!(msg, "monitor's message")
     Cost.charge("monitor", 1)
     packed = pack(msg)
-    # The monitor holds the references in `msg` until it fires.
-    Holders.hold(self(), Value.packed_pids(packed))
-    Holders.received(Value.packed_pids(packed))
     Actor.add_monitor(Process.monitor(pid), packed)
     nil
   end

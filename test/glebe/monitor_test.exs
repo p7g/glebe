@@ -37,7 +37,7 @@ defmodule Glebe.MonitorTest do
     got = []
 
     on setup() {
-      this.store = spawn(Store)
+      this.store = spawn(Store)[0]
       return this.store
     }
 

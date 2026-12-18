@@ -19,7 +19,7 @@ actor Counter {
   }
 }
 
-let c = spawn(Counter)      // returns at once; count is 0
+let c, control = spawn(Counter)  // returns at once; count is 0
 call(c, (:initialize, 10))
 call(c, (:inc, 5))          // 15
 send(c, (:inc, 1), nil)     // returns nil at once; no reply
