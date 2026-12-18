@@ -16,72 +16,77 @@ defmodule Glebe.Cost do
 
   alias Glebe.Turn
 
-  @version 2
+  @version 3
 
-  # Version 2 adds compare, key and store to version 1. Both set one unit of fuel to about 10 ns of built-in work, as
-  # measured by the builtins section of bench/micro.exs on an Apple M4 Max
-  # with OTP 28. Interpreted code gets 8 to 18 ns per unit of fuel
-  # there, so a unit of fuel never buys much more time in a built-in than in
-  # interpreted code. Each price is the larger of two runs' time per unit,
-  # divided by 10 ns and rounded up to a tenth, and at least a tenth: a string built for
-  # less would be bounded only by the memory limit.
+  # Version 3 re-measures version 2's prices after the interpreter's calls
+  # to functions passed to built-ins got faster. Every version sets one unit
+  # of fuel to about 10 ns of built-in work, as measured by the builtins
+  # section of bench/micro.exs on an Apple M4 Max with OTP 28. Interpreted
+  # code gets 4 to 15 ns per unit of fuel there, so a unit of fuel never
+  # buys much more time in a built-in than in interpreted code.
+  #
+  # Each price is the upper median of four runs' time per unit: the slower
+  # of the two middle runs, which ignores one run slowed by other work on
+  # the machine. It is divided by 10 ns, rounded up to a tenth, and at least
+  # a tenth: a string built for less would be bounded only by the memory
+  # limit. "store" has no benchmark of its own and keeps version 2's price.
   @prices %{
     # Per element of the list.
-    "List.contains" => 1000,
+    "List.contains" => 1100,
     "List.index_of" => 1300,
-    "List.reverse" => 2000,
-    "List.slice" => 2800,
-    "List.sum" => 1100,
-    "List.enumerate" => 7300,
-    "List.insert" => 1900,
-    "List.remove_at" => 1900,
+    "List.reverse" => 2200,
+    "List.slice" => 2900,
+    "List.sum" => 800,
+    "List.enumerate" => 6500,
+    "List.insert" => 1600,
+    "List.remove_at" => 1500,
     # Per element of the list, besides what the function it calls costs.
-    "List.map" => 7600,
-    "List.filter" => 7800,
-    "List.find" => 6000,
-    "List.any" => 7000,
-    "List.all" => 6200,
-    "List.count" => 6300,
-    "List.reduce" => 6600,
+    "List.map" => 6700,
+    "List.filter" => 4600,
+    "List.find" => 1800,
+    "List.any" => 1800,
+    "List.all" => 2000,
+    "List.count" => 1900,
+    "List.reduce" => 1800,
     # Per comparison: n times the base-2 logarithm of n + 1, rounded up.
-    "List.sort" => 900,
+    "List.sort" => 800,
     # Per element of both lists.
-    "List.concat" => 1800,
+    "List.concat" => 2000,
     # Per byte of the string built.
-    "List.join" => 300,
+    "List.join" => 200,
     # Per entry of the map, or of both maps for merge.
-    "Map.keys" => 5800,
-    "Map.values" => 6000,
-    "Map.items" => 6600,
-    "Map.merge" => 19_300,
+    "Map.keys" => 6100,
+    "Map.values" => 6100,
+    "Map.items" => 8200,
+    "Map.merge" => 21_500,
     # Per byte of the string read.
     "String.len" => 100,
-    "String.upper" => 1000,
+    "String.upper" => 900,
     "String.lower" => 700,
     "String.trim" => 100,
     "String.split" => 600,
     "String.contains" => 100,
     "String.starts_with" => 100,
     "String.ends_with" => 100,
-    "String.slice" => 4700,
-    "String.codes" => 1400,
-    "int" => 800,
+    "String.slice" => 4800,
+    "String.codes" => 1600,
+    "int" => 500,
     "float" => 700,
     # Per byte of the string built.
-    "String.replace" => 1000,
+    "String.replace" => 900,
     "String.repeat" => 100,
     "+" => 100,
-    "inspect" => 2900,
+    "inspect" => 2700,
     "string" => 2900,
     # Per element of the list read.
-    "String.from_codes" => 1600,
+    "String.from_codes" => 1400,
     # Per element, entry and tuple element copied.
-    "copy" => 2600,
+    "copy" => 3900,
     # Per pair of elements, entries or tuple elements compared by ==, !=,
     # is, ordering, List.contains, List.index_of, List.sort, min and max,
     # and per 256 bytes of a pair of strings compared. Charged a pair at a
     # time, so it rounds up to whole fuel.
-    "compare" => 2000,
+    "compare" => 1700,
     # Per tuple element of a map key normalized.
     "key" => 2000,
     # Per element of a tuple, or of a function's captures, stored in a

@@ -3,7 +3,7 @@ defmodule Glebe.CostTest do
 
   alias Glebe.TestRun
 
-  # The fuel each program uses with version 2 of the price table. A change
+  # The fuel each program uses with version 3 of the price table. A change
   # to the compiler's charging or to a price changes these, and a
   # deliberate change updates them along with `Glebe.Cost.version/0`.
   @recorded [
@@ -13,11 +13,11 @@ defmodule Glebe.CostTest do
      658},
     {"lists",
      "let xs = []\nfor i in 0..1000 { List.push(xs, 1000 - i) }\nreturn List.sum(List.sort(xs))",
-     18_084},
+     16_787},
     {"strings",
-     ~s|let s = String.repeat("ab ", 300)\nreturn List.join(String.split(s, " "), "-")|, 914},
-    {"maps", "let m = {}\nfor i in 0..200 { m[i] = i * i }\nreturn List.len(Map.keys(m))", 2772},
-    {"inspect", "return inspect([1, (2, \"three\"), {\"four\": [5]}])", 110}
+     ~s|let s = String.repeat("ab ", 300)\nreturn List.join(String.split(s, " "), "-")|, 824},
+    {"maps", "let m = {}\nfor i in 0..200 { m[i] = i * i }\nreturn List.len(Map.keys(m))", 2832},
+    {"inspect", "return inspect([1, (2, \"three\"), {\"four\": [5]}])", 107}
   ]
 
   describe "recorded fuel" do

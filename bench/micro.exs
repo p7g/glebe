@@ -253,7 +253,15 @@ defmodule Bench.Builtins do
   fn tuple_key(t) { return Map.has({}, t) }
   """
 
-  # name => {table name, argument for size n, units of work for size n}
+  @sizes [1_000, 4_000, 16_000, 64_000]
+  # A pair of tuples must fit in one tuple of 4,096 elements.
+  @tuple_sizes [250, 500, 1_000, 2_000]
+  # An integer has at most 309 decimal digits.
+  @digit_sizes [40, 80, 160, 300]
+
+  # name => {table name, argument for size n, units of work for size n},
+  # optionally with the sizes to time, for cases whose arguments can't
+  # reach the default sizes.
   defp cases do
     ints = fn n -> Enum.to_list(n..1//-1) end
     text = fn n -> String.duplicate("abc ", div(n, 4)) end
@@ -291,7 +299,7 @@ defmodule Bench.Builtins do
       "str_slice" => {"String.slice", text, & &1},
       "codes" => {"String.codes", text, & &1},
       "from_codes" => {"String.from_codes", &List.duplicate(?a, &1), & &1},
-      "parse_int" => {"int", &String.duplicate("7", div(&1, 16)), &div(&1, 16)},
+      "parse_int" => {"int", &String.duplicate("7", &1), & &1, @digit_sizes},
       "parse_float" => {"float", &("0." <> String.duplicate("7", &1 - 2)), & &1},
       "replace" => {"String.replace", text, &(div(&1, 4) * 5)},
       "repeat" => {"String.repeat", text, &(2 * &1)},
@@ -299,14 +307,15 @@ defmodule Bench.Builtins do
       "inspect_list" => {"inspect", ints, &(&1 |> ints.() |> inspect(limit: :infinity) |> byte_size())},
       "copy_list" => {"copy", ints, & &1},
       "equal_lists" => {"compare", &{ints.(&1), ints.(&1)}, & &1},
-      "equal_tuples" => {"compare", &{List.to_tuple(ints.(&1)), List.to_tuple(ints.(&1))}, & &1},
-      "same_tuples" => {"compare", &{List.to_tuple(ints.(&1)), List.to_tuple(ints.(&1))}, & &1},
-      "order_tuples" => {"compare", &{List.to_tuple(ints.(&1)), List.to_tuple(ints.(&1))}, & &1},
-      "tuple_key" => {"key", &List.to_tuple(ints.(&1)), & &1}
+      "equal_tuples" =>
+        {"compare", &{List.to_tuple(ints.(&1)), List.to_tuple(ints.(&1))}, & &1, @tuple_sizes},
+      "same_tuples" =>
+        {"compare", &{List.to_tuple(ints.(&1)), List.to_tuple(ints.(&1))}, & &1, @tuple_sizes},
+      "order_tuples" =>
+        {"compare", &{List.to_tuple(ints.(&1)), List.to_tuple(ints.(&1))}, & &1, @tuple_sizes},
+      "tuple_key" => {"key", &List.to_tuple(ints.(&1)), & &1, @tuple_sizes}
     }
   end
-
-  @sizes [1_000, 4_000, 16_000, 64_000]
 
   def run(names \\ nil) do
     names = names || (System.get_env("BUILTINS") && String.split(System.get_env("BUILTINS"), ","))
@@ -316,17 +325,21 @@ defmodule Bench.Builtins do
     Bench.row(~w(builtin table_name ns_per_unit suggested_milli current_milli ns_per_fuel_charged))
 
     for name <- names do
-      {table_name, arg, units} = Map.fetch!(cases, name)
+      {table_name, arg, units, sizes} =
+        case Map.fetch!(cases, name) do
+          {table_name, arg, units} -> {table_name, arg, units, @sizes}
+          case -> case
+        end
 
       points =
-        for n <- @sizes do
+        for n <- sizes do
           run = Bench.prepared(module, name, [arg.(n)])
           {units.(n), Bench.time(run, 5) * 1000}
         end
 
       {slope, _} = Bench.fit(points)
       {_, ns} = List.last(points)
-      fuel = Bench.prepared(module, name, [arg.(List.last(@sizes))]).()
+      fuel = Bench.prepared(module, name, [arg.(List.last(sizes))]).()
       suggested = ceil(slope * 10) * 10
       current = Map.get(Glebe.Cost.prices(), table_name)
       Bench.row([name, table_name, Bench.round(slope), suggested, current, Bench.round(ns / fuel)])
