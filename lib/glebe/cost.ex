@@ -16,12 +16,15 @@ defmodule Glebe.Cost do
 
   alias Glebe.Turn
 
-  @version 4
+  @version 5
 
   # Version 3 re-measures version 2's prices after the interpreter's calls
   # to functions passed to built-ins got faster. Version 4 adds measured
   # prices for acting on other actors, from the actors section of
-  # bench/micro.exs, and leaves the others as they were. Every version sets one unit
+  # bench/micro.exs, and leaves the others as they were. Version 5 adds
+  # measured prices for List.from and Map.from_items, from the builtins
+  # section, and for eval, describe and bindings, from the discovery
+  # section, and leaves the others as they were. Every version sets one unit
   # of fuel to about 10 ns of built-in work, as measured by the builtins
   # section of bench/micro.exs on an Apple M4 Max with OTP 28. Interpreted
   # code gets 4 to 15 ns per unit of fuel there, so a unit of fuel never
@@ -54,9 +57,8 @@ defmodule Glebe.Cost do
     "List.sort" => 800,
     # Per element of both lists.
     "List.concat" => 2000,
-    # Per element of the list built. List.reverse's price, for the same
-    # copy, until a version measures it.
-    "List.from" => 2200,
+    # Per element of the list built.
+    "List.from" => 1860,
     # Per byte of the string built.
     "List.join" => 200,
     # Per entry of the map, or of both maps for merge.
@@ -64,9 +66,8 @@ defmodule Glebe.Cost do
     "Map.values" => 6100,
     "Map.items" => 8200,
     "Map.merge" => 21_500,
-    # Per pair. Map.merge's price, for the same map built, until a version
-    # measures it.
-    "Map.from_items" => 21_500,
+    # Per pair.
+    "Map.from_items" => 18_400,
     # Per byte of the string read.
     "String.len" => 100,
     "String.upper" => 900,
@@ -113,7 +114,16 @@ defmodule Glebe.Cost do
     # Per value of a message, its on_error or a call's result, as
     # Glebe.Value.pack/4 counts them, including copying it into the
     # receiver's heap.
-    "message" => 4700
+    "message" => 4700,
+    # Per byte of the source, on every call: parsing, checking and
+    # compiling it, which a cached source skips. Measured without
+    # registering a new module, which :persistent_term makes cost more as
+    # modules accumulate.
+    "eval" => 21_280,
+    # Per value of the description built: each string, nil, list and map.
+    "describe" => 7110,
+    # Per name in scope. Each builds a small map, which is most of it.
+    "bindings" => 51_980
   }
 
   @compare_fuel div(Map.fetch!(@prices, "compare") + 999, 1000)

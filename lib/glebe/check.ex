@@ -57,9 +57,17 @@ defmodule Glebe.Check do
   end
 
   defp parse(sources) do
-    parsed =
-      Map.new(sources, fn {path, source} -> {path, Syntax.parse_documented(source)} end)
-      |> with_library()
+    sources
+    |> Map.new(fn {path, source} -> {path, Syntax.parse_documented(source)} end)
+    |> run_parsed()
+  end
+
+  @doc false
+  # Checks modules already parsed: a map from path to what
+  # `Glebe.Syntax.parse_documented/1` returned. Returns what `run/1`
+  # returns. `Glebe.Eval` uses it to check a body it builds.
+  def run_parsed(parsed) do
+    parsed = with_library(parsed)
 
     syntax_errors =
       for {path, {:error, e}} <- parsed, do: Map.put(e, :module, path)
@@ -926,8 +934,9 @@ defmodule Glebe.Check do
   # ---------------------------------------------------------------------
   # Expressions
 
-  # Rewrites `bindings()` to pass a tuple of `(name, value)` pairs, one
-  # per local in scope, sorted by name. Each is a use of the local, so a
+  # Rewrites `bindings()` to pass a list of `(name, value)` pairs, one
+  # per local in scope, sorted by name. A list, since a tuple holds at
+  # most 4,096 values. Each is a use of the local, so a
   # lambda that calls `bindings` captures every local around it.
   defp bindings(pos, callee, st) do
     names = st.scopes |> Enum.flat_map(&Map.keys/1) |> Enum.uniq() |> Enum.sort()
@@ -938,7 +947,7 @@ defmodule Glebe.Check do
         {{:tuple, pos, [{:lit, pos, name}, local]}, st}
       end)
 
-    {{:call, pos, callee, [{:tuple, pos, pairs}]}, st}
+    {{:call, pos, callee, [{:list, pos, pairs}]}, st}
   end
 
   defp expr({:lit, pos, n} = node, st) when is_integer(n) do

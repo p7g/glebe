@@ -1,6 +1,6 @@
 # Measures the interpreter's costs. Run one section, or all:
 #
-#     heavy --budget 20m -- mix run bench/micro.exs [fuel|turns|builtins|collect|actors]
+#     heavy --budget 20m -- mix run bench/micro.exs [fuel|turns|builtins|collect|actors|discovery]
 #
 # Each timing is the median of several runs after a warm-up run.
 
@@ -213,6 +213,8 @@ defmodule Bench.Builtins do
   # a tenth (see Glebe.Cost).
   @source """
   fn contains(xs) { return List.contains(xs, -1) }
+  fn list_from(xs) { return List.from(xs) }
+  fn from_items(ps) { return Map.from_items(ps) }
   fn index_of(xs) { return List.index_of(xs, -1) }
   fn reverse(xs) { return List.reverse(xs) }
   fn slice(xs) { return List.slice(xs, 1, -1) }
@@ -289,6 +291,8 @@ defmodule Bench.Builtins do
       "reduce" => {"List.reduce", ints, & &1},
       "sort" => {"List.sort", &Enum.shuffle(ints.(&1)), log},
       "concat" => {"List.concat", ints, &(2 * &1)},
+      "list_from" => {"List.from", ints, & &1},
+      "from_items" => {"Map.from_items", &Enum.map(ints.(&1), fn i -> {i, i} end), & &1},
       "join" => {"List.join", &List.duplicate("abcdefg", div(&1, 8)), & &1},
       "keys" => {"Map.keys", &Map.new(ints.(&1), fn i -> {i, i} end), & &1},
       "values" => {"Map.values", &Map.new(ints.(&1), fn i -> {i, i} end), & &1},
@@ -465,15 +469,85 @@ defmodule Bench.Actors do
   end
 end
 
+defmodule Bench.Discovery do
+  # Times eval's compile per byte of source, describe per value of the
+  # description, and bindings per name, and prints each slope with the
+  # price it suggests, as Bench.Builtins does.
+  def run do
+    Bench.row(~w(builtin ns_per_unit suggested_milli current_milli))
+    eval()
+    describe()
+    bindings()
+  end
+
+  # Compiles a source of about n bytes, without the cache. The first run
+  # registers the module; the timed runs find it registered, so this
+  # leaves out :persistent_term's cost for a new module.
+  defp eval do
+    line = ~s|y = List.len([y, y + 1, "ab"]) + y * 2\n|
+
+    points =
+      for n <- [1_000, 4_000, 16_000, 64_000] do
+        source = "let y = x\n" <> String.duplicate(line, div(n, byte_size(line))) <> "y"
+        {byte_size(source), Bench.time(fn -> {:ok, _, _} = Glebe.Eval.compile(source, ["x"]) end, 5) * 1000}
+      end
+
+    row("eval", points)
+  end
+
+  # Describes a definition with n handlers, each with two parameters and
+  # a doc comment.
+  defp describe do
+    points =
+      for n <- [25, 100, 400, 1_600] do
+        handlers =
+          for i <- 1..n, into: "", do: "  /// Handles message #{i}.\n  on h#{i}(a, b) {}\n"
+
+        module = Bench.load("actor A {\n" <> handlers <> "}\nfn d() { return describe(A) }")
+        run = Bench.prepared(module, "d", [])
+        values = n * 9 + 6
+        {values, Bench.time(run, 5) * 1000}
+      end
+
+    row("describe", points)
+  end
+
+  # Calls bindings with n locals in scope, and subtracts the time of the
+  # same function without the call.
+  defp bindings do
+    points =
+      for n <- [25, 100, 400, 1_600] do
+        lets = for i <- 1..n, into: "", do: "let v#{i} = #{i}\n"
+        with_call = Bench.load("fn b() {\n" <> lets <> "return bindings() }")
+        without = Bench.load("fn b() {\n" <> lets <> "return nil }")
+        a = Bench.time(Bench.prepared(with_call, "b", []), 5)
+        b = Bench.time(Bench.prepared(without, "b", []), 5)
+        {n, (a - b) * 1000}
+      end
+
+    row("bindings", points)
+  end
+
+  defp row(name, points) do
+    {slope, _} = Bench.fit(points)
+    current = Map.get(Glebe.Cost.prices(), name)
+    Bench.row([name, Bench.round(slope), ceil(slope * 10) * 10, current])
+  end
+end
+
 sections = %{
   "fuel" => &Bench.Fuel.run/0,
   "turns" => &Bench.Turns.run/0,
   "builtins" => fn -> Bench.Builtins.run() end,
   "collect" => &Bench.Collect.run/0,
-  "actors" => &Bench.Actors.run/0
+  "actors" => &Bench.Actors.run/0,
+  "discovery" => &Bench.Discovery.run/0
 }
 
-names = if System.argv() == [], do: ~w(fuel turns builtins collect actors), else: System.argv()
+names =
+  if System.argv() == [],
+    do: ~w(fuel turns builtins collect actors discovery),
+    else: System.argv()
 
 for name <- names do
   IO.puts("\n## #{name}")

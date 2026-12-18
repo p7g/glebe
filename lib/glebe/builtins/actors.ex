@@ -298,14 +298,14 @@ defmodule Glebe.Builtins.Actors do
   out. The actor described doesn't run. Raises `revoked` for a revoked
   reference and `stopped` for an actor that has ended.
   """
-  def describe({:def, hash, index}), do: guest(Describe.definition(hash, index))
+  def describe({:def, hash, index}), do: described(Describe.definition(hash, index))
 
   def describe({:ref, pid, gates}) when is_pid(pid) do
     if node(pid) != node(),
       do: raise_error(:internal, "describe of an actor on another node isn't available yet")
 
     case Describe.reference(pid, gates) do
-      {:ok, description} -> guest(description)
+      {:ok, description} -> described(description)
       {:error, :revoked} -> raise_error(:revoked, "this reference was revoked")
       {:error, :stopped} -> raise_error(:stopped, "the actor no longer exists")
     end
@@ -315,15 +315,17 @@ defmodule Glebe.Builtins.Actors do
     do: raise_error(:type, "describe takes a reference or a definition, not #{describe_value(other)}")
 
   @doc """
-  Returns a map from each name in `pairs`, a tuple of `(name, value)`
+  Returns a map from each name in `pairs`, a list of `(name, value)`
   pairs the checker builds from the locals in scope, to a map with the
   value's `"type"`. A reference's map also has `"definition"`, its
   definition's name, or nil when the actor has ended or the reference
   was revoked.
   """
-  def bindings({:tup, pairs, _}) do
+  def bindings({:obj, id}) do
+    pairs = Heap.list_items(Turn.heap(), id)
+    Cost.charge("bindings", length(pairs))
+
     pairs
-    |> Tuple.to_list()
     |> Map.new(fn {:tup, {name, value}, _size} -> {name, name_entry(value)} end)
     |> guest()
   end
@@ -337,8 +339,23 @@ defmodule Glebe.Builtins.Actors do
 
   defp guest(term), do: Turn.alloc(&Value.from_elixir(term, &1))
 
-  @doc "Ends the running actor once the turn returns. Returns nil."
+  defp described(description) do
+    Cost.charge("describe", values(description))
+    guest(description)
+  end
+
+  # Returns the number of values in a description: each string, nil,
+  # list and map.
+  defp values(list) when is_list(list), do: Enum.reduce(list, 1, &(values(&1) + &2))
+  defp values(map) when is_map(map), do: Enum.reduce(map, 1, fn {k, v}, n -> n + values(k) + values(v) end)
+  defp values(_value), do: 1
+
+  @doc """
+  Ends the running actor once the turn returns. Returns nil. Raises
+  `eval` in code run by `eval`, which would otherwise end its caller.
+  """
   def exit do
+    if Glebe.Eval.running?(), do: raise_error(:eval, "code run by eval can't call exit")
     Actor.request_exit()
     nil
   end
