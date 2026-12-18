@@ -20,6 +20,10 @@ defmodule Glebe.Holders do
   holder that ends, removes the holder; when no holders are left, the
   actor ends.
 
+  A message the actor sent itself counts as a copy held by `:self` until
+  the actor has handled it, so an actor that keeps sending itself messages
+  keeps running.
+
   References to the actor itself don't count. Elixir is the holder `:host`,
   which never releases. References that come in from Elixir aren't
   counted, since Elixir got them from an actor and so holds them forever.
@@ -125,6 +129,18 @@ defmodule Glebe.Holders do
         :other
     end
   end
+
+  @doc "Counts a message the running actor sent itself, as held by `:self`."
+  def sent_self do
+    change(:self, 1)
+    :ok
+  end
+
+  @doc """
+  Stops counting a message the actor sent itself, once handled. Returns
+  whether any holder is left.
+  """
+  def handled_self, do: change(:self, -1)
 
   @doc "Returns the held table, for tests."
   def held, do: :erlang.get(@held)

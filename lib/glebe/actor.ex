@@ -45,7 +45,7 @@ defmodule Glebe.Actor do
   #
   #   {:glebe_call, from, reply_to, msg, deadline, gates}  caller -> callee
   #   {:glebe_send, from, msg, on_error, gates}       sender -> target
-  #   {:glebe_failed, on_error, error}                target -> sender
+  #   {:glebe_failed, from, on_error, error}          target -> sender
   #   {:glebe_reply, reply_to, result}                callee -> caller
   #   {:glebe_probe, initiator, id, path, sent_at}    waiting -> its callee
   #   {:glebe_hold, holder, n}                        any -> target
@@ -281,7 +281,8 @@ defmodule Glebe.Actor do
 
       true ->
         Holders.hold(from, Value.packed_pids(on_error) ++ Value.packed_pids(error))
-        send(from, {:glebe_failed, on_error, error})
+        if from == self(), do: Holders.sent_self()
+        send(from, {:glebe_failed, self(), on_error, error})
     end
 
     :ok
@@ -360,9 +361,9 @@ defmodule Glebe.Actor do
               bounced(state, from, on_error, packed(error))
           end
 
-        next(state)
+        handled(state, from)
 
-      {:glebe_failed, on_error, error} ->
+      {:glebe_failed, from, on_error, error} ->
         Holders.received(Value.packed_pids(on_error) ++ Value.packed_pids(error))
         {name, arity} = packed_tag(on_error)
 
@@ -379,7 +380,7 @@ defmodule Glebe.Actor do
               unhandled_in(state, error)
           end
 
-        next(state)
+        handled(state, from)
 
       {:glebe_host_call, reply_to, message, deadline} ->
         {result, state} =
@@ -452,6 +453,12 @@ defmodule Glebe.Actor do
   defp next(%{exiting: true} = state), do: finish(state)
   defp next(state), do: loop(%{state | dirty: true})
 
+  # Goes on after a message from `from`. A message the actor sent itself
+  # stops counting as a holder once handled, so the actor may end here.
+  defp handled(state, from) do
+    if from == self() and not Holders.handled_self(), do: finish(state), else: next(state)
+  end
+
   # Collects the heap, releases the references nothing reaches any more,
   # and returns the heap. Monitor messages hold references too.
   defp collect(state, heap) do
@@ -502,7 +509,7 @@ defmodule Glebe.Actor do
         bounce(from, on_error, stopped, state.context)
         finish(state)
 
-      {:glebe_failed, _on_error, error} ->
+      {:glebe_failed, _from, _on_error, error} ->
         unhandled(state.context, error)
         finish(state)
 

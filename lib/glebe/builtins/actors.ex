@@ -262,6 +262,7 @@ defmodule Glebe.Builtins.Actors do
       Actor.bounce(self(), on_error, Value.packed_error(kind, message), Actor.context())
     else
       Holders.hold(pid, Value.packed_pids(packed) ++ if(on_error, do: Value.packed_pids(on_error), else: []))
+      if pid == self(), do: Holders.sent_self()
       Kernel.send(pid, {:glebe_send, self(), packed, on_error, gates})
     end
 
