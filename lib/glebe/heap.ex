@@ -369,6 +369,7 @@ defmodule Glebe.Heap do
   end
 
   defp mark({:fn, _, _, captures}, objects, acc), do: mark(captures, objects, acc)
+  defp mark({:ref, _, _}, _objects, acc), do: acc
 
   defp mark(value, objects, acc) when is_tuple(value) do
     # Search anything else compound for objects too.

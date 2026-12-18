@@ -47,7 +47,7 @@ defmodule Glebe.Turn do
     :erlang.put(@fields, fields)
     :erlang.put(@budget, budget)
     fill(budget)
-    :erlang.put(@self, Keyword.get(opts, :self, {:ref, nil}))
+    :erlang.put(@self, Keyword.get(opts, :self, {:ref, nil, []}))
 
     case Keyword.get(opts, :cpu) do
       nil -> Process.delete(@cpu)

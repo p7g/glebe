@@ -6,9 +6,12 @@ defmodule Glebe.Value do
   Both directions copy: a list or map becomes an ordinary immutable Elixir
   term on the way out, and fresh heap objects on the way in. A symbol
   becomes an existing atom of the same name when there is one, and a
-  `Glebe.Symbol` otherwise, so converting never creates atoms. Functions
-  and actor definitions become opaque `Glebe.Opaque` structs that Elixir
-  can pass back but not run.
+  `Glebe.Symbol` otherwise, so converting never creates atoms. Functions,
+  actor definitions and references become opaque `Glebe.Opaque` structs
+  that Elixir can pass back but not use.
+
+  `pack/3` and `unpack/2` copy a value from one actor's heap to another's,
+  for messages between actors.
   """
 
   import Glebe.Error, only: [raise_error: 2]
@@ -20,7 +23,7 @@ defmodule Glebe.Value do
   end
 
   defmodule Opaque do
-    @moduledoc "A function or actor definition, which Elixir can only pass back."
+    @moduledoc "A function, actor definition or reference, which Elixir can only pass back."
     defstruct [:value]
   end
 
@@ -125,4 +128,157 @@ defmodule Glebe.Value do
     do: raise_error(:bad_value, "#{inspect(term)} has no Glebe equivalent")
 
   defp all(terms, heap), do: Enum.map_reduce(terms, heap, &from_elixir/2)
+
+  # ---------------------------------------------------------------------
+  # Messages between actors
+
+  # A message holds at most this many values, as `pack/3` counts them.
+  @max_message 100_000
+  # Charge for the values walked in pieces of this many.
+  @charge_every 1024
+
+  @doc "Returns the most values a message may hold."
+  def max_message, do: @max_message
+
+  @doc """
+  Returns `value`, whose lists, maps and boxes are in `heap`, packed for
+  `unpack/2` to copy into another heap, as `{packed, count}`.
+
+  `packed` is `{root, objects}`. `objects` is an Elixir tuple holding each
+  list, map and box reachable from `value` once, as `{:list, items}`,
+  `{:map, pairs}` in insertion order, or `{:box, value}`. In `root` and in
+  `objects`, each `{:obj, id}` becomes `{:obj, i}`, with `i` the object's
+  position in `objects`, so objects shared within the value, and cycles,
+  stay shared.
+
+  `count` is the number of values walked, counting a tuple's elements each
+  time the tuple is walked and an object's contents once. Raises
+  `bad_value` once it passes `max_message/0`. Calls `charge` with the
+  count in pieces as the walk goes, so a walk stops when it throws.
+  """
+  def pack(value, heap, charge \\ fn _count -> :ok end) do
+    state = %{heap: heap, charge: charge, count: 0, ids: %{}, next: 0, queue: [], objects: %{}}
+    {root, state} = walk(value, state)
+    state = contents(state)
+    charge.(rem(state.count, @charge_every))
+    objects = List.to_tuple(for i <- 0..(state.next - 1)//1, do: Map.fetch!(state.objects, i))
+    {{root, objects}, state.count}
+  end
+
+  defp walk({:obj, id}, state) do
+    state = count(state)
+
+    case state.ids do
+      %{^id => i} ->
+        {{:obj, i}, state}
+
+      ids ->
+        i = state.next
+        state = %{state | ids: Map.put(ids, id, i), next: i + 1, queue: [{id, i} | state.queue]}
+        {{:obj, i}, state}
+    end
+  end
+
+  defp walk({:tup, elements, size}, state) do
+    {items, state} = elements |> Tuple.to_list() |> Enum.map_reduce(count(state), &walk/2)
+    {{:tup, List.to_tuple(items), size}, state}
+  end
+
+  defp walk({:fn, hash, index, captures}, state) do
+    {captures, state} = walk(captures, count(state))
+    {{:fn, hash, index, captures}, state}
+  end
+
+  defp walk(value, state), do: {value, count(state)}
+
+  # Walks the contents of the objects found but not yet walked, which can
+  # find more.
+  defp contents(%{queue: []} = state), do: state
+
+  defp contents(%{queue: [{id, i} | queue], heap: heap} = state) do
+    state = %{state | queue: queue}
+
+    {entry, state} =
+      case Heap.kind(heap, id) do
+        :list ->
+          {items, state} = Enum.map_reduce(Heap.list_items(heap, id), state, &walk/2)
+          {{:list, items}, state}
+
+        :map ->
+          {pairs, state} =
+            Enum.map_reduce(Heap.map_entries(heap, id), state, fn {k, v}, state ->
+              {k, state} = walk(k, state)
+              {v, state} = walk(v, state)
+              {{k, v}, state}
+            end)
+
+          {{:map, pairs}, state}
+
+        :box ->
+          {value, state} = walk(Heap.box_get(heap, id), state)
+          {{:box, value}, state}
+      end
+
+    contents(%{state | objects: Map.put(state.objects, i, entry)})
+  end
+
+  defp count(%{count: count} = state) do
+    count = count + 1
+
+    if count > @max_message do
+      raise_error(:bad_value, "a message holds at most #{@max_message} values")
+    end
+
+    if rem(count, @charge_every) == 0, do: state.charge.(@charge_every)
+    %{state | count: count}
+  end
+
+  @doc """
+  Returns the value `packed` holds, as `pack/3` made it, with a fresh
+  object in `heap` for each object it holds, as `{value, heap}`.
+  """
+  def unpack({root, {}}, heap), do: {root, heap}
+
+  def unpack({root, objects}, heap) do
+    entries = Tuple.to_list(objects)
+
+    # Allocate every object empty first, so that objects can refer to each
+    # other and to themselves when they are filled.
+    {ids, heap} =
+      Enum.map_reduce(entries, heap, fn
+        {:list, _}, heap -> Heap.new_list(heap, [])
+        {:map, _}, heap -> Heap.new_map(heap, [])
+        {:box, _}, heap -> Heap.new_box(heap, nil)
+      end)
+
+    ids = List.to_tuple(ids)
+
+    heap =
+      entries
+      |> Enum.with_index()
+      |> Enum.reduce(heap, fn {entry, i}, heap -> fill(entry, elem(ids, i), ids, heap) end)
+
+    {relink(root, ids), heap}
+  end
+
+  defp fill({:list, items}, {:obj, id}, ids, heap),
+    do: Heap.list_replace(heap, id, Enum.map(items, &relink(&1, ids)))
+
+  defp fill({:map, pairs}, {:obj, id}, ids, heap) do
+    Enum.reduce(pairs, heap, fn {k, v}, heap ->
+      Heap.map_put(heap, id, relink(k, ids), relink(v, ids))
+    end)
+  end
+
+  defp fill({:box, value}, {:obj, id}, ids, heap), do: Heap.box_set(heap, id, relink(value, ids))
+
+  defp relink({:obj, i}, ids), do: elem(ids, i)
+
+  defp relink({:tup, elements, size}, ids) do
+    items = elements |> Tuple.to_list() |> Enum.map(&relink(&1, ids))
+    {:tup, List.to_tuple(items), size}
+  end
+
+  defp relink({:fn, hash, index, captures}, ids), do: {:fn, hash, index, relink(captures, ids)}
+  defp relink(value, _ids), do: value
 end

@@ -91,7 +91,7 @@ defmodule Glebe.Builtins.Impl do
   defp type({:range, _, _, _}), do: "range"
   defp type({:obj, id}), do: Atom.to_string(Heap.kind(Turn.heap(), id))
   defp type({:def, _, _}), do: "definition"
-  defp type({:ref, _}), do: "reference"
+  defp type({:ref, _, _}), do: "reference"
   defp type(_), do: "function"
 
   # Returns a deep copy of `v`, preserving sharing and cycles inside it.

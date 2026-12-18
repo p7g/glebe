@@ -183,7 +183,7 @@ defmodule Glebe.Actor do
     result =
       Turn.run(state.heap, state.fields, limits.fuel, run,
         cpu: limits.cpu,
-        self: {:ref, self()}
+        self: {:ref, self(), []}
       )
 
     Watchdog.release(state.watched, timer)

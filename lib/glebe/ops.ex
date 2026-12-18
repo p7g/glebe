@@ -13,8 +13,11 @@ defmodule Glebe.Ops do
     * a list or map, `{:obj, id}`, whose contents are in a `Glebe.Heap`;
     * a range, `{:range, from, to, inclusive?}`, with integer ends;
     * a function, `{:fn, hash, index, captures}`, with `captures` a tuple
-      value of the values it captured; an actor definition, `{:def, ...}`; or any
-      other term, which is equal only to itself and counts as true.
+      value of the values it captured;
+    * an actor definition, `{:def, ...}`;
+    * a reference to an actor, `{:ref, pid, gates}`, with `gates` a list
+      of the revocation tokens messages through it must pass;
+    * or any other term, which is equal only to itself and counts as true.
 
   Functions that read lists or maps take the heap that holds them. Errors
   are thrown with `Glebe.Error.raise_error/2`: `arithmetic` for division by
@@ -414,6 +417,8 @@ defmodule Glebe.Ops do
     end
   end
 
+  defp show({:ref, _, _}, _heap, _seen, state), do: emit("<reference>", state)
+  defp show({:def, _, _}, _heap, _seen, state), do: emit("<actor definition>", state)
   defp show(_value, _heap, _seen, state), do: emit("<function>", state)
 
   # Writes `items` with `show_item`, between `open` and `close` and
@@ -480,6 +485,7 @@ defmodule Glebe.Ops do
   def describe({:range, _, _, _}, _heap), do: "a range"
   def describe({:obj, id}, heap), do: "a #{Heap.kind(heap, id)}"
   def describe({:def, _, _}, _heap), do: "an actor definition"
+  def describe({:ref, _, _}, _heap), do: "a reference"
   def describe(_value, _heap), do: "a function"
 
   # ---------------------------------------------------------------------
