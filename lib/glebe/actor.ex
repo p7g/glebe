@@ -48,7 +48,9 @@ defmodule Glebe.Actor do
     * `:reason` - why no guest code received it: `:no_on_error` for a
       send or monitor message with no `on_error`, `:sender_ended` when
       the sender to give it to has ended, or `:on_error_failed` when the
-      sender's handler for `on_error` raised or doesn't exist.
+      sender's handler for `on_error` raised or doesn't exist. Native
+      actors add `:native_crash` and `:native_init` (see
+      `Glebe.Native`).
 
   With the option `errors: pid`, the actor sends each event to `pid` as
   `{:glebe_event, event}`, and actors it spawns inherit the option.
@@ -397,7 +399,9 @@ defmodule Glebe.Actor do
     # take events and the receiver never sees packed values.
     event = %{
       error: Value.packed_to_elixir(error),
-      actor: %Glebe.Ref{pid: self(), gates: []},
+      # A native actor's reply may come from another process, so its
+      # context names its pid.
+      actor: %Glebe.Ref{pid: Map.get(context, :pid, self()), gates: []},
       definition: context.name,
       version: context.version,
       message: message && Value.packed_to_elixir(message),

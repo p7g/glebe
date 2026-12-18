@@ -140,6 +140,11 @@ defmodule Glebe.Runtime do
   def loaded(rt, modules), do: GenServer.call(rt, {:loaded, modules})
 
   @doc false
+  # Returns what a native actor in `rt` needs: the runtime's pid, its
+  # error dispatcher, and the message limit.
+  def native_config(rt), do: GenServer.call(rt, :native_config)
+
+  @doc false
   # Returns the runtime's default limits, for tests.
   def limits(rt), do: GenServer.call(rt, :limits)
 
@@ -182,6 +187,10 @@ defmodule Glebe.Runtime do
   end
 
   def handle_call(:limits, _from, state), do: {:reply, state.limits, state}
+
+  def handle_call(:native_config, _from, state) do
+    {:reply, %{runtime: self(), errors: state.errors, message: state.limits.message}, state}
+  end
 
   def handle_call({:spawn_root, name, limits}, _from, state) do
     case definition(state.modules, name) do

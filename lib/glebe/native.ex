@@ -1,0 +1,364 @@
+defmodule Glebe.Native do
+  @moduledoc """
+  Actors written in Elixir.
+
+  A native actor is a process that guest code reaches through an
+  ordinary reference. Guest code can't tell it from a guest actor: it
+  receives tuples, `call` returns its reply, `send` reports its errors
+  through the sender's `on_error`, and `revocable` works on references to
+  it. Storage, clocks, network access and anything else that touches the
+  world reach guest code this way.
+
+      defmodule MyApp.Mailer do
+        @behaviour Glebe.Native
+
+        def init(opts), do: {:ok, %{smtp: opts[:smtp]}}
+
+        def handle_message({:send, to, subject, body}, _from, state) do
+          case deliver(state.smtp, to, subject, body) do
+            :ok -> {:reply, nil, state}
+            {:error, reason} -> {:error, %{"kind" => "mail_failed", "message" => reason}, state}
+          end
+        end
+      end
+
+      {:ok, mailer} = Glebe.Native.start(rt, MyApp.Mailer, smtp: smtp_config)
+
+  A native actor handles one message at a time, like a guest actor. Its
+  state is ordinary Elixir state, with no fuel, memory limit or turn
+  rollback: its code is the host's, which the runtime trusts. It lives
+  until its runtime stops or the host stops it with `stop/1`.
+
+  Messages arrive as Elixir terms, converted as `Glebe.Value` converts
+  them, so a symbol arrives as an atom when that atom exists. Replies go
+  back through the same conversion. A reply with no Glebe equivalent
+  reaches the caller as a `bad_value` error.
+
+  An error is a map with string keys `"kind"` and `"message"`, as guest
+  errors are, plus any other fields. An Elixir exception in a callback,
+  or a return value the behaviour doesn't allow, reaches the caller as an
+  error of kind `native_crash`, goes to the runtime's `on_error` with
+  reason `:native_crash`, and restarts the actor in the same process:
+  `init/1` runs again with the original options, so every reference to
+  the actor stays valid. If that `init/1` fails, the error goes to
+  `on_error` with reason `:native_init`, and the actor ends.
+
+  The runtime sees no wait edges inside a native actor, so deadlock
+  detection stops there. A native actor that calls back into a guest
+  actor can complete a cycle the runtime won't detect; the caller's
+  deadline is the only protection.
+  """
+
+  require Logger
+  alias Glebe.{Actor, Heap, Ref, Value}
+
+  @typedoc "Where a message came from, for `reply/2` and `reply_error/2`."
+  @opaque from :: {:call, reference(), pos_integer()} | {:send, pid(), term(), term(), map()}
+
+  @typedoc "An error: a map with string keys `\"kind\"` and `\"message\"`."
+  @type error :: %{required(String.t()) => term()}
+
+  @doc """
+  Returns the actor's first state, from the options `start/3` took. An
+  `{:error, error}` makes `start/3` return it.
+  """
+  @callback init(opts :: keyword()) :: {:ok, state :: term()} | {:error, error()}
+
+  @doc """
+  Handles `message`, a tuple whose first element names the message.
+
+  Returns `{:reply, value, state}` to answer, `{:error, error, state}` to
+  fail the call or send, or `{:noreply, state}` to answer later with
+  `reply/2` or `reply_error/2`. A message that came by `send` takes no
+  reply, and an error for it goes to the sender's `on_error`.
+  """
+  @callback handle_message(message :: tuple(), from(), state :: term()) ::
+              {:reply, term(), term()} | {:noreply, term()} | {:error, error(), term()}
+
+  @doc """
+  Handles any other Elixir message the process receives, such as a
+  timer's. Returns `{:noreply, state}`. Without it, such messages are
+  dropped.
+  """
+  @callback handle_info(message :: term(), state :: term()) :: {:noreply, term()}
+
+  @optional_callbacks handle_info: 2
+
+  @doc """
+  Starts a native actor running `module` in the runtime `rt`, which owns
+  it, and calls `module.init(opts)` in its process.
+
+  Returns `{:ok, ref}` with a `Glebe.Ref` to the actor, or
+  `{:error, error}` with the error `init/1` returned, or a
+  `native_crash` error when it raised.
+  """
+  def start(rt, module, opts \\ []) do
+    config = Glebe.Runtime.native_config(rt)
+    :proc_lib.start(__MODULE__, :init, [module, opts, config, self()])
+  end
+
+  @doc """
+  Ends the native actor `ref` and returns once it has ended. Calls and
+  sends still waiting in its queue are answered as for an actor that has
+  ended.
+  """
+  def stop(%Ref{pid: pid}), do: Actor.stop(pid)
+
+  @doc """
+  Answers the call `from` with `value`, for a `handle_message/3` that
+  returned `{:noreply, state}`. Any process may call it, once per call.
+  Does nothing for a message that came by `send`. Returns `:ok`.
+  """
+  def reply({:call, reply_to, max}, value) do
+    send(reply_to, {:glebe_reply, reply_to, pack_reply(value, max)})
+    :ok
+  end
+
+  def reply({:send, _sender, _on_error, _msg, _context}, _value), do: :ok
+
+  @doc """
+  Fails the call or send `from` with `error`, as if `handle_message/3`
+  had returned it. Returns `:ok`.
+  """
+  def reply_error({:call, reply_to, max}, error) do
+    send(reply_to, {:glebe_reply, reply_to, {:error, pack_error(error, max)}})
+    :ok
+  end
+
+  def reply_error({:send, sender, on_error, msg, context}, error) do
+    Actor.bounce(sender, on_error, pack_error(error, context.max), msg, context)
+  end
+
+  # ---------------------------------------------------------------------
+  # Process
+
+  @doc false
+  def init(module, opts, config, parent) do
+    context = %{
+      name: inspect(module),
+      version: nil,
+      errors: config.errors,
+      max: config.message,
+      pid: self()
+    }
+
+    Process.monitor(config.runtime)
+
+    case run_init(module, opts) do
+      {:ok, state} ->
+        :proc_lib.init_ack(parent, {:ok, %Ref{pid: self(), gates: []}})
+
+        loop(%{
+          module: module,
+          opts: opts,
+          context: context,
+          state: state,
+          revoked: MapSet.new(),
+          runtime: config.runtime
+        })
+
+      {:error, error} ->
+        :proc_lib.init_ack(parent, {:error, error})
+    end
+  end
+
+  # Returns `{:ok, state}` or `{:error, error}` from `module.init(opts)`.
+  defp run_init(module, opts) do
+    case module.init(opts) do
+      {:ok, state} -> {:ok, state}
+      {:error, error} -> {:error, error}
+      other -> {:error, crash("init returned #{inspect(other)}")}
+    end
+  rescue
+    exception -> {:error, crash(Exception.message(exception))}
+  catch
+    kind, reason -> {:error, crash(Exception.format(kind, reason))}
+  end
+
+  defp loop(s) do
+    receive do
+      {:glebe_call, reply_to, msg, _deadline, gates} ->
+        from = {:call, reply_to, s.context.max}
+        s |> message(msg, gates, from) |> loop()
+
+      {:glebe_send, sender, msg, on_error, gates} ->
+        from = {:send, sender, on_error, msg, s.context}
+        s |> message(msg, gates, from) |> loop()
+
+      {:glebe_host_stop} ->
+        finish(s)
+
+      {:DOWN, _ref, :process, pid, _reason} when pid == s.runtime ->
+        finish(s)
+
+      # Deadlock probes stop here, and nothing a native actor sends asks
+      # for an error back.
+      {:glebe_probe, _, _, _, _} ->
+        loop(s)
+
+      {:glebe_failed, _on_error, _error} ->
+        loop(s)
+
+      {:glebe_host_info, reply_to, _key} ->
+        send(reply_to, {:glebe_reply, reply_to, nil})
+        loop(s)
+
+      other ->
+        s |> info(other) |> loop()
+    end
+  end
+
+  # Handles `msg`, packed, that came through a reference with `gates`, and
+  # returns the new loop state.
+  defp message(s, msg, {:revoker, token}, from) do
+    case tag(msg) do
+      {"revoke", 0} ->
+        reply(from, nil)
+        %{s | revoked: MapSet.put(s.revoked, token)}
+
+      _ ->
+        reply_error(from, error(:no_handler, "a revoker takes only the message (:revoke,)"))
+        s
+    end
+  end
+
+  defp message(s, msg, gates, from) do
+    # A native actor has no control capability, so a control gate can't
+    # name it.
+    if Enum.any?(gates, &(MapSet.member?(s.revoked, &1) or match?({:control, _}, &1))) do
+      reply_error(from, error(:revoked, "this reference was revoked"))
+      s
+    else
+      case Value.packed_to_elixir_result(msg) do
+        {:ok, term} -> handle(s, term, msg, from)
+        {:error, error} ->
+          reply_error(from, error)
+          s
+      end
+    end
+  end
+
+  defp handle(s, term, packed, from) do
+    case s.module.handle_message(term, from, s.state) do
+      {:reply, value, state} ->
+        reply(from, value)
+        %{s | state: state}
+
+      {:noreply, state} ->
+        %{s | state: state}
+
+      {:error, error, state} ->
+        reply_error(from, error)
+        %{s | state: state}
+
+      other ->
+        crashed(s, packed, from, "handle_message returned #{inspect(other)}")
+    end
+  rescue
+    exception -> crashed(s, packed, from, Exception.message(exception))
+  catch
+    kind, reason -> crashed(s, packed, from, Exception.format(kind, reason))
+  end
+
+  defp info(s, message) do
+    if function_exported?(s.module, :handle_info, 2) do
+      case s.module.handle_info(message, s.state) do
+        {:noreply, state} -> %{s | state: state}
+        other -> crashed(s, nil, nil, "handle_info returned #{inspect(other)}")
+      end
+    else
+      s
+    end
+  rescue
+    exception -> crashed(s, nil, nil, Exception.message(exception))
+  catch
+    kind, reason -> crashed(s, nil, nil, Exception.format(kind, reason))
+  end
+
+  # Answers `from` with `native_crash`, reports the crash, and runs
+  # `init/1` again. Ends the process when that fails.
+  defp crashed(s, packed, from, reason) do
+    error = crash(reason)
+    if from, do: answer_crash(from, error, s.context.max)
+    report(s, error, packed, :native_crash)
+
+    case run_init(s.module, s.opts) do
+      {:ok, state} ->
+        %{s | state: state}
+
+      {:error, error} ->
+        report(s, error, nil, :native_init)
+        finish(s)
+    end
+  end
+
+  # Fails the call with `error`. For a send, the error goes to the
+  # sender's `on_error` without a second report of the crash.
+  defp answer_crash({:call, _, _} = from, error, _max), do: reply_error(from, error)
+  defp answer_crash({:send, _, nil, _, _}, _error, _max), do: :ok
+  defp answer_crash(from, error, _max), do: reply_error(from, error)
+
+  defp report(s, error, packed, reason) do
+    Actor.unhandled(s.context, pack_error(error, s.context.max), packed, reason)
+  end
+
+  # Answers what is left in the queue as if the actor had already ended,
+  # then ends it.
+  defp finish(s) do
+    stopped = error(:stopped, "the actor no longer exists")
+
+    receive do
+      {:glebe_call, reply_to, _msg, _deadline, _gates} ->
+        reply_error({:call, reply_to, s.context.max}, stopped)
+        finish(s)
+
+      {:glebe_send, sender, msg, on_error, _gates} ->
+        reply_error({:send, sender, on_error, msg, s.context}, stopped)
+        finish(s)
+    after
+      0 -> exit(:normal)
+    end
+  end
+
+  # Returns the handler name and number of arguments of a packed message.
+  defp tag({{:tup, elements, _}, _objects}) do
+    {:sym, name} = elem(elements, 0)
+    {name, tuple_size(elements) - 1}
+  end
+
+  defp crash(message), do: error(:native_crash, message)
+
+  defp error(kind, message), do: %{"kind" => Atom.to_string(kind), "message" => message}
+
+  # Returns `value` from Elixir packed as a reply, or a packed bad_value
+  # error when it has no Glebe equivalent.
+  defp pack_reply(value, max) do
+    {:ok, pack(value, max)}
+  catch
+    {:glebe_error, kind, message} -> {:error, Value.packed_error(kind, message)}
+  end
+
+  # Returns the error map `error` packed, or a packed native_crash error
+  # when it isn't a valid error.
+  defp pack_error(%{"kind" => kind, "message" => message} = error, max)
+       when is_binary(kind) and is_binary(message) do
+    pack(error, max)
+  catch
+    {:glebe_error, kind, message} -> Value.packed_error(kind, message)
+  end
+
+  defp pack_error(error, _max) do
+    Value.packed_error(
+      :native_crash,
+      "a native actor returned #{inspect(error)}, not a map with \"kind\" and \"message\""
+    )
+  end
+
+  defp pack(value, max) do
+    Heap.scratch(fn ->
+      {value, heap} = Value.from_elixir(value, Heap.new())
+      {packed, _count} = Value.pack(value, heap, max)
+      packed
+    end)
+  end
+end
