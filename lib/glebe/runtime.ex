@@ -198,6 +198,17 @@ defmodule Glebe.Runtime do
   # Returns the registry, a map from path to version hash.
   def registry(rt), do: GenServer.call(rt, :registry)
 
+  @doc """
+  Upgrades the actor whose control capability is `control` to the version
+  of its definition registered in `rt`, running its migrations with the
+  guest map built from `params`. The upgrade waits in the actor's mailbox
+  behind earlier messages. Returns `{:ok, nil}`, or `{:error, error}`
+  with kind `upgrade_failed` when the actor keeps its version and fields.
+  Takes the options `call/4` takes.
+  """
+  def upgrade(rt, %Ref{} = control, params, opts \\ []),
+    do: call(rt, control, {:upgrade, params}, opts)
+
   @doc false
   # Returns what a native actor in `rt` needs: the runtime's pid, its
   # error dispatcher, and the message limit.

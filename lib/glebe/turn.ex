@@ -142,6 +142,14 @@ defmodule Glebe.Turn do
     :ok
   end
 
+  @doc false
+  # Replaces all the fields of the actor running the turn with the tuple
+  # `fields`, which may differ in size, for an upgrade.
+  def put_fields(fields) when is_tuple(fields) do
+    :erlang.put(@fields, fields)
+    :ok
+  end
+
   @doc "Returns the reference to the actor running the turn."
   def this, do: :erlang.get(@self)
 

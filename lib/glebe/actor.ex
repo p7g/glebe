@@ -57,6 +57,7 @@ defmodule Glebe.Actor do
   """
 
   require Logger
+  import Glebe.Error, only: [raise_error: 2]
   alias Glebe.{Census, Code, Cost, Heap, Turn, Value, Watchdog}
 
   # Messages between processes. `msg` and `on_error` are packed by
@@ -103,6 +104,7 @@ defmodule Glebe.Actor do
   # modules eval registered.
   @inputs :glebe_turn_inputs
   @turn_code :glebe_turn_code
+  @migrating :glebe_migrating
 
   @doc "Returns the default limits, as a map."
   def defaults, do: @defaults
@@ -692,8 +694,15 @@ defmodule Glebe.Actor do
 
   # Handles `msg`, which came through the actor's control capability, and
   # returns `{{:ok, packed} | {:error, packed}, state}` as `turn/4` does.
-  # No turn runs and no fuel is spent; the sender paid for the message.
+  # Except for an upgrade, no turn runs and no fuel is spent; the sender
+  # paid for the message.
   defp control(state, msg) do
+    if packed_tag(msg) == {"upgrade", 1},
+      do: upgrade(state, msg),
+      else: other_control(state, msg)
+  end
+
+  defp other_control(state, msg) do
     case Value.packed_to_elixir(msg) do
       {:stop} ->
         {{:ok, {nil, {}}}, %{state | exiting: true}}
@@ -705,9 +714,161 @@ defmodule Glebe.Actor do
         end
 
       _ ->
-        {{:error, packed({:no_handler, "a control capability takes (:stop,) or (:limits, map)"})}, state}
+        {{:error,
+          packed(
+            {:no_handler, "a control capability takes (:stop,), (:limits, map) and (:upgrade, params)"}
+          )}, state}
     end
   end
+
+  # Upgrades the actor to the registered version of its definition name,
+  # as the control message `msg`, `(:upgrade, params)`, asks. Returns
+  # what `control/2` returns. On failure the actor keeps its version and
+  # fields, and the error has kind `upgrade_failed`.
+  defp upgrade(state, msg) do
+    with {:ok, hash, definition} <- upgrade_target(state) do
+      if hash == state.hash do
+        {{:ok, {nil, {}}}, state}
+      else
+        case turn(state, migrate_run(state, hash, definition, msg), :elixir, :infinity) do
+          {{:ok, nil}, state} ->
+            context = %{state.context | version: hash}
+            :erlang.put(@context, context)
+            {{:ok, {nil, {}}}, %{state | hash: hash, definition: definition, context: context}}
+
+          {{:error, %{"kind" => "upgrade_failed", "message" => message}}, state} ->
+            {{:error, packed({:upgrade_failed, message})}, state}
+
+          {{:error, %{"kind" => kind, "message" => message}}, state} ->
+            {{:error, packed({:upgrade_failed, "the migration raised #{kind}: #{message}"})}, state}
+        end
+      end
+    else
+      {:error, message} -> {{:error, packed({:upgrade_failed, message})}, state}
+    end
+  end
+
+  # Returns `{:ok, hash, definition}` for the registered version of the
+  # running actor's definition name, or `{:error, message}`.
+  defp upgrade_target(state) do
+    name = state.context.name
+    path = Code.fetch(state.hash).path
+
+    with {:runtime, runtime} when runtime != nil <- {:runtime, state.context.runtime},
+         {:ok, hash} <- registered(runtime, path),
+         {:ok, definition} <- Map.fetch(Code.fetch(hash).actors, name) do
+      new = definition.version
+      old = state.definition.version
+
+      if new < old,
+        do: {:error, "#{path}.#{name} has schema version #{new} in the registry, lower than #{old}"},
+        else: {:ok, hash, definition}
+    else
+      {:runtime, nil} -> {:error, "the actor has no runtime, so no registry to upgrade from"}
+      :error -> {:error, "the registered module #{path} no longer defines #{name}"}
+      {:error, message} -> {:error, message}
+    end
+  end
+
+  defp registered(runtime, path) do
+    case Map.fetch(Glebe.Runtime.registry(runtime), path) do
+      {:ok, hash} -> {:ok, hash}
+      :error -> {:error, "no module #{path} is registered"}
+    end
+  catch
+    :exit, _ -> {:error, "the actor's runtime has ended"}
+  end
+
+  # Returns the turn that migrates the actor's fields to `definition`, the
+  # actor of the same name in the module `hash`, and sets them. The turn
+  # returns nil.
+  defp migrate_run(state, hash, definition, msg) do
+    fn ->
+      # The new code isn't the actor's yet. Record it, so a collection pass
+      # during the turn keeps it.
+      turn_code(hash)
+      [params] = args(msg)
+      old = state.definition
+
+      fields =
+        Turn.alloc(&Heap.new_map(&1, Enum.zip(old.field_names, Tuple.to_list(state.fields))))
+
+      # Run the chain one schema version at a time. A step with no
+      # migration passes the map on unchanged.
+      {fields, last_migrated?} =
+        Enum.reduce(old.version..(definition.version - 1)//1, {fields, false}, fn from, {fields, _} ->
+          case Map.fetch(definition.migrations, from) do
+            {:ok, entry} -> {migrate_step(hash, entry, from, fields, params), true}
+            :error -> {fields, false}
+          end
+        end)
+
+      Turn.put_fields(match_fields(hash, definition, fields, last_migrated?))
+      nil
+    end
+  end
+
+  # Runs the migration at `entry`, which starts from schema version `from`,
+  # with the effect built-ins refused. Returns the map it returned.
+  defp migrate_step(hash, entry, from, fields, params) do
+    result =
+      try do
+        :erlang.put(@migrating, true)
+        Code.call(hash, entry, [fields, params])
+      after
+        :erlang.erase(@migrating)
+      end
+
+    case result do
+      {:obj, id} = map ->
+        if Heap.kind(Turn.heap(), id) == :map,
+          do: map,
+          else: raise_error(:upgrade_failed, "the migration from version #{from} returned a list, not a map")
+
+      other ->
+        raise_error(
+          :upgrade_failed,
+          "the migration from version #{from} returned #{Glebe.Ops.show(other, Turn.heap(), limit: 60)}, not a map"
+        )
+    end
+  end
+
+  # Returns the new fields, as a tuple in `definition`'s order, from the
+  # guest map `fields`. A field the map lacks gets its initial value. A
+  # key that names no field fails the upgrade when the last step was a
+  # migration, whose author wrote against the declared fields, and is
+  # dropped otherwise.
+  defp match_fields(hash, definition, {:obj, id}, last_migrated?) do
+    entries = Heap.map_entries(Turn.heap(), id)
+    names = MapSet.new(definition.field_names)
+
+    if last_migrated? do
+      case Enum.find(entries, fn {key, _} -> not MapSet.member?(names, key) end) do
+        nil ->
+          :ok
+
+        {key, _} ->
+          shown = Glebe.Ops.show(key, Turn.heap(), limit: 60)
+          raise_error(:upgrade_failed, "the migration returned the key #{shown}, which names no field")
+      end
+    end
+
+    values = Map.new(entries)
+
+    Enum.zip(definition.field_names, definition.fields)
+    |> Enum.map(fn {name, entry} ->
+      case Map.fetch(values, name) do
+        {:ok, value} -> value
+        :error -> Code.call(hash, entry, [])
+      end
+    end)
+    |> List.to_tuple()
+  end
+
+  @doc false
+  # Returns true while a migration runs in this process, when the effect
+  # built-ins must raise.
+  def migrating?, do: :erlang.get(@migrating) == true
 
   # Changes the actor's limits by `pairs`, up to its ceiling, and returns
   # `{:ok, state}` or `{:error, {kind, message}}`.
@@ -807,7 +968,7 @@ defmodule Glebe.Actor do
 
     case Map.fetch(state.definition.handlers, name) do
       :error ->
-        {:error, {:no_handler, "#{actor} has no handler #{name}"}}
+        {:error, {:no_handler, "#{actor} (version #{short(state.hash)}) has no handler #{name}"}}
 
       {:ok, index} ->
         case elem(Code.fetch(state.hash).entries, index).arity do
@@ -816,10 +977,14 @@ defmodule Glebe.Actor do
 
           expected ->
             {:error,
-             {:no_handler, "#{actor}'s handler #{name} takes #{expected} arguments, not #{arity}"}}
+             {:no_handler,
+              "#{actor}'s handler #{name} (version #{short(state.hash)}) takes #{expected} arguments, not #{arity}"}}
         end
     end
   end
+
+  # Returns the first eight hex digits of the version `hash`.
+  defp short(hash), do: hash |> binary_part(0, 4) |> Base.encode16(case: :lower)
 
   # The functions a turn runs for each kind of message.
 

@@ -10,6 +10,8 @@ defmodule Glebe.Builtins.Impl do
   `internal` until then.
   """
 
+  @effects Glebe.Builtins.effects()
+
   import Glebe.Error, only: [raise_error: 2]
   alias Glebe.{Code, Cost, Heap, Ops, Turn}
   alias Glebe.Builtins.Actors
@@ -19,6 +21,15 @@ defmodule Glebe.Builtins.Impl do
   when `module` is nil, with `args`. The checker has already checked the
   number of arguments for direct calls.
   """
+  def call(nil, name, args) when name in @effects do
+    # The checker refuses these in a migration's own body. Refuse them here
+    # too, for the functions and lambdas a migration calls.
+    if Glebe.Actor.migrating?(),
+      do: raise_error(:upgrade_failed, "a migration can't use #{name}, even through a function it calls")
+
+    global(name, args)
+  end
+
   def call(nil, name, args), do: global(name, args)
   def call("List", name, args), do: list(name, args)
   def call("Map", name, args), do: map(name, args)

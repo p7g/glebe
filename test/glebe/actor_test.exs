@@ -161,15 +161,11 @@ defmodule Glebe.ActorTest do
     test "a message names a handler and passes the rest as arguments" do
       c = start(@counter, "Counter")
 
-      assert Actor.call(c, {:dec, 1}) ==
-               {:error, %{"kind" => "no_handler", "message" => "Counter has no handler dec"}}
+      assert {:error, %{"kind" => "no_handler", "message" => message}} = Actor.call(c, {:dec, 1})
+      assert message =~ ~r/\ACounter \(version [0-9a-f]{8}\) has no handler dec\z/
 
-      assert Actor.call(c, {:inc}) ==
-               {:error,
-                %{
-                  "kind" => "no_handler",
-                  "message" => "Counter's handler inc takes 1 arguments, not 0"
-                }}
+      assert {:error, %{"kind" => "no_handler", "message" => message}} = Actor.call(c, {:inc})
+      assert message =~ ~r/\ACounter's handler inc \(version [0-9a-f]{8}\) takes 1 arguments, not 0\z/
 
       assert kind(Actor.call(c, :inc)) == "type"
       assert kind(Actor.call(c, {"inc", 1})) == "type"

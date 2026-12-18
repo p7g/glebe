@@ -92,6 +92,10 @@ defmodule Glebe.Builtins do
   # references, so it can't use these.
   @effects ~w(spawn spawn_at call send monitor revocable eval exit)
 
+  @doc false
+  # Returns the names of the global functions above.
+  def effects, do: @effects
+
   @doc """
   Returns the arities of the global function `name`, or nil if there is
   none.
