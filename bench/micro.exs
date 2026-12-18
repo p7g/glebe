@@ -1,6 +1,6 @@
 # Measures the interpreter's costs. Run one section, or all:
 #
-#     heavy --budget 20m -- mix run bench/micro.exs [fuel|turns|builtins|collect]
+#     heavy --budget 20m -- mix run bench/micro.exs [fuel|turns|builtins|collect|actors]
 #
 # Each timing is the median of several runs after a warm-up run.
 
@@ -388,14 +388,92 @@ defmodule Bench.Collect do
   end
 end
 
+defmodule Bench.Actors do
+  # Times the actor built-ins from inside a turn, as the time of a loop
+  # of n of them less the time of the same loop doing nothing, and
+  # suggests a price at 10 ns of work per unit of fuel (see Glebe.Cost).
+  alias Glebe.Actor
+
+  @source """
+  actor Echo {
+    on noop() {}
+    on take(xs) {}
+  }
+
+  actor Driver {
+    echo = nil
+
+    on setup() { this.echo = spawn(Echo) }
+    on sync() { call(this.echo, (:noop,)) }
+
+    on base(n) { let e = this.echo; for i in 0..n { e } }
+    on calls(n) { let e = this.echo; for i in 0..n { call(e, (:noop,)) } }
+    on sends(n) { let e = this.echo; for i in 0..n { send(e, (:noop,), nil) } }
+    on spawns(n) { let xs = []; for i in 0..n { List.push(xs, spawn(Echo)) } }
+    on monitors(n) { let e = this.echo; for i in 0..n { monitor(e, (:noop,)) } }
+    on revocables(n) { let e = this.echo; for i in 0..n { revocable(e) } }
+    on messages(xs, n) { let e = this.echo; for i in 0..n { call(e, (:take, xs)) } }
+  }
+  """
+
+  @n 2_000
+  @sizes [0, 1_000, 4_000, 16_000]
+
+  def run do
+    module = Bench.load(@source)
+    limits = %{fuel: 1_000_000_000_000, actors: 1_000_000}
+    {:ok, driver} = Actor.start(module, "Driver", limits)
+    {:ok, nil} = Actor.call(driver, {:setup})
+
+    # Times `message`, then waits for the echo to drain what it queued.
+    time = fn message ->
+      Bench.time(fn ->
+        {:ok, _} = Actor.call(driver, message)
+        {:ok, _} = Actor.call(driver, {:sync})
+      end)
+    end
+
+    sync = time.({:sync})
+    base = time.({:base, @n}) - sync
+    Bench.row(~w(builtin ns_per_op suggested_milli current_milli))
+
+    for {name, table_name} <- [
+          calls: "call",
+          sends: "send",
+          spawns: "spawn",
+          monitors: "monitor",
+          revocables: "revocable"
+        ] do
+      ns = (time.({name, @n}) - sync - base) * 1000 / @n
+      row(table_name, ns)
+    end
+
+    # Fit time per call against the values the message holds.
+    points =
+      for size <- @sizes do
+        xs = Enum.to_list(1..size//1)
+        {size, (time.({:messages, xs, @n}) - sync - base) * 1000 / @n}
+      end
+
+    {slope, _} = Bench.fit(points)
+    row("message", slope)
+  end
+
+  defp row(table_name, ns) do
+    current = Map.get(Glebe.Cost.prices(), table_name)
+    Bench.row([table_name, Bench.round(ns), ceil(ns * 10) * 10, current])
+  end
+end
+
 sections = %{
   "fuel" => &Bench.Fuel.run/0,
   "turns" => &Bench.Turns.run/0,
   "builtins" => fn -> Bench.Builtins.run() end,
-  "collect" => &Bench.Collect.run/0
+  "collect" => &Bench.Collect.run/0,
+  "actors" => &Bench.Actors.run/0
 }
 
-names = if System.argv() == [], do: ~w(fuel turns builtins collect), else: System.argv()
+names = if System.argv() == [], do: ~w(fuel turns builtins collect actors), else: System.argv()
 
 for name <- names do
   IO.puts("\n## #{name}")

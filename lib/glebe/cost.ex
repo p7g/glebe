@@ -16,10 +16,12 @@ defmodule Glebe.Cost do
 
   alias Glebe.Turn
 
-  @version 3
+  @version 4
 
   # Version 3 re-measures version 2's prices after the interpreter's calls
-  # to functions passed to built-ins got faster. Every version sets one unit
+  # to functions passed to built-ins got faster. Version 4 adds measured
+  # prices for acting on other actors, from the actors section of
+  # bench/micro.exs, and leaves the others as they were. Every version sets one unit
   # of fuel to about 10 ns of built-in work, as measured by the builtins
   # section of bench/micro.exs on an Apple M4 Max with OTP 28. Interpreted
   # code gets 4 to 15 ns per unit of fuel there, so a unit of fuel never
@@ -93,17 +95,19 @@ defmodule Glebe.Cost do
     # list, map or box, counted as Glebe.Ops.size/1 counts: the collector
     # walks it once for each place it is stored.
     "store" => 1000,
-    # Prices for acting on other actors. These are estimates until version
-    # 4 measures them, and no recorded program uses them yet.
-    # Per call, send or spawn, besides the message.
-    "call" => 300_000,
-    "send" => 100_000,
-    "spawn" => 500_000,
-    "monitor" => 50_000,
-    "revocable" => 5000,
+    # Per call, send, spawn, monitor or revocable, besides the message.
+    # The time of a call or send includes the turn it causes in the
+    # target, less what the handler's own code costs the target, so a
+    # sender pays for the work its messages make another actor do.
+    "call" => 234_400,
+    "send" => 186_800,
+    "spawn" => 307_000,
+    "monitor" => 76_000,
+    "revocable" => 3600,
     # Per value of a message, its on_error or a call's result, as
-    # Glebe.Value.pack/3 counts them.
-    "message" => 5000
+    # Glebe.Value.pack/3 counts them, including copying it into the
+    # receiver's heap.
+    "message" => 4700
   }
 
   @compare_fuel div(Map.fetch!(@prices, "compare") + 999, 1000)

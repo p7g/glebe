@@ -3,7 +3,7 @@ defmodule Glebe.CostTest do
 
   alias Glebe.TestRun
 
-  # The fuel each program uses with version 3 of the price table. A change
+  # The fuel each program uses with version 4 of the price table. A change
   # to the compiler's charging or to a price changes these, and a
   # deliberate change updates them along with `Glebe.Cost.version/0`.
   @recorded [

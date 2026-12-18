@@ -1,0 +1,84 @@
+// bf.glebe with its tape moved into an actor, so that every tape
+// operation is a call to another actor, as in bf_genserver.ex.
+
+let PLUS = 43
+let MINUS = 45
+let RIGHT = 62
+let LEFT = 60
+let DOT = 46
+let OPEN = 91
+let CLOSE = 93
+
+// Returns the ops of `source`: (:inc, 1 or -1), (:move, 1 or -1),
+// (:print,) and (:loop, ops).
+fn parse(source) {
+  let stack = [[]]
+  for c in String.codes(source) {
+    let ops = stack[-1]
+    if c == PLUS {
+      List.push(ops, (:inc, 1))
+    } else if c == MINUS {
+      List.push(ops, (:inc, -1))
+    } else if c == RIGHT {
+      List.push(ops, (:move, 1))
+    } else if c == LEFT {
+      List.push(ops, (:move, -1))
+    } else if c == DOT {
+      List.push(ops, (:print,))
+    } else if c == OPEN {
+      List.push(stack, [])
+    } else if c == CLOSE {
+      let body = List.pop(stack)
+      List.push(stack[-1], (:loop, body))
+    }
+  }
+  return stack[0]
+}
+
+actor Tape {
+  cells = [0]
+  pos = 0
+
+  on current() {
+    return this.cells[this.pos]
+  }
+
+  on inc(x) {
+    this.cells[this.pos] += x
+  }
+
+  on move(x) {
+    this.pos += x
+    if this.pos == List.len(this.cells) {
+      List.push(this.cells, 0)
+    }
+  }
+}
+
+// Runs `ops` against `tape`. `out` holds the two checksum sums.
+fn run(ops, tape, out) {
+  for op in ops {
+    let kind = op[0]
+    if kind == :inc {
+      call(tape, (:inc, op[1]))
+    } else if kind == :move {
+      call(tape, (:move, op[1]))
+    } else if kind == :print {
+      out[0] = (out[0] + call(tape, (:current,))) % 255
+      out[1] = (out[1] + out[0]) % 255
+    } else {
+      let body = op[1]
+      while call(tape, (:current,)) != 0 {
+        run(body, tape, out)
+      }
+    }
+  }
+}
+
+actor Interpreter {
+  on run(source) {
+    let out = [0, 0]
+    run(parse(source), spawn(Tape), out)
+    return out[1] * 256 + out[0]
+  }
+}
