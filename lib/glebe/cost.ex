@@ -16,9 +16,9 @@ defmodule Glebe.Cost do
 
   alias Glebe.Turn
 
-  @version 1
+  @version 2
 
-  # Version 1 sets one unit of fuel to about 10 ns of built-in work, as
+  # Version 2 adds compare, key and store to version 1. Both set one unit of fuel to about 10 ns of built-in work, as
   # measured by the builtins section of bench/micro.exs on an Apple M4 Max
   # with OTP 28. Interpreted code gets 8 to 18 ns per unit of fuel
   # there, so a unit of fuel never buys much more time in a built-in than in
@@ -83,11 +83,16 @@ defmodule Glebe.Cost do
     # time, so it rounds up to whole fuel.
     "compare" => 2000,
     # Per tuple element of a map key normalized.
-    "key" => 2000
+    "key" => 2000,
+    # Per element of a tuple, or of a function's captures, stored in a
+    # list, map or box, counted as Glebe.Ops.size/1 counts: the collector
+    # walks it once for each place it is stored.
+    "store" => 1000
   }
 
   @compare_fuel div(Map.fetch!(@prices, "compare") + 999, 1000)
   @key_fuel div(Map.fetch!(@prices, "key") + 999, 1000)
+  @store_milli Map.fetch!(@prices, "store")
 
   @doc "Returns the version of the price table."
   def version, do: @version
@@ -119,4 +124,10 @@ defmodule Glebe.Cost do
   key. Pass it as the `charge` of `Glebe.Heap.key/2` and the map functions.
   """
   def charge_key(units), do: Turn.charge(units * @key_fuel)
+
+  @doc """
+  Charges the running turn for storing tuples and functions of total size
+  `units`, as `charge("store", units)` does without looking up the price.
+  """
+  def charge_store(units), do: Turn.charge(div(units * @store_milli + 999, 1000))
 end

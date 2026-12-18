@@ -29,7 +29,12 @@ defmodule Glebe.Heap do
   # `kept` the size that collection traced. Both count one per object plus
   # one per element or entry, because that is what tracing walks: a map
   # with a million entries is one object but a million steps to trace.
-  defstruct objects: %{}, next: 0, allocated: 0, kept: 0
+  #
+  # `stored` counts the sizes (see `Glebe.Ops.size/1`) of the tuples and
+  # functions stored in objects, and only grows. Tracing walks a stored
+  # tuple once for each place it is stored, so `Glebe.Turn` charges fuel
+  # for each increase, and `allocated` counts it too.
+  defstruct objects: %{}, next: 0, allocated: 0, kept: 0, stored: 0
 
   @type t :: %__MODULE__{}
   @type id :: non_neg_integer
@@ -48,8 +53,11 @@ defmodule Glebe.Heap do
   # Lists
 
   @doc "Allocates a list holding `items`, and returns its value."
-  def new_list(heap, items),
-    do: alloc(heap, {:list, :array.from_list(items, nil)}, 1 + length(items))
+  def new_list(heap, items) do
+    heap
+    |> store(items)
+    |> alloc({:list, :array.from_list(items, nil)}, 1 + length(items))
+  end
 
   @doc "Returns the number of elements in the list `id`."
   def list_size(heap, id), do: :array.size(list(heap, id))
@@ -71,13 +79,16 @@ defmodule Glebe.Heap do
   def list_set(heap, id, index, value) do
     array = list(heap, id)
     i = index!(index, :array.size(array), "list")
-    put(heap, id, {:list, :array.set(i, value, array)})
+    heap |> store_one(value) |> put(id, {:list, :array.set(i, value, array)})
   end
 
   @doc "Appends `value` to the list `id`."
   def list_push(heap, id, value) do
     array = list(heap, id)
-    heap = put(heap, id, {:list, :array.set(:array.size(array), value, array)})
+
+    heap =
+      heap |> store_one(value) |> put(id, {:list, :array.set(:array.size(array), value, array)})
+
     %{heap | allocated: heap.allocated + 1}
   end
 
@@ -96,7 +107,7 @@ defmodule Glebe.Heap do
   list sees the change. Counts the new elements as allocated.
   """
   def list_replace(heap, id, items) do
-    heap = put(heap, id, {:list, :array.from_list(items, nil)})
+    heap = heap |> store(items) |> put(id, {:list, :array.from_list(items, nil)})
     %{heap | allocated: heap.allocated + length(items)}
   end
 
@@ -136,7 +147,9 @@ defmodule Glebe.Heap do
     {entries, next} =
       Enum.reduce(pairs, {%{}, 0}, fn {k, v}, acc -> insert(acc, k, v, charge) end)
 
-    alloc(heap, {:map, entries, next}, 1 + Kernel.map_size(entries))
+    heap
+    |> store(Enum.map(pairs, &elem(&1, 1)))
+    |> alloc({:map, entries, next}, 1 + Kernel.map_size(entries))
   end
 
   @doc "Returns the number of entries in the map `id`."
@@ -176,7 +189,7 @@ defmodule Glebe.Heap do
     {:map, entries, next} = Map.fetch!(heap.objects, id)
     size = Kernel.map_size(entries)
     {entries, next} = insert({entries, next}, key, value, charge)
-    heap = put(heap, id, {:map, entries, next})
+    heap = heap |> store_one(value) |> put(id, {:map, entries, next})
     %{heap | allocated: heap.allocated + Kernel.map_size(entries) - size}
   end
 
@@ -225,14 +238,14 @@ defmodule Glebe.Heap do
     if key == Float.round(key), do: trunc(key), else: key
   end
 
-  def key({:tup, items}, charge) do
+  def key({:tup, items, size}, charge) do
     normalized =
       Enum.map(Tuple.to_list(items), fn item ->
         if charge, do: charge.(1)
         key(item, charge)
       end)
 
-    {:tup, List.to_tuple(normalized)}
+    {:tup, List.to_tuple(normalized), size}
   end
 
   def key({:obj, _}, _charge),
@@ -258,7 +271,7 @@ defmodule Glebe.Heap do
   # Boxes
 
   @doc "Allocates a box holding `value`, and returns its value."
-  def new_box(heap, value), do: alloc(heap, {:box, value}, 1)
+  def new_box(heap, value), do: heap |> store_one(value) |> alloc({:box, value}, 1)
 
   @doc "Returns the value in the box `id`."
   def box_get(heap, id) do
@@ -267,7 +280,7 @@ defmodule Glebe.Heap do
   end
 
   @doc "Sets the value in the box `id`."
-  def box_set(heap, id, value), do: put(heap, id, {:box, value})
+  def box_set(heap, id, value), do: heap |> store_one(value) |> put(id, {:box, value})
 
   # ---------------------------------------------------------------------
   # Collection
@@ -312,9 +325,18 @@ defmodule Glebe.Heap do
     end
   end
 
+  # Count each tuple element walked, so `kept` covers tracing tuples. A
+  # tuple's size is capped, and each place a tuple is stored counts its size
+  # as allocated, so each collection still costs about as much as the
+  # allocation since the one before.
+  defp mark({:tup, elements, _}, objects, acc) do
+    elements |> Tuple.to_list() |> Enum.reduce(acc, &mark(&1, objects, step(&2)))
+  end
+
+  defp mark({:fn, _, _, captures}, objects, acc), do: mark(captures, objects, acc)
+
   defp mark(value, objects, acc) when is_tuple(value) do
-    # Tuples, functions and anything else compound may hold objects, such
-    # as a function's captured boxes, so search their elements.
+    # Search anything else compound for objects too.
     value |> Tuple.to_list() |> Enum.reduce(acc, &mark(&1, objects, &2))
   end
 
@@ -323,6 +345,22 @@ defmodule Glebe.Heap do
   defp step({live, traced}), do: {live, traced + 1}
 
   # ---------------------------------------------------------------------
+
+  # Counts the sizes of the tuples and functions among `values`, which are
+  # being stored in an object.
+  defp store(heap, values) do
+    case Enum.reduce(values, 0, fn v, acc -> acc + Glebe.Ops.size(v) end) do
+      0 -> heap
+      n -> %{heap | stored: heap.stored + n, allocated: heap.allocated + n}
+    end
+  end
+
+  defp store_one(heap, value) do
+    case Glebe.Ops.size(value) do
+      0 -> heap
+      n -> %{heap | stored: heap.stored + n, allocated: heap.allocated + n}
+    end
+  end
 
   defp alloc(heap, contents, size) do
     id = heap.next

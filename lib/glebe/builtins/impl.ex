@@ -87,7 +87,7 @@ defmodule Glebe.Builtins.Impl do
   defp type(v) when is_float(v), do: "float"
   defp type(v) when is_binary(v), do: "string"
   defp type({:sym, _}), do: "symbol"
-  defp type({:tup, _}), do: "tuple"
+  defp type({:tup, _, _}), do: "tuple"
   defp type({:range, _, _, _}), do: "range"
   defp type({:obj, id}), do: Atom.to_string(Heap.kind(Turn.heap(), id))
   defp type({:def, _, _}), do: "definition"
@@ -132,10 +132,10 @@ defmodule Glebe.Builtins.Impl do
     end
   end
 
-  defp copy({:tup, elements}, seen) do
+  defp copy({:tup, elements, size}, seen) do
     Cost.charge("copy", tuple_size(elements))
     {items, seen} = Enum.map_reduce(Tuple.to_list(elements), seen, &copy/2)
-    {{:tup, List.to_tuple(items)}, seen}
+    {{:tup, List.to_tuple(items), size}, seen}
   end
 
   defp copy(v, seen), do: {v, seen}
@@ -280,7 +280,7 @@ defmodule Glebe.Builtins.Impl do
   defp list("enumerate", [l]) do
     charged_items(l, "List.enumerate")
     |> Enum.with_index()
-    |> Enum.map(fn {item, i} -> {:tup, {i, item}} end)
+    |> Enum.map(fn {item, i} -> Ops.tuple_of({i, item}) end)
     |> new_list()
   end
 
@@ -310,7 +310,7 @@ defmodule Glebe.Builtins.Impl do
   defp map("values", [m]), do: new_list(Enum.map(entries(m, "Map.values"), &elem(&1, 1)))
 
   defp map("items", [m]),
-    do: new_list(Enum.map(entries(m, "Map.items"), fn {k, v} -> {:tup, {k, v}} end))
+    do: new_list(Enum.map(entries(m, "Map.items"), fn {k, v} -> Ops.tuple_of({k, v}) end))
 
   defp map("len", [m]), do: Heap.map_size(Turn.heap(), map!(m, "Map.len"))
   defp map("is_empty", [m]), do: Heap.map_size(Turn.heap(), map!(m, "Map.is_empty")) == 0
@@ -470,7 +470,7 @@ defmodule Glebe.Builtins.Impl do
 
   defp map!(v, name), do: type_error(name, "a map", v)
 
-  defp tuple!({:tup, elements}, _name), do: elements
+  defp tuple!({:tup, elements, _}, _name), do: elements
   defp tuple!(v, name), do: type_error(name, "a tuple", v)
 
   defp string!(s, _name) when is_binary(s), do: s

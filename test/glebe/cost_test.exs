@@ -3,7 +3,7 @@ defmodule Glebe.CostTest do
 
   alias Glebe.TestRun
 
-  # The fuel each program uses with version 1 of the price table. A change
+  # The fuel each program uses with version 2 of the price table. A change
   # to the compiler's charging or to a price changes these, and a
   # deliberate change updates them along with `Glebe.Cost.version/0`.
   @recorded [
@@ -17,7 +17,7 @@ defmodule Glebe.CostTest do
     {"strings",
      ~s|let s = String.repeat("ab ", 300)\nreturn List.join(String.split(s, " "), "-")|, 914},
     {"maps", "let m = {}\nfor i in 0..200 { m[i] = i * i }\nreturn List.len(Map.keys(m))", 2772},
-    {"inspect", "return inspect([1, (2, \"three\"), {\"four\": [5]}])", 108}
+    {"inspect", "return inspect([1, (2, \"three\"), {\"four\": [5]}])", 110}
   ]
 
   describe "recorded fuel" do
@@ -118,28 +118,29 @@ defmodule Glebe.CostTest do
   end
 
   describe "comparisons charge for what they walk" do
-    # Two tuples built apart, each holding the one before it twice, so each
-    # has 2^40 leaves in 41 tuples.
-    @shared "let t = (1,)\nlet u = (1,)\nfor i in 0..40 { t = (t, t)\nu = (u, u) }\n"
+    # Two tuples built apart, each holding the one before it twice, ten
+    # times over: 11 tuples, and a size of 3,070, under the cap of 4,096.
+    # Walking either visits 3,070 elements, at 2 fuel each.
+    @shared "let t = (1,)\nlet u = (1,)\nfor i in 0..10 { t = (t, t)\nu = (u, u) }\n"
 
     test "== on shared tuples runs out of fuel" do
       assert {:error, %{"kind" => "fuel"}} =
-               TestRun.call(source(@shared <> "return t == u"), "main", [], 100_000)
+               TestRun.call(source(@shared <> "return t == u"), "main", [], 5_000)
     end
 
     test "is on shared tuples runs out of fuel" do
       assert {:error, %{"kind" => "fuel"}} =
-               TestRun.call(source(@shared <> "return t is u"), "main", [], 100_000)
+               TestRun.call(source(@shared <> "return t is u"), "main", [], 5_000)
     end
 
     test "ordering shared tuples runs out of fuel" do
       body = @shared <> "return (t, 1) < (u, 2)"
-      assert {:error, %{"kind" => "fuel"}} = TestRun.call(source(body), "main", [], 100_000)
+      assert {:error, %{"kind" => "fuel"}} = TestRun.call(source(body), "main", [], 5_000)
     end
 
     test "a shared tuple as a map key runs out of fuel" do
       body = @shared <> "let m = {}\nm[t] = 1"
-      assert {:error, %{"kind" => "fuel"}} = TestRun.call(source(body), "main", [], 100_000)
+      assert {:error, %{"kind" => "fuel"}} = TestRun.call(source(body), "main", [], 5_000)
     end
 
     test "comparing lists costs a unit per pair of elements" do
@@ -161,6 +162,34 @@ defmodule Glebe.CostTest do
       {:ok, true, symbols} = TestRun.fuel(source("return :a == :a"), "main")
       {:ok, true, strings} = TestRun.fuel(source(~s|return "a" == "a"|), "main")
       assert numbers == symbols and symbols == strings
+    end
+  end
+
+  describe "tuples hold at most 4,096 elements" do
+    test "a tuple that would pass the cap raises bad_value" do
+      body = "let t = (1,)\nfor i in 0..40 { t = (t, t) }"
+      assert {:error, %{"kind" => "bad_value"}} = TestRun.call(source(body), "main")
+    end
+
+    test "a tuple from Elixir past the cap has no Glebe equivalent" do
+      big = Enum.reduce(1..11, {1}, fn _, t -> {t, t} end)
+
+      assert {:error, %{"kind" => "bad_value"}} =
+               TestRun.call("fn main(x) { return 1 }", "main", [big])
+    end
+
+    test "storing a tuple charges for its size" do
+      base = "let t = (1,)\nfor i in 0..10 { t = (t, t) }\nlet xs = []\n"
+      {:ok, nil, stored} = TestRun.fuel(source(base <> "List.push(xs, t)\nreturn nil"), "main")
+      {:ok, nil, plain} = TestRun.fuel(source(base <> "List.push(xs, 1)\nreturn nil"), "main")
+      assert stored - plain == Glebe.Cost.price("store", 3070)
+    end
+
+    test "a constant past the cap is a check error" do
+      constants = Enum.map_join(1..11, "\n", fn i -> "let C#{i} = (C#{i - 1}, C#{i - 1})" end)
+      source = "let C0 = (1,)\n#{constants}\nfn main() { return C11 == C11 }"
+      assert {:error, [error]} = Glebe.load(%{"main" => source})
+      assert error.message =~ "bad_value"
     end
   end
 

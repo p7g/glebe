@@ -41,7 +41,7 @@ defmodule Glebe.Value do
     ArgumentError -> %Symbol{name: name}
   end
 
-  defp out({:tup, elements}, heap, path) do
+  defp out({:tup, elements, _}, heap, path) do
     elements |> Tuple.to_list() |> Enum.map(&out(&1, heap, path)) |> List.to_tuple()
   end
 
@@ -102,7 +102,7 @@ defmodule Glebe.Value do
 
   def from_elixir(term, heap) when is_tuple(term) do
     {items, heap} = all(Tuple.to_list(term), heap)
-    {{:tup, List.to_tuple(items)}, heap}
+    {Glebe.Ops.tuple(items), heap}
   end
 
   def from_elixir(term, heap) when is_list(term) do

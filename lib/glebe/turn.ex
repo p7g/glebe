@@ -89,9 +89,13 @@ defmodule Glebe.Turn do
   @doc "Returns the current turn's heap."
   def heap, do: :erlang.get(@heap)
 
-  @doc "Replaces the current turn's heap."
+  @doc """
+  Replaces the current turn's heap, and charges for the tuples and
+  functions stored since the heap it replaces (see `Glebe.Heap`).
+  """
   def put_heap(heap) do
-    :erlang.put(@heap, heap)
+    old = :erlang.put(@heap, heap)
+    if heap.stored != old.stored, do: Glebe.Cost.charge_store(heap.stored - old.stored)
     :ok
   end
 

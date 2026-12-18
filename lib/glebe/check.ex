@@ -653,7 +653,7 @@ defmodule Glebe.Check do
 
   defp value_of({:tuple, _, items}, env, heap) do
     with {:ok, values, heap} <- values_of(items, env, heap),
-         do: {:ok, {:tup, List.to_tuple(values)}, heap}
+         do: {:ok, Ops.tuple(values), heap}
   end
 
   defp value_of({:list, _, items}, env, heap) do

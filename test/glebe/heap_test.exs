@@ -38,8 +38,8 @@ defmodule Glebe.HeapTest do
   end
 
   test "whole-number floats match integers as keys, inside tuples too" do
-    {{:obj, id}, heap} = Heap.new_map(Heap.new(), [{{:tup, {1, 2.0}}, :v}])
-    assert Heap.map_fetch(heap, id, {:tup, {1.0, 2}}) == {:ok, :v}
+    {{:obj, id}, heap} = Heap.new_map(Heap.new(), [{{:tup, {1, 2.0}, 2}, :v}])
+    assert Heap.map_fetch(heap, id, {:tup, {1.0, 2}, 2}) == {:ok, :v}
     assert Heap.map_fetch(heap, id, 1.5) == :error
   end
 
@@ -47,7 +47,7 @@ defmodule Glebe.HeapTest do
     {list, heap} = Heap.new_list(Heap.new(), [])
     {{:obj, id}, heap} = Heap.new_map(heap, [])
 
-    assert run(fn -> Heap.map_put(heap, id, {:tup, {1, list}}, 1) end) ==
+    assert run(fn -> Heap.map_put(heap, id, {:tup, {1, list}, 2}, 1) end) ==
              {:error, :bad_key, "a list or map can't be a map key, because it can change"}
   end
 
@@ -55,17 +55,17 @@ defmodule Glebe.HeapTest do
     heap = Heap.new()
     {garbage, heap} = Heap.new_list(heap, [1])
     {inner, heap} = Heap.new_list(heap, [2])
-    {map, heap} = Heap.new_map(heap, [{"k", {:tup, {inner}}}])
+    {map, heap} = Heap.new_map(heap, [{"k", {:tup, {inner}, 1}}])
     {box, heap} = Heap.new_box(heap, map)
     {:obj, box_id} = box
 
-    heap = Heap.collect(heap, [{:fn, "v", 0, {box}}])
+    heap = Heap.collect(heap, [{:fn, "v", 0, {:tup, {box}, 1}}])
     assert Map.keys(heap.objects) |> Enum.sort() == [1, 2, 3]
     refute Map.has_key?(heap.objects, elem(garbage, 1))
     assert Heap.box_get(heap, box_id) == map
 
-    # Three objects, one list element and one map entry.
-    assert heap.kept == 5 and heap.allocated == 0
+    # Three objects, one list element, one map entry and two tuple elements.
+    assert heap.kept == 7 and heap.allocated == 0
   end
 
   test "collect? waits until allocation outgrows what the last collection traced" do

@@ -8,10 +8,12 @@ defmodule Glebe.Ops do
 
     * an integer, a float, a string (a binary), `true`, `false` or `nil`;
     * a symbol, `{:sym, name}`, with `name` a binary;
-    * a tuple, `{:tup, elements}`, with `elements` an Elixir tuple;
+    * a tuple, `{:tup, elements, size}`, with `elements` an Elixir tuple
+      and `size` as `size/1` returns, built with `tuple/1`;
     * a list or map, `{:obj, id}`, whose contents are in a `Glebe.Heap`;
     * a range, `{:range, from, to, inclusive?}`, with integer ends;
-    * a function, `{:fn, ...}`, an actor definition, `{:def, ...}`, or any
+    * a function, `{:fn, hash, index, captures}`, with `captures` a tuple
+      value of the values it captured; an actor definition, `{:def, ...}`; or any
       other term, which is equal only to itself and counts as true.
 
   Functions that read lists or maps take the heap that holds them. Errors
@@ -32,6 +34,49 @@ defmodule Glebe.Ops do
   @int_limit Bitwise.bsl(1, @int_bits)
   # The largest integer the 64-bit BEAM holds without a bignum.
   @small_max Bitwise.bsl(1, 59) - 1
+
+  # A tuple holds at most this many elements, counting those of the tuples
+  # and functions inside it. A tuple can hold another twice, so without a
+  # cap forty steps build one with 2^40 leaves, and walks outside a turn,
+  # such as the collector's, could never finish.
+  @max_tuple 4096
+
+  @doc """
+  Returns a tuple value holding `items`, an Elixir list. Raises
+  `bad_value` when its size passes 4,096.
+  """
+  def tuple(items), do: checked({:tup, List.to_tuple(items), sizes(items, 0)})
+
+  @doc """
+  Returns a tuple value holding the elements of `elements`, an Elixir
+  tuple of one to three values, as `tuple/1` does without building a list.
+  """
+  def tuple_of({a} = t), do: checked({:tup, t, 1 + size(a)})
+  def tuple_of({a, b} = t), do: checked({:tup, t, 2 + size(a) + size(b)})
+  def tuple_of({a, b, c} = t), do: checked({:tup, t, 3 + size(a) + size(b) + size(c)})
+
+  # Returns the number of items plus their sizes.
+  defp sizes([item | items], acc), do: sizes(items, acc + 1 + size(item))
+  defp sizes([], acc), do: acc
+
+  defp checked({:tup, _, size} = tuple) when size <= @max_tuple, do: tuple
+
+  defp checked(_tuple) do
+    raise_error(
+      :bad_value,
+      "a tuple can hold at most #{@max_tuple} elements, counting those of the tuples and functions inside it"
+    )
+  end
+
+  @doc """
+  Returns the number of elements walking `value` visits: for a tuple, its
+  elements plus the sizes of the tuples and functions among them; for a
+  function, the size of its captures; 0 for anything else. Takes constant
+  time.
+  """
+  def size({:tup, _, size}), do: size
+  def size({:fn, _, _, {:tup, _, size}}), do: size
+  def size(_value), do: 0
 
   @doc "Returns the most bits an integer may hold, besides its sign."
   def int_bits, do: @int_bits
@@ -91,7 +136,7 @@ defmodule Glebe.Ops do
   """
   def truthy?(value, _heap) when value in [false, nil, ""], do: false
   def truthy?(value, _heap) when is_number(value), do: value != 0
-  def truthy?({:tup, elements}, _heap), do: tuple_size(elements) > 0
+  def truthy?({:tup, elements, _}, _heap), do: tuple_size(elements) > 0
   def truthy?({:range, from, to, true}, _heap), do: from <= to
   def truthy?({:range, from, to, false}, _heap), do: from < to
 
@@ -136,7 +181,7 @@ defmodule Glebe.Ops do
     a == b
   end
 
-  defp eq({:tup, xs}, {:tup, ys}, heap, seen, charge) do
+  defp eq({:tup, xs, _}, {:tup, ys, _}, heap, seen, charge) do
     tuple_size(xs) == tuple_size(ys) and
       all_eq?(Tuple.to_list(xs), Tuple.to_list(ys), heap, seen, charge)
   end
@@ -196,12 +241,11 @@ defmodule Glebe.Ops do
   # built apart are compared in full, which is exponential in the depth of
   # a tuple that holds itself twice. Walk tuples and captures here so each
   # step is paid.
-  def same?({:tup, xs}, {:tup, ys}, charge) do
+  def same?({:tup, xs, _}, {:tup, ys, _}, charge) do
     tuple_size(xs) == tuple_size(ys) and all_same?(Tuple.to_list(xs), Tuple.to_list(ys), charge)
   end
 
-  def same?({:fn, hash, index, xs}, {:fn, hash, index, ys}, charge),
-    do: same?({:tup, xs}, {:tup, ys}, charge)
+  def same?({:fn, hash, index, xs}, {:fn, hash, index, ys}, charge), do: same?(xs, ys, charge)
 
   def same?({:fn, _, _, _}, {:fn, _, _, _}, _charge), do: false
 
@@ -249,7 +293,7 @@ defmodule Glebe.Ops do
     order(a, b, op, heap)
   end
 
-  def compare(op, {:tup, xs}, {:tup, ys}, heap, charge),
+  def compare(op, {:tup, xs, _}, {:tup, ys, _}, heap, charge),
     do: compare_items(op, Tuple.to_list(xs), Tuple.to_list(ys), heap, charge)
 
   def compare(op, a, b, heap, _charge) do
@@ -309,14 +353,14 @@ defmodule Glebe.Ops do
   defp show({:range, a, b, true}, _heap, _seen, state), do: emit("#{a}..=#{b}", state)
   defp show({:range, a, b, false}, _heap, _seen, state), do: emit("#{a}..#{b}", state)
 
-  defp show({:tup, {one}}, heap, seen, state) do
+  defp show({:tup, {one}, _}, heap, seen, state) do
     {open, state} = emit("(", state)
     {inner, state} = show(one, heap, seen, state)
     {close, state} = emit(",)", state)
     {[open, inner, close], state}
   end
 
-  defp show({:tup, elements}, heap, seen, state) do
+  defp show({:tup, elements, _}, heap, seen, state) do
     show_all(Tuple.to_list(elements), "(", ")", state, &show(&1, heap, seen, &2))
   end
 
@@ -408,7 +452,7 @@ defmodule Glebe.Ops do
   def describe(value, _heap) when is_boolean(value), do: "a boolean"
   def describe(nil, _heap), do: "nil"
   def describe({:sym, _}, _heap), do: "a symbol"
-  def describe({:tup, _}, _heap), do: "a tuple"
+  def describe({:tup, _, _}, _heap), do: "a tuple"
   def describe({:range, _, _, _}, _heap), do: "a range"
   def describe({:obj, id}, heap), do: "a #{Heap.kind(heap, id)}"
   def describe({:def, _, _}, _heap), do: "an actor definition"

@@ -4,7 +4,8 @@ defmodule Glebe.Code do
 
   A compiled module is stored under its version hash in `:persistent_term`,
   so any process can call it without copying it. Function values name
-  their code by hash and index, `{:fn, hash, index, captures}`, so they
+  their code by hash and index, `{:fn, hash, index, captures}` with
+  `captures` a tuple value, so they
   stay valid in any process that has the module loaded.
   """
 
@@ -63,7 +64,7 @@ defmodule Glebe.Code do
   def fetch(hash), do: :persistent_term.get({__MODULE__, hash})
 
   @doc "Calls entry `index` of the module `hash` with `args`."
-  def call(hash, index, args), do: invoke(elem(fetch(hash).entries, index), args, {})
+  def call(hash, index, args), do: invoke(elem(fetch(hash).entries, index), args, {:tup, {}, 0})
 
   @doc """
   Calls the function value `f` with `args`. Raises `type` when `f` isn't a
@@ -95,7 +96,7 @@ defmodule Glebe.Code do
     do: raise_error(:type, "#{Ops.describe(value, Turn.heap())} can't be called")
 
   @doc """
-  Runs `entry` with `args` and a lambda's `captures`, and returns its
+  Runs `entry` with `args` and a lambda's `captures`, a tuple value, and returns its
   result, or nil when its body ends without `return`.
   """
   def invoke(%Entry{} = entry, args, captures) do
@@ -103,7 +104,7 @@ defmodule Glebe.Code do
 
     frame =
       entry.captures
-      |> Enum.zip(Tuple.to_list(captures))
+      |> Enum.zip(Tuple.to_list(elem(captures, 1)))
       |> Enum.reduce(frame, fn {id, box}, frame -> put_elem(frame, id, box) end)
 
     frame =

@@ -14,7 +14,7 @@ defmodule Glebe.OpsTest do
   defp op(op, a, b, heap \\ Heap.new()), do: run(fn -> Ops.binary(op, a, b, heap) end)
 
   defp sym(name), do: {:sym, name}
-  defp tup(items), do: {:tup, List.to_tuple(items)}
+  defp tup(items), do: Ops.tuple(items)
 
   test "arithmetic on integers keeps integers, except /" do
     assert op(:+, 2, 3) == 5
@@ -110,7 +110,16 @@ defmodule Glebe.OpsTest do
       refute Ops.truthy?(v, heap), inspect(v)
     end
 
-    for v <- [true, 1, -0.5, " ", sym("a"), full, {:range, 1, 1, true}, {:fn, nil, 0, {}}] do
+    for v <- [
+          true,
+          1,
+          -0.5,
+          " ",
+          sym("a"),
+          full,
+          {:range, 1, 1, true},
+          {:fn, nil, 0, {:tup, {}, 0}}
+        ] do
       assert Ops.truthy?(v, heap), inspect(v)
     end
 

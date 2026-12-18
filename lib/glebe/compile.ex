@@ -505,7 +505,7 @@ defmodule Glebe.Compile do
     end
   end
 
-  defp iteration({:tup, elements}), do: Tuple.to_list(elements)
+  defp iteration({:tup, elements, _}), do: Tuple.to_list(elements)
   defp iteration({:range, from, to, true}), do: from..to//1
   defp iteration({:range, from, to, false}), do: from..(to - 1)//1
 
@@ -543,7 +543,7 @@ defmodule Glebe.Compile do
     end
   end
 
-  defp elements({:tup, elements}), do: Tuple.to_list(elements)
+  defp elements({:tup, elements, _}), do: Tuple.to_list(elements)
 
   defp elements({:obj, id} = value) do
     heap = Turn.heap()
@@ -641,7 +641,7 @@ defmodule Glebe.Compile do
     end
   end
 
-  defp get({:tup, elements}, key),
+  defp get({:tup, elements, _}, key),
     do: elem(elements, Heap.index!(key, tuple_size(elements), "tuple"))
 
   defp get(container, _key), do: not_indexable(container)
@@ -659,7 +659,7 @@ defmodule Glebe.Compile do
     Turn.put_heap(heap)
   end
 
-  defp set({:tup, _}, _key, _value), do: raise_error(:type, "a tuple can't change")
+  defp set({:tup, _, _}, _key, _value), do: raise_error(:type, "a tuple can't change")
   defp set(container, _key, _value), do: not_indexable(container)
 
   defp not_indexable(value),
@@ -690,7 +690,7 @@ defmodule Glebe.Compile do
 
   defp expr({:fn_ref, _, path, name}, ctx) do
     layout = ctx.layouts[path]
-    value = {:fn, layout.module.hash, layout.functions[name], {}}
+    value = {:fn, layout.module.hash, layout.functions[name], {:tup, {}, 0}}
     fn _frame -> value end
   end
 
@@ -701,7 +701,7 @@ defmodule Glebe.Compile do
   end
 
   defp expr({:helper, _, name}, ctx) do
-    value = {:fn, ctx.hash, ctx.actor.helpers[name], {}}
+    value = {:fn, ctx.hash, ctx.actor.helpers[name], {:tup, {}, 0}}
     fn _frame -> value end
   end
 
@@ -712,7 +712,14 @@ defmodule Glebe.Compile do
 
   defp expr({:tuple, _, items}, ctx) do
     items = Enum.map(items, &expr(&1, ctx))
-    fn frame -> {:tup, items |> Enum.map(& &1.(frame)) |> List.to_tuple()} end
+    # Build tuples of up to three elements without a list, since pairs
+    # are common.
+    case items do
+      [a] -> fn frame -> Ops.tuple_of({a.(frame)}) end
+      [a, b] -> fn frame -> Ops.tuple_of({a.(frame), b.(frame)}) end
+      [a, b, c] -> fn frame -> Ops.tuple_of({a.(frame), b.(frame), c.(frame)}) end
+      _ -> fn frame -> Ops.tuple(Enum.map(items, & &1.(frame))) end
+    end
   end
 
   defp expr({:list, _, items}, ctx) do
@@ -833,7 +840,7 @@ defmodule Glebe.Compile do
   defp expr({:fn, pos, _, _, captures}, ctx) do
     hash = ctx.hash
     index = ctx.layout.lambdas[pos]
-    fn frame -> {:fn, hash, index, captures |> Enum.map(&elem(frame, &1)) |> List.to_tuple()} end
+    fn frame -> {:fn, hash, index, Ops.tuple(Enum.map(captures, &elem(frame, &1)))} end
   end
 
   # Returns a function from a frame and the argument values to the result.
