@@ -124,7 +124,8 @@ defmodule Glebe.Compile do
           field_names: Enum.map(actor.fields, & &1.name),
           helpers: helpers,
           handlers: handlers,
-          migrations: migrations
+          migrations: migrations,
+          description: description(module.name, actor)
         }
 
         {sources, Map.put(actors, actor.name, definition)}
@@ -151,6 +152,25 @@ defmodule Glebe.Compile do
       functions: names.functions,
       actors: actors,
       lambdas: lambda_index
+    }
+  end
+
+  # Returns what `describe` returns for `actor`, as Elixir terms. A
+  # handler whose name starts with an underscore is left out; it can
+  # still be called.
+  defp description(path, actor) do
+    %{
+      "name" => actor.name,
+      "module" => path,
+      "doc" => actor.doc,
+      "handlers" =>
+        for handler <- actor.handlers, not String.starts_with?(handler.name, "_") do
+          %{
+            "name" => handler.name,
+            "params" => Enum.map(handler.params, &handler.locals[&1]),
+            "doc" => handler.doc
+          }
+        end
     }
   end
 

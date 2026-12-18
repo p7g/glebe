@@ -33,6 +33,24 @@ defmodule Glebe.Clock do
   def init(opts), do: {:ok, %{max: Keyword.get(opts, :max, Actor.defaults().message)}}
 
   @impl Native
+  def describe do
+    %{
+      "name" => "Clock",
+      "doc" => "Tells the time and sends messages later. The module glebe/clock wraps these messages.",
+      "handlers" => [
+        %{"name" => "now", "params" => [], "doc" => "Returns the seconds since the Unix epoch, as a float."},
+        %{
+          "name" => "after",
+          "params" => ["seconds", "target", "msg", "on_error"],
+          "doc" =>
+            "Sends `msg` to `target` once `seconds` have passed, as if `target` had sent it " <>
+              "to itself. A failure brings `on_error` back to `target`."
+        }
+      ]
+    }
+  end
+
+  @impl Native
   def handle_message({:now}, _from, state) do
     {:reply, System.os_time(:microsecond) / 1_000_000, state}
   end

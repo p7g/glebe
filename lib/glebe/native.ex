@@ -84,7 +84,35 @@ defmodule Glebe.Native do
   """
   @callback handle_info(message :: term(), state :: term()) :: {:noreply, term()}
 
-  @optional_callbacks handle_info: 2
+  @doc """
+  Returns what `describe` returns for this actor: a map with the string
+  keys `"name"`, `"doc"` and `"handlers"`, a list of maps with `"name"`,
+  `"params"` and `"doc"`, as `Glebe.Describe` lays out. Missing keys get
+  defaults. Without it, `describe` gives the module's last name and no
+  handlers. It runs in the process that calls `describe`, not in the
+  actor's.
+  """
+  @callback describe() :: map()
+
+  @optional_callbacks handle_info: 2, describe: 0
+
+  @doc false
+  # Returns `module`'s description, with defaults for what it leaves out.
+  def description(module) do
+    own = if function_exported?(module, :describe, 0), do: module.describe(), else: %{}
+
+    handlers =
+      for handler <- Map.get(own, "handlers", []),
+          not String.starts_with?(handler["name"], "_"),
+          do: Map.merge(%{"params" => [], "doc" => nil}, handler)
+
+    %{
+      "name" => Map.get(own, "name", module |> Module.split() |> List.last()),
+      "module" => inspect(module),
+      "doc" => Map.get(own, "doc"),
+      "handlers" => handlers
+    }
+  end
 
   @doc """
   Starts a native actor running `module` in the runtime `rt`, which owns
@@ -165,6 +193,9 @@ defmodule Glebe.Native do
     }
 
     Process.monitor(config.runtime)
+    Actor.start_revocations()
+    Glebe.Describe.record(self(), {:native, module})
+    Glebe.Census.watch(self(), [])
 
     case run_init(module, opts) do
       {:ok, state} ->
@@ -174,7 +205,6 @@ defmodule Glebe.Native do
           module: module,
           context: context,
           state: state,
-          revoked: MapSet.new(),
           runtime: config.runtime
         })
 
@@ -234,8 +264,9 @@ defmodule Glebe.Native do
   defp message(s, msg, {:revoker, token}, from) do
     case tag(msg) do
       {"revoke", 0} ->
+        Actor.revoke(token)
         reply(from, nil)
-        %{s | revoked: MapSet.put(s.revoked, token)}
+        s
 
       _ ->
         reply_error(from, error(:no_handler, "a revoker takes only the message (:revoke,)"))
@@ -246,7 +277,9 @@ defmodule Glebe.Native do
   defp message(s, msg, gates, from) do
     # A native actor has no control capability, so a control gate can't
     # name it.
-    if Enum.any?(gates, &(MapSet.member?(s.revoked, &1) or match?({:control, _}, &1))) do
+    revoked = Actor.revoked()
+
+    if Enum.any?(gates, &(MapSet.member?(revoked, &1) or match?({:control, _}, &1))) do
       reply_error(from, error(:revoked, "this reference was revoked"))
       s
     else

@@ -10,7 +10,7 @@ defmodule Glebe.Builtins.Actors do
 
   import Kernel, except: [spawn: 1]
   import Glebe.Error, only: [raise_error: 2]
-  alias Glebe.{Actor, Census, Code, Cost, Heap, Ops, Turn, Value, Watchdog}
+  alias Glebe.{Actor, Census, Code, Cost, Describe, Heap, Ops, Turn, Value, Watchdog}
 
   @doc """
   Starts an actor from the definition `definition`, owned by the running
@@ -56,7 +56,7 @@ defmodule Glebe.Builtins.Actors do
   end
 
   def spawn(other, _limits),
-    do: raise_error(:type, "spawn takes an actor definition, not #{describe(other)}")
+    do: raise_error(:type, "spawn takes an actor definition, not #{describe_value(other)}")
 
   @limit_keys ["fuel", "memory", "actors"]
 
@@ -67,7 +67,7 @@ defmodule Glebe.Builtins.Actors do
     heap = Turn.heap()
 
     if Heap.kind(heap, id) != :map do
-      raise_error(:type, "spawn's limits must be a map, not #{describe(value)}")
+      raise_error(:type, "spawn's limits must be a map, not #{describe_value(value)}")
     end
 
     for {key, n} <- Heap.map_entries(heap, id) do
@@ -76,17 +76,17 @@ defmodule Glebe.Builtins.Actors do
       end
 
       unless is_integer(n) and n > 0 do
-        raise_error(:type, "the #{key} limit must be a positive integer, not #{describe(n)}")
+        raise_error(:type, "the #{key} limit must be a positive integer, not #{describe_value(n)}")
       end
 
       {key, n}
     end
   end
 
-  defp limits!(other), do: raise_error(:type, "spawn's limits must be a map, not #{describe(other)}")
+  defp limits!(other), do: raise_error(:type, "spawn's limits must be a map, not #{describe_value(other)}")
 
   defp describe_key(key) when is_binary(key), do: inspect(key)
-  defp describe_key(key), do: describe(key)
+  defp describe_key(key), do: describe_value(key)
 
   @doc """
   Sends `msg` to the actor `ref` names, waits for its handler to return,
@@ -225,7 +225,7 @@ defmodule Glebe.Builtins.Actors do
   end
 
   defp deadline!(other),
-    do: raise_error(:type, "a deadline is a positive number of seconds, not #{describe(other)}")
+    do: raise_error(:type, "a deadline is a positive number of seconds, not #{describe_value(other)}")
 
   defp left(:infinity), do: :infinity
   defp left(deadline), do: max(deadline - now(), 0)
@@ -292,6 +292,51 @@ defmodule Glebe.Builtins.Actors do
     end
   end
 
+  @doc """
+  Returns a map that describes the definition `value`, or the definition
+  of the actor the reference `value` reaches, as `Glebe.Describe` lays
+  out. The actor described doesn't run. Raises `revoked` for a revoked
+  reference and `stopped` for an actor that has ended.
+  """
+  def describe({:def, hash, index}), do: guest(Describe.definition(hash, index))
+
+  def describe({:ref, pid, gates}) when is_pid(pid) do
+    if node(pid) != node(),
+      do: raise_error(:internal, "describe of an actor on another node isn't available yet")
+
+    case Describe.reference(pid, gates) do
+      {:ok, description} -> guest(description)
+      {:error, :revoked} -> raise_error(:revoked, "this reference was revoked")
+      {:error, :stopped} -> raise_error(:stopped, "the actor no longer exists")
+    end
+  end
+
+  def describe(other),
+    do: raise_error(:type, "describe takes a reference or a definition, not #{describe_value(other)}")
+
+  @doc """
+  Returns a map from each name in `pairs`, a tuple of `(name, value)`
+  pairs the checker builds from the locals in scope, to a map with the
+  value's `"type"`. A reference's map also has `"definition"`, its
+  definition's name, or nil when the actor has ended or the reference
+  was revoked.
+  """
+  def bindings({:tup, pairs, _}) do
+    pairs
+    |> Tuple.to_list()
+    |> Map.new(fn {:tup, {name, value}, _size} -> {name, name_entry(value)} end)
+    |> guest()
+  end
+
+  defp name_entry({:ref, pid, gates} = value) when node(pid) == node(),
+    do: %{"type" => type(value), "definition" => Describe.name(pid, gates)}
+
+  defp name_entry(value), do: %{"type" => type(value)}
+
+  defp type(value), do: Glebe.Builtins.Impl.call(nil, "type", [value])
+
+  defp guest(term), do: Turn.alloc(&Value.from_elixir(term, &1))
+
   @doc "Ends the running actor once the turn returns. Returns nil."
   def exit do
     Actor.request_exit()
@@ -307,7 +352,7 @@ defmodule Glebe.Builtins.Actors do
   defp reference!({:ref, pid, gates}, _what) when is_pid(pid), do: {pid, gates}
 
   defp reference!(other, what),
-    do: raise_error(:type, "#{what} takes a reference, not #{describe(other)}")
+    do: raise_error(:type, "#{what} takes a reference, not #{describe_value(other)}")
 
   defp message!({:tup, elements, _} = msg, what) when tuple_size(elements) > 0 do
     case elem(elements, 0) do
@@ -325,5 +370,5 @@ defmodule Glebe.Builtins.Actors do
     )
   end
 
-  defp describe(value), do: Ops.describe(value, Turn.heap())
+  defp describe_value(value), do: Ops.describe(value, Turn.heap())
 end

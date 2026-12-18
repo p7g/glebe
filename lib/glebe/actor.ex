@@ -138,6 +138,25 @@ defmodule Glebe.Actor do
   def revoke(token), do: :erlang.put(@revoked, MapSet.put(:erlang.get(@revoked), token))
 
   @doc false
+  # Starts the calling process's set of revoked tokens, empty.
+  def start_revocations, do: :erlang.put(@revoked, MapSet.new())
+
+  @doc false
+  # Returns the calling process's set of revoked tokens.
+  def revoked, do: :erlang.get(@revoked)
+
+  @doc false
+  # Returns the set of tokens revoked in the local process `pid`, without
+  # involving it, or nil when it has ended.
+  def revoked(pid) do
+    case :erlang.process_info(pid, {:dictionary, @revoked}) do
+      {{:dictionary, @revoked}, :undefined} -> MapSet.new()
+      {{:dictionary, @revoked}, revoked} -> revoked
+      :undefined -> nil
+    end
+  end
+
+  @doc false
   # Records a monitor the running turn created, which is kept if the turn
   # returns and removed if it fails.
   def add_monitor(ref, packed), do: :erlang.put(@monitors, [{ref, packed} | :erlang.get(@monitors)])
@@ -205,6 +224,7 @@ defmodule Glebe.Actor do
   def spawn_actor(hash, context, owner) do
     Census.enter(context.counters)
     pid = start_process(hash, context, owner)
+    Glebe.Describe.record(pid, {hash, context.name})
     Census.watch(pid, context.counters)
     pid
   end
@@ -460,7 +480,7 @@ defmodule Glebe.Actor do
   def init(hash, context, owner) do
     context = Map.put(context, :version, hash)
     :erlang.put(@context, context)
-    :erlang.put(@revoked, MapSet.new())
+    start_revocations()
     owner_ref = owner && Process.monitor(owner)
     definition = Map.fetch!(Code.fetch(hash).actors, context.name)
     empty = List.to_tuple(Enum.map(definition.fields, fn _ -> nil end))

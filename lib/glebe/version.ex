@@ -4,15 +4,22 @@ defmodule Glebe.Version do
   """
 
   @doc """
-  Returns the SHA-256 hash of the parsed module `body` and the hashes of
-  the modules it imports, given as `{path, hash}` pairs.
+  Returns the SHA-256 hash of the parsed module `body`, the hashes of
+  the modules it imports, given as `{path, hash}` pairs, and its doc
+  comments, as `Glebe.Syntax.parse_documented/1` returns them.
 
-  Positions don't count, so a change to comments, blank lines or spacing
-  keeps the hash. Any other change to the code, or to a module it imports,
-  changes it.
+  Positions don't count, so a change to plain comments, blank lines or
+  spacing keeps the hash. Any other change to the code or its doc
+  comments, or to a module it imports, changes it.
   """
-  def hash(body, imported) do
-    term = {strip_positions(body), Enum.sort(imported)}
+  def hash(body, imported, docs \\ %{}) do
+    # Leave docs out of the term when there are none, so modules without
+    # doc comments keep the hashes they had before docs were hashed.
+    term =
+      if docs == %{},
+        do: {strip_positions(body), Enum.sort(imported)},
+        else: {strip_positions(body), Enum.sort(imported), Enum.sort(docs)}
+
     :crypto.hash(:sha256, :erlang.term_to_binary(term, [:deterministic]))
   end
 

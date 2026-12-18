@@ -5,9 +5,10 @@ defmodule Glebe.Builtins.Impl do
   Each function whose work grows with its input charges for that work
   from `Glebe.Cost` before doing it, or, for `inspect` and `string`, as it
   writes each piece of text. `spawn`, `call`, `send` and `exit` run in
-  `Glebe.Builtins.Actors`. The other functions that act on actors,
-  `JSON`, `describe`, `bindings` and `eval` come in later milestones and
-  stages, and raise `internal` until then.
+  `Glebe.Builtins.Actors`, as do `describe` and `bindings`. `JSON` and
+  `eval` come in later milestones and stages, and raise `internal` until
+  then. `describe` and `bindings` charge only for their nodes until cost
+  table version 5 prices them.
   """
 
   import Glebe.Error, only: [raise_error: 2]
@@ -46,6 +47,13 @@ defmodule Glebe.Builtins.Impl do
   defp global("revocable", [ref]), do: Actors.revocable(ref)
   defp global("send", [ref, msg, on_error]), do: Actors.send(ref, msg, on_error)
   defp global("exit", []), do: Actors.exit()
+  defp global("describe", [v]), do: Actors.describe(v)
+  defp global("bindings", [pairs]), do: Actors.bindings(pairs)
+
+  # The checker rewrites each direct call of `bindings` to pass the locals
+  # in scope, so only a call through a variable gets here.
+  defp global("bindings", []),
+    do: raise_error(:type, "bindings must be called by name, not through a variable")
   defp global("type", [v]), do: type(v)
   defp global("inspect", [v]), do: Ops.show(v, Turn.heap(), charge: &Cost.charge("inspect", &1))
   defp global("string", [v]) when is_binary(v), do: v

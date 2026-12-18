@@ -51,6 +51,11 @@ defmodule Glebe.Syntax do
       {:call, pos, callee, args}
       {:index, pos, expr, index}
       {:fn, pos, params, body}                `fn(x) => e` has the body [{:return, pos, e}]
+
+  A doc comment is a run of lines that each start with `///`, directly
+  before a line that starts with `fn`, `actor` or `on`. `parse_documented/1`
+  returns them; `parse/1` treats them as comments, as it does a `///` line
+  anywhere else.
   """
 
   alias Glebe.Syntax.Layout
@@ -63,6 +68,20 @@ defmodule Glebe.Syntax do
   syntax error.
   """
   def parse(source) when is_binary(source) do
+    with {:ok, body, _docs} <- parse_documented(source), do: {:ok, body}
+  end
+
+  @doc """
+  Parses `source` as `parse/1` does, and also returns its doc comments.
+
+  Returns `{:ok, body, docs}`, where `docs` maps each documented
+  definition to its text, without the slashes and one space after them,
+  with lines joined by newlines. A definition is named by a key that
+  holds no position, so moving code keeps it: `{:fn, name}` for a module
+  function, `{:actor, name}`, `{:helper, actor, name}` and
+  `{:handler, actor, name}`.
+  """
+  def parse_documented(source) when is_binary(source) do
     if String.valid?(source),
       do: parse_valid(source),
       else: error(invalid_position(source), "the source is not valid UTF-8")
@@ -79,12 +98,82 @@ defmodule Glebe.Syntax do
         error(pos, "unexpected character #{text}")
 
       nil ->
+        {tokens, docs} = take_docs(tokens)
+
         # End with an explicit '$end' token, so an error at the end of the
         # source points just past its last character.
         case :glebe_parser.parse(Layout.run(tokens) ++ [{:"$end", end_pos}]) do
-          {:ok, body} -> {:ok, body}
+          {:ok, body} -> {:ok, body, name_docs(body, docs)}
           {:error, {pos, :glebe_parser, message}} -> error(pos, readable(message))
         end
+    end
+  end
+
+  # Removes the doc tokens from `tokens`, and returns the rest with a map
+  # from the position of each documented keyword to its doc text. A doc
+  # line counts only as the first token on its line; the run of doc lines
+  # must end on the line just before the keyword.
+  defp take_docs(tokens) do
+    {kept, docs, _run, _line_start?} =
+      Enum.reduce(tokens, {[], %{}, [], true}, fn token, {kept, docs, run, line_start?} ->
+        case token do
+          {:doc, {line, _}, text} when line_start? ->
+            run = if run != [] and elem(hd(run), 0) == line - 1, do: run, else: []
+            {kept, docs, [{line, doc_line(text)} | run], true}
+
+          {:doc, _, _} ->
+            {kept, docs, [], false}
+
+          {:nl, _} ->
+            {[token | kept], docs, run, true}
+
+          {kind, {line, _} = pos} when kind in [:fn, :actor, :on] and run != [] ->
+            docs =
+              if elem(hd(run), 0) == line - 1,
+                do: Map.put(docs, pos, run |> Enum.reverse() |> Enum.map_join("\n", &elem(&1, 1))),
+                else: docs
+
+            {[token | kept], docs, [], false}
+
+          _ ->
+            {[token | kept], docs, [], false}
+        end
+      end)
+
+    {Enum.reverse(kept), docs}
+  end
+
+  defp doc_line("///" <> text) do
+    text = String.trim_trailing(text)
+    if String.starts_with?(text, " "), do: binary_part(text, 1, byte_size(text) - 1), else: text
+  end
+
+  # Returns the docs of the definitions in `body`, keyed by what they
+  # document. A doc before anything else, such as a lambda, is dropped.
+  defp name_docs(_body, docs) when docs == %{}, do: %{}
+
+  defp name_docs(body, docs) do
+    for node <- body, reduce: %{} do
+      acc ->
+        case node do
+          {:fn_def, pos, name, _, _} ->
+            put_doc(acc, docs, pos, {:fn, name})
+
+          {:actor, pos, name, members} ->
+            acc = put_doc(acc, docs, pos, {:actor, name})
+            acc = Enum.reduce(members.functions, acc, &put_doc(&2, docs, elem(&1, 1), {:helper, name, elem(&1, 2)}))
+            Enum.reduce(members.handlers, acc, &put_doc(&2, docs, elem(&1, 1), {:handler, name, elem(&1, 2)}))
+
+          _ ->
+            acc
+        end
+    end
+  end
+
+  defp put_doc(acc, docs, pos, key) do
+    case Map.fetch(docs, pos) do
+      {:ok, text} -> Map.put(acc, key, text)
+      :error -> acc
     end
   end
 

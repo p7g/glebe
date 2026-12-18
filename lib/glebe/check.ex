@@ -58,7 +58,7 @@ defmodule Glebe.Check do
 
   defp parse(sources) do
     parsed =
-      Map.new(sources, fn {path, source} -> {path, Syntax.parse(source)} end)
+      Map.new(sources, fn {path, source} -> {path, Syntax.parse_documented(source)} end)
       |> with_library()
 
     syntax_errors =
@@ -67,8 +67,9 @@ defmodule Glebe.Check do
     if syntax_errors != [] do
       {:error, sort(syntax_errors)}
     else
-      bodies = Map.new(parsed, fn {path, {:ok, body}} -> {path, body} end)
-      check(bodies)
+      bodies = Map.new(parsed, fn {path, {:ok, body, _}} -> {path, body} end)
+      docs = Map.new(parsed, fn {path, {:ok, _, docs}} -> {path, docs} end)
+      check(bodies, docs)
     end
   end
 
@@ -76,7 +77,7 @@ defmodule Glebe.Check do
   # they import.
   defp with_library(parsed) do
     missing =
-      for {_path, {:ok, body}} <- parsed,
+      for {_path, {:ok, body, _docs}} <- parsed,
           {:import, _, target, _} <- body,
           not Map.has_key?(parsed, target),
           Map.has_key?(Library.sources(), target),
@@ -87,16 +88,16 @@ defmodule Glebe.Check do
       parsed
     else
       missing
-      |> Map.new(&{&1, Syntax.parse(Library.sources()[&1])})
+      |> Map.new(&{&1, Syntax.parse_documented(Library.sources()[&1])})
       |> Map.merge(parsed)
       |> with_library()
     end
   end
 
-  defp check(bodies) do
+  defp check(bodies, docs) do
     {tops, errors} =
       Enum.map_reduce(bodies, [], fn {path, body}, errors ->
-        {top, errors} = collect(path, body, Map.keys(bodies), errors)
+        {top, errors} = collect(path, body, docs[path], Map.keys(bodies), errors)
         {{path, top}, errors}
       end)
 
@@ -112,7 +113,7 @@ defmodule Glebe.Check do
       end)
 
     if errors == [] do
-      {:ok, hash_all(modules, bodies, tops, order)}
+      {:ok, hash_all(modules, bodies, docs, tops, order)}
     else
       {:error, sort(errors)}
     end
@@ -128,8 +129,8 @@ defmodule Glebe.Check do
 
   # Collects a module's top-level definitions. Each name maps to
   # `{kind, pos, data}`, where kind is :const, :fn, :actor or :module.
-  defp collect(path, body, paths, errors) do
-    top = %{path: path, names: %{}, imports: %{}, statements: body}
+  defp collect(path, body, docs, paths, errors) do
+    top = %{path: path, names: %{}, imports: %{}, statements: body, docs: docs}
 
     Enum.reduce(body, {top, errors}, fn stmt, {top, errors} ->
       case stmt do
@@ -242,10 +243,10 @@ defmodule Glebe.Check do
     end
   end
 
-  defp hash_all(modules, bodies, tops, order) do
+  defp hash_all(modules, bodies, docs, tops, order) do
     Enum.reduce(order, modules, fn path, modules ->
       imported = for {_, {_, t}} <- tops[path].imports, do: {t, modules[t].hash}
-      put_in(modules[path].hash, Version.hash(bodies[path], imported))
+      put_in(modules[path].hash, Version.hash(bodies[path], imported, docs[path]))
     end)
   end
 
@@ -310,6 +311,7 @@ defmodule Glebe.Check do
     case stmt do
       {:fn_def, pos, name, params, body} ->
         {fun, errors} = function(name, pos, params, body, ctx, errors)
+        fun = %{fun | doc: ctx.top.docs[{:fn, name}]}
         {%{module | functions: module.functions ++ [fun]}, errors}
 
       {:actor, pos, name, members} ->
@@ -457,9 +459,14 @@ defmodule Glebe.Check do
           {fun, {MapSet.put(seen, from), errors}}
       end)
 
+    docs = ctx.top.docs
+    helpers = Enum.map(helpers, &%{&1 | doc: docs[{:helper, name, &1.name}]})
+    handlers = Enum.map(handlers, &%{&1 | doc: docs[{:handler, name, &1.name}]})
+
     {%Actor{
        name: name,
        pos: pos,
+       doc: docs[{:actor, name}],
        version: version,
        fields: fields,
        migrations: migrations,
@@ -919,6 +926,21 @@ defmodule Glebe.Check do
   # ---------------------------------------------------------------------
   # Expressions
 
+  # Rewrites `bindings()` to pass a tuple of `(name, value)` pairs, one
+  # per local in scope, sorted by name. Each is a use of the local, so a
+  # lambda that calls `bindings` captures every local around it.
+  defp bindings(pos, callee, st) do
+    names = st.scopes |> Enum.flat_map(&Map.keys/1) |> Enum.uniq() |> Enum.sort()
+
+    {pairs, st} =
+      Enum.map_reduce(names, st, fn name, st ->
+        {local, st} = expr({:var, pos, name}, st)
+        {{:tuple, pos, [{:lit, pos, name}, local]}, st}
+      end)
+
+    {{:call, pos, callee, [{:tuple, pos, pairs}]}, st}
+  end
+
   defp expr({:lit, pos, n} = node, st) when is_integer(n) do
     if Ops.int_fits?(n),
       do: {node, st},
@@ -1088,7 +1110,11 @@ defmodule Glebe.Check do
     {callee, st} = expr(callee, st)
     {args, st} = Enum.map_reduce(args, st, &expr/2)
     st = check_call(callee, length(args), pos, st)
-    {{:call, pos, callee, args}, st}
+
+    case {callee, args} do
+      {{:builtin, _, nil, "bindings"}, []} -> bindings(pos, callee, st)
+      _ -> {{:call, pos, callee, args}, st}
+    end
   end
 
   defp expr({:fn, pos, params, body}, st) do

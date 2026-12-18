@@ -8,6 +8,9 @@ defmodule Glebe.Census do
   its root's. `enter/1` adds an actor to each before it starts,
   and the census process, one per node, removes it when the actor ends,
   however it ends, by monitoring it.
+
+  The census process also owns the table of the definitions actors run
+  (see `Glebe.Describe`), and removes an actor's entry when it ends.
   """
 
   use GenServer
@@ -63,7 +66,10 @@ defmodule Glebe.Census do
   def count(counter), do: :atomics.get(counter, 1)
 
   @impl true
-  def init(nil), do: {:ok, %{}}
+  def init(nil) do
+    Glebe.Describe.new_table()
+    {:ok, %{}}
+  end
 
   @impl true
   def handle_cast({:watch, pid, counters}, watched) do
@@ -71,7 +77,8 @@ defmodule Glebe.Census do
   end
 
   @impl true
-  def handle_info({:DOWN, ref, :process, _pid, _reason}, watched) do
+  def handle_info({:DOWN, ref, :process, pid, _reason}, watched) do
+    Glebe.Describe.forget(pid)
     {counters, watched} = Map.pop(watched, ref, [])
     Enum.each(counters, &:atomics.sub(&1, 1, 1))
     {:noreply, watched}

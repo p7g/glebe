@@ -65,6 +65,33 @@ defmodule Glebe.Store do
   end
 
   @impl Native
+  def describe do
+    %{
+      "name" => "Store",
+      "doc" => "Keeps values by string key. The module glebe/store wraps these messages.",
+      "handlers" => [
+        %{"name" => "get", "params" => ["key"], "doc" => "Returns the value stored under `key`, or nil."},
+        %{
+          "name" => "put",
+          "params" => ["key", "value"],
+          "doc" => "Stores `value` under `key`. Raises `bad_value` for a reference or function."
+        },
+        %{"name" => "delete", "params" => ["key"], "doc" => "Removes `key`."},
+        %{
+          "name" => "keys",
+          "params" => ["prefix"],
+          "doc" => "Returns the keys that start with `prefix`, sorted; (:keys,) returns all."
+        },
+        %{
+          "name" => "scope",
+          "params" => ["prefix"],
+          "doc" => "Returns a reference to this store that sees only the keys under `prefix`."
+        }
+      ]
+    }
+  end
+
+  @impl Native
   def handle_message(message, from, state) do
     scope = Native.facet(from) || ""
 

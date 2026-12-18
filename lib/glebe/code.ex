@@ -40,7 +40,8 @@ defmodule Glebe.Code do
       * `:actors` - a map from name to its definition: `:index`, its
         position among the module's actors; `:fields`, entry indexes in
         field order; and `:helpers`, `:handlers` and `:migrations`, maps
-        from name (or schema version) to entry index.
+        from name (or schema version) to entry index; and `:description`,
+        what `describe` returns for the definition, as Elixir terms.
     """
     defstruct [:path, :hash, entries: {}, constants: %{}, functions: %{}, actors: %{}]
   end

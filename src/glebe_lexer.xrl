@@ -7,6 +7,11 @@
 %%
 %% Characters Glebe doesn't use become `illegal` tokens, so the parser
 %% reports them where they occur instead of the lexer stopping early.
+%%
+%% A line comment that starts with exactly three slashes is a `doc` token.
+%% Glebe.Syntax attaches doc tokens to the definition that follows them
+%% and removes them before parsing; a line of four or more slashes is a
+%% plain comment.
 
 Definitions.
 
@@ -22,7 +27,8 @@ Rules.
 :{I}                                   : {token, {symbol, TokenLoc, list_to_binary(tl(TokenChars))}}.
 {I}                                    : {token, word(TokenChars, TokenLoc)}.
 
-//[^\n]* : skip_token.
+///([^/\n][^\n]*)? : {token, {doc, TokenLoc, unicode:characters_to_binary(TokenChars)}}.
+//[^\n]*            : skip_token.
 \n       : {token, {nl, TokenLoc}}.
 {WS}+    : skip_token.
 

@@ -11,7 +11,8 @@ defmodule Glebe.Check.Actor do
       named by the version they migrate from.
     * `:helpers` - `fn` members, as `Glebe.Check.Function` structs.
     * `:handlers` - `on` members, as `Glebe.Check.Function` structs.
+    * `:doc` - the actor's doc comment, or nil.
   """
 
-  defstruct [:name, :pos, version: 1, fields: [], migrations: [], helpers: [], handlers: []]
+  defstruct [:name, :pos, :doc, version: 1, fields: [], migrations: [], helpers: [], handlers: []]
 end

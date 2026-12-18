@@ -13,7 +13,9 @@ defmodule Glebe.Check.Function do
     * `:boxed` - the ids of locals that a lambda captures. They need a
       box, so the lambda and the scope that declared them share
       assignments.
+    * `:doc` - the doc comment of a module function, helper or handler,
+      or nil.
   """
 
-  defstruct [:name, :pos, params: [], body: [], locals: %{}, boxed: MapSet.new()]
+  defstruct [:name, :pos, :doc, params: [], body: [], locals: %{}, boxed: MapSet.new()]
 end
