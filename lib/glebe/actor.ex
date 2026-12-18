@@ -36,11 +36,23 @@ defmodule Glebe.Actor do
   `(:limits, map)` changes its limits, each at most its owner's when it
   was spawned.
 
-  Errors that no `on_error` takes, such as those of a `send` whose
-  `on_error` is nil, are logged. With the option `errors: pid`, they are
-  sent to `pid` as `{:glebe_unhandled, actor_pid, actor_name, error}`
-  instead, where `error` is a map with `"kind"` and `"message"`. Actors
-  spawned by the actor inherit the option.
+  An error that no guest code receives becomes an event, a map with:
+
+    * `:error` - the error, a map with `"kind"` and `"message"`.
+    * `:actor`, `:definition` and `:version` - a `Glebe.Ref` to the actor
+      that reports the error, the name of its definition, and the
+      version hash of its module.
+    * `:message` - the message the actor was handling, as an Elixir
+      term. For `:on_error_failed` it is the sender's `on_error`, without
+      the error appended.
+    * `:reason` - why no guest code received it: `:no_on_error` for a
+      send or monitor message with no `on_error`, `:sender_ended` when
+      the sender to give it to has ended, or `:on_error_failed` when the
+      sender's handler for `on_error` raised or doesn't exist.
+
+  With the option `errors: pid`, the actor sends each event to `pid` as
+  `{:glebe_event, event}`, and actors it spawns inherit the option.
+  Without it, events are logged.
   """
 
   require Logger
@@ -357,8 +369,8 @@ defmodule Glebe.Actor do
   defp error_map({kind, message}), do: %{"kind" => Atom.to_string(kind), "message" => message}
 
   @doc false
-  # Returns the running actor's context: its definition name, limits and
-  # where unhandled errors go.
+  # Returns the running actor's context: its definition name and version,
+  # limits, and where unhandled errors go.
   def context, do: :erlang.get(@context)
 
   @doc false
@@ -377,29 +389,46 @@ defmodule Glebe.Actor do
   end
 
   @doc false
-  # Reports `error`, packed, that no `on_error` takes.
-  def unhandled(%{name: name, errors: errors}, packed) do
-    error = Value.packed_to_elixir(packed)
+  # Reports `error`, packed, that no `on_error` takes, raised while the
+  # running actor handled `message`, packed or nil. `reason` is one of the
+  # reasons in the moduledoc.
+  def unhandled(context, error, message, reason) do
+    # Build the event here rather than in the receiver, so any process can
+    # take events and the receiver never sees packed values.
+    event = %{
+      error: Value.packed_to_elixir(error),
+      actor: %Glebe.Ref{pid: self(), gates: []},
+      definition: context.name,
+      version: context.version,
+      message: message && Value.packed_to_elixir(message),
+      reason: reason
+    }
 
-    if errors do
-      send(errors, {:glebe_unhandled, self(), name, error})
-    else
-      Logger.warning("Glebe: #{name} #{inspect(self())} had an unhandled error: #{inspect(error)}")
-    end
-
+    if context.errors, do: send(context.errors, {:glebe_event, event}), else: log_event(event)
     :ok
+  end
+
+  @doc """
+  Logs `event`, an error event (see above), as a warning. Returns `:ok`.
+  """
+  def log_event(%{error: error, actor: actor, definition: definition, reason: reason} = event) do
+    Logger.warning(
+      "Glebe: #{definition} #{inspect(actor.pid)} had an unhandled error (#{reason}): " <>
+        "#{inspect(error)} while handling #{inspect(event.message)}"
+    )
   end
 
   @doc false
   # Sends `on_error` with `error` appended back to `from`, or reports the
-  # error when `on_error` is nil or `from` has ended.
-  def bounce(from, on_error, error, context) do
+  # error when `on_error` is nil or `from` has ended. `message` is the
+  # message that failed.
+  def bounce(from, on_error, error, message, context) do
     cond do
       on_error == nil ->
-        unhandled(context, error)
+        unhandled(context, error, message, :no_on_error)
 
       node(from) == node() and not Process.alive?(from) ->
-        unhandled(context, error)
+        unhandled(context, error, message, :sender_ended)
 
       true ->
         send(from, {:glebe_failed, on_error, error})
@@ -413,6 +442,7 @@ defmodule Glebe.Actor do
 
   @doc false
   def init(hash, context, owner) do
+    context = Map.put(context, :version, hash)
     :erlang.put(@context, context)
     :erlang.put(@revoked, MapSet.new())
     owner_ref = owner && Process.monitor(owner)
@@ -465,20 +495,20 @@ defmodule Glebe.Actor do
             {:ok, index} ->
               case turn(state, send_run(state, index, msg), :packed, :infinity) do
                 {{:ok, _}, state} -> state
-                {{:error, error}, state} -> bounced(state, from, on_error, error)
+                {{:error, error}, state} -> bounced(state, from, on_error, error, msg)
               end
 
             :control ->
               case control(state, msg) do
                 {{:ok, _}, state} -> state
-                {{:error, error}, state} -> bounced(state, from, on_error, error)
+                {{:error, error}, state} -> bounced(state, from, on_error, error, msg)
               end
 
             :revoked ->
               state
 
             {:error, error} ->
-              bounced(state, from, on_error, packed(error))
+              bounced(state, from, on_error, packed(error), msg)
           end
 
         next(state)
@@ -491,12 +521,12 @@ defmodule Glebe.Actor do
             {:ok, index} ->
               case turn(state, failed_run(state, index, on_error, error), :packed, :infinity) do
                 {{:ok, _}, state} -> state
-                {{:error, error}, state} -> unhandled_in(state, error)
+                {{:error, error}, state} -> unhandled_in(state, error, on_error, :on_error_failed)
               end
 
             {:error, _} ->
               # Report the error `on_error` was meant to carry.
-              unhandled_in(state, error)
+              unhandled_in(state, error, on_error, :on_error_failed)
           end
 
         next(state)
@@ -527,11 +557,11 @@ defmodule Glebe.Actor do
             {:ok, index} ->
               case turn(state, send_run(state, index, msg), :packed, :infinity) do
                 {{:ok, _}, state} -> state
-                {{:error, error}, state} -> unhandled_in(state, error)
+                {{:error, error}, state} -> unhandled_in(state, error, msg, :no_on_error)
               end
 
             {:error, error} ->
-              unhandled_in(state, packed(error))
+              unhandled_in(state, packed(error), msg, :no_on_error)
           end
 
         next(state)
@@ -579,13 +609,13 @@ defmodule Glebe.Actor do
     end
   end
 
-  defp bounced(state, from, on_error, error) do
-    bounce(from, on_error, error, state.context)
+  defp bounced(state, from, on_error, error, msg) do
+    bounce(from, on_error, error, msg, state.context)
     state
   end
 
-  defp unhandled_in(state, error) do
-    unhandled(state.context, error)
+  defp unhandled_in(state, error, msg, reason) do
+    unhandled(state.context, error, msg, reason)
     state
   end
 
@@ -599,12 +629,12 @@ defmodule Glebe.Actor do
         send(reply_to, {:glebe_reply, reply_to, {:error, stopped}})
         finish(state)
 
-      {:glebe_send, from, _msg, on_error, _gates} ->
-        bounce(from, on_error, stopped, state.context)
+      {:glebe_send, from, msg, on_error, _gates} ->
+        bounce(from, on_error, stopped, msg, state.context)
         finish(state)
 
-      {:glebe_failed, _on_error, error} ->
-        unhandled(state.context, error)
+      {:glebe_failed, on_error, error} ->
+        unhandled(state.context, error, on_error, :sender_ended)
         finish(state)
 
     after

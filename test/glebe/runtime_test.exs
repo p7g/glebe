@@ -47,7 +47,9 @@ defmodule Glebe.RuntimeTest do
   """
 
   defp start!(opts \\ []) do
-    {:ok, rt} = Runtime.start_link(Keyword.put_new(opts, :errors, self()))
+    test = self()
+    opts = Keyword.put_new(opts, :on_error, &Kernel.send(test, {:glebe_event, &1}))
+    {:ok, rt} = Runtime.start_link(opts)
     {:ok, _} = Code.load(rt, %{"app" => @source})
     rt
   end
@@ -152,7 +154,7 @@ defmodule Glebe.RuntimeTest do
     {:ok, app, _} = Runtime.spawn_root(rt, "app.App")
     assert :ok = Runtime.send(rt, app, {:fail})
     pid = app.pid
-    assert_receive {:glebe_unhandled, ^pid, "App", %{"kind" => "app_failed"}}
+    assert_receive {:glebe_event, %{actor: %Glebe.Ref{pid: ^pid}, definition: "App", error: %{"kind" => "app_failed"}}}
   end
 
   test "call refuses what isn't a message" do

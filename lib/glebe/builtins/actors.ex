@@ -253,7 +253,7 @@ defmodule Glebe.Builtins.Actors do
       # Deliver the error as the target would have, so it arrives after
       # this turn.
       {kind, message} = Actor.down_error(:noproc)
-      Actor.bounce(self(), on_error, Value.packed_error(kind, message), Actor.context())
+      Actor.bounce(self(), on_error, Value.packed_error(kind, message), packed, Actor.context())
     else
       Kernel.send(pid, {:glebe_send, self(), packed, on_error, gates})
     end

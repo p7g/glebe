@@ -238,7 +238,7 @@ defmodule Glebe.CallTest do
     test "reports the error when on_error is nil" do
       {c, _store} = client()
       assert Actor.call(c, {:send_nil, 0}) == {:ok, nil}
-      assert_receive {:glebe_unhandled, _pid, "Store", %{"kind" => "arithmetic"}}
+      assert_receive {:glebe_event, %{definition: "Store", error: %{"kind" => "arithmetic"}}}
     end
 
     test "delivers stopped to on_error when the target has ended" do
@@ -267,7 +267,7 @@ defmodule Glebe.CallTest do
       :erlang.resume_process(store)
 
       assert_receive {:DOWN, ^ref, :process, _, :normal}
-      assert_receive {:glebe_unhandled, _pid, "Store", %{"kind" => "stopped"}}
+      assert_receive {:glebe_event, %{definition: "Store", error: %{"kind" => "stopped"}}}
     end
 
     test "is undone when the turn fails" do

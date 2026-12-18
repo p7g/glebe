@@ -16,11 +16,28 @@ defmodule Glebe.Runtime do
   Messages and replies cross between Elixir and Glebe as
   `Glebe.Value` converts them. References arrive in Elixir as
   `Glebe.Ref` structs.
+
+  ## Errors
+
+  The runtime passes each error that no guest code receives to its
+  `on_error` function, as an event: the map `Glebe.Actor` describes, with
+  one more key, `:dropped`, the number of events dropped just before
+  this one (see below). Actors send events to a dispatcher process that
+  calls `on_error` with one event at a time, in the order they arrived,
+  so an actor never waits for the hook. An exception in `on_error` is
+  logged, and the dispatcher goes on with the next event.
+
+  When more than 10,000 events wait for a slow `on_error`, the
+  dispatcher drops the oldest until 10,000 wait, and counts them in the
+  next event it delivers.
   """
 
   use GenServer
 
+  require Logger
   alias Glebe.{Actor, Ref}
+
+  @backlog 10_000
 
   @limit_keys [:fuel, :memory, :cpu, :watchdog, :actors, :message]
 
@@ -36,16 +53,27 @@ defmodule Glebe.Runtime do
       `:actors` and `:message`, each a positive integer. See
       `Glebe.Actor` for what each one limits. Keys left out take the
       library's defaults.
-    * `:errors` - a pid that receives the errors no guest code receives,
-      as `{:glebe_unhandled, actor_pid, definition, error}`. Default:
-      they are logged.
+    * `:on_error` - a function of one argument that receives each error
+      event (see Errors). It runs in the dispatcher process. Default:
+      `Glebe.Actor.log_event/1`, which logs a warning.
 
   Raises `ArgumentError` for a limit that isn't one of these keys with a
   positive integer value.
   """
   def start_link(opts \\ []) do
     limits = limits!(Keyword.get(opts, :limits, []))
-    config = %{limits: Map.merge(Actor.defaults(), limits), errors: Keyword.get(opts, :errors)}
+    on_error = Keyword.get(opts, :on_error, &Actor.log_event/1)
+
+    unless is_function(on_error, 1) do
+      raise ArgumentError, "on_error must be a function of one argument, not #{inspect(on_error)}"
+    end
+
+    config = %{
+      limits: Map.merge(Actor.defaults(), limits),
+      on_error: on_error,
+      # Let tests fill the backlog with a few events.
+      backlog: Keyword.get(opts, :backlog, @backlog)
+    }
 
     case Keyword.fetch(opts, :name) do
       {:ok, name} -> GenServer.start_link(__MODULE__, config, name: name)
@@ -131,7 +159,22 @@ defmodule Glebe.Runtime do
   # Server
 
   @impl true
-  def init(config), do: {:ok, Map.put(config, :modules, %{})}
+  def init(config) do
+    runtime = self()
+    {on_error, config} = Map.pop!(config, :on_error)
+    {backlog, config} = Map.pop!(config, :backlog)
+
+    # Link the dispatcher, so a crash of either ends both, and have it
+    # monitor the runtime, since a normal exit doesn't end a linked
+    # process.
+    errors =
+      spawn_link(fn ->
+        ref = Process.monitor(runtime)
+        dispatch(on_error, backlog, ref, 0)
+      end)
+
+    {:ok, Map.merge(config, %{modules: %{}, errors: errors})}
+  end
 
   @impl true
   def handle_call({:loaded, modules}, _from, state) do
@@ -157,6 +200,37 @@ defmodule Glebe.Runtime do
       {:error, message} ->
         {:reply, {:error, %{"kind" => "not_found", "message" => message}}, state}
     end
+  end
+
+  # Calls `on_error` with each event in order, dropping the oldest while
+  # more than `backlog` wait. `dropped` counts events dropped since the
+  # last one delivered. Delivers the events that arrived before the
+  # runtime ended, then returns.
+  defp dispatch(on_error, backlog, ref, dropped) do
+    receive do
+      {:glebe_event, event} ->
+        {:message_queue_len, waiting} = Process.info(self(), :message_queue_len)
+
+        if waiting > backlog do
+          dispatch(on_error, backlog, ref, dropped + 1)
+        else
+          deliver(on_error, Map.put(event, :dropped, dropped))
+          dispatch(on_error, backlog, ref, 0)
+        end
+
+      {:DOWN, ^ref, :process, _, _} ->
+        :ok
+    end
+  end
+
+  defp deliver(on_error, event) do
+    on_error.(event)
+  catch
+    kind, reason ->
+      Logger.error(
+        "Glebe: on_error failed on an event, so it was lost:\n" <>
+          Exception.format(kind, reason, __STACKTRACE__)
+      )
   end
 
   # Returns `{:ok, module, actor}` for the definition `name`, or

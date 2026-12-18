@@ -127,30 +127,30 @@ defmodule Glebe.MonitorTest do
     test "runs its message when the actor ends", %{root: root, store_ref: s} do
       assert Actor.call(root, {:watch, s, "store"}) == {:ok, nil}
       assert Actor.call(root, {:put_store, 1}) == {:ok, 1}
-      refute_received {:glebe_unhandled, _, _, _}
+      refute_received {:glebe_event, _}
 
       {:ok, nil} = Actor.call(s, {:quit})
-      assert_receive {:glebe_unhandled, ^root, "Root", %{"kind" => "ended", "message" => "store"}}
+      assert_receive {:glebe_event, %{actor: %Glebe.Ref{pid: ^root}, definition: "Root", error: %{"kind" => "ended", "message" => "store"}}}
     end
 
     test "fires at once for an actor that already ended", %{root: root, store: store, store_ref: s} do
       :ok = Actor.stop(store)
       assert Actor.call(root, {:watch, s, "gone"}) == {:ok, nil}
-      assert_receive {:glebe_unhandled, ^root, "Root", %{"message" => "gone"}}
+      assert_receive {:glebe_event, %{actor: %Glebe.Ref{pid: ^root}, definition: "Root", error: %{"message" => "gone"}}}
     end
 
     test "fires when the actor is killed", %{root: root, store: store, store_ref: s} do
       assert Actor.call(root, {:watch, s, "killed"}) == {:ok, nil}
       Process.exit(store, :kill)
-      assert_receive {:glebe_unhandled, ^root, "Root", %{"message" => "killed"}}
+      assert_receive {:glebe_event, %{actor: %Glebe.Ref{pid: ^root}, definition: "Root", error: %{"message" => "killed"}}}
     end
 
     test "is removed when its turn fails", %{root: root, store: store, store_ref: s} do
       assert {:error, %{"kind" => "arithmetic"}} = Actor.call(root, {:watch_then_fail, s, "undone"})
       assert Actor.call(root, {:watch, s, "kept"}) == {:ok, nil}
       :ok = Actor.stop(store)
-      assert_receive {:glebe_unhandled, ^root, "Root", %{"message" => "kept"}}
-      refute_receive {:glebe_unhandled, ^root, "Root", %{"message" => "undone"}}, 50
+      assert_receive {:glebe_event, %{actor: %Glebe.Ref{pid: ^root}, definition: "Root", error: %{"message" => "kept"}}}
+      refute_receive {:glebe_event, %{actor: %Glebe.Ref{pid: ^root}, definition: "Root", error: %{"message" => "undone"}}}, 50
     end
 
     test "takes a message", %{root: root, store_ref: s} do
