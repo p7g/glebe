@@ -10,8 +10,7 @@ defmodule Glebe.Census do
   however it ends, by monitoring it.
 
   The census process also owns the table of the definitions actors run
-  (see `Glebe.Describe`), and removes an actor's entry when it ends, and
-  the cache of code compiled by `eval` (see `Glebe.Eval`).
+  (see `Glebe.Describe`), and removes an actor's entry when it ends.
   """
 
   use GenServer
@@ -69,7 +68,6 @@ defmodule Glebe.Census do
   @impl true
   def init(nil) do
     Glebe.Describe.new_table()
-    Glebe.Eval.new_table()
     {:ok, %{}}
   end
 

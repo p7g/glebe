@@ -115,10 +115,8 @@ defmodule Glebe.Cost do
     # Glebe.Value.pack/4 counts them, including copying it into the
     # receiver's heap.
     "message" => 4700,
-    # Per byte of the source, on every call: parsing, checking and
-    # compiling it, which a cached source skips. Measured without
-    # registering a new module, which :persistent_term makes cost more as
-    # modules accumulate.
+    # Per byte of the source: parsing, checking and compiling it, without
+    # registering the module, which only code with lambdas does.
     "eval" => 21_280,
     # Per value of the description built: each string, nil, list and map.
     "describe" => 7110,

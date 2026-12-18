@@ -480,16 +480,15 @@ defmodule Bench.Discovery do
     bindings()
   end
 
-  # Compiles a source of about n bytes, without the cache. The first run
-  # registers the module; the timed runs find it registered, so this
-  # leaves out :persistent_term's cost for a new module.
+  # Compiles a source of about n bytes. Glebe.Eval.compile/2 doesn't
+  # register the module, so this leaves out :persistent_term's cost.
   defp eval do
     line = ~s|y = List.len([y, y + 1, "ab"]) + y * 2\n|
 
     points =
       for n <- [1_000, 4_000, 16_000, 64_000] do
         source = "let y = x\n" <> String.duplicate(line, div(n, byte_size(line))) <> "y"
-        {byte_size(source), Bench.time(fn -> {:ok, _, _} = Glebe.Eval.compile(source, ["x"]) end, 5) * 1000}
+        {byte_size(source), Bench.time(fn -> {:ok, _} = Glebe.Eval.compile(source, ["x"]) end, 5) * 1000}
       end
 
     row("eval", points)

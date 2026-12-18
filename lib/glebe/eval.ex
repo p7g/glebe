@@ -12,38 +12,45 @@ defmodule Glebe.Eval do
   built-in, since the effect built-ins act only on references it was
   given, except `exit`, which would end the caller. It has no `this`.
 
-  Each call charges fuel per byte of `source`, whether or not the code is
-  compiled, so a turn's fuel doesn't depend on what the node has cached.
-  A source that fails to parse or check raises `eval`, with each problem
-  and its position in the message.
+  Each call charges fuel per byte of `source` for parsing, checking and
+  compiling it. A source that fails to parse or check raises `eval`, with
+  each problem and its position in the message.
+
+  The compiled code is stored in the node's code registry only when it
+  defines a lambda or a nested function, since a function value refers to
+  its code by hash and can outlive the call. Other code is run directly
+  and stores nothing.
   """
 
   import Glebe.Error, only: [raise_error: 2]
   alias Glebe.{Check, Code, Compile, Cost, Heap, Library, Syntax, Turn}
 
-  @table :glebe_eval_cache
   @depth :glebe_eval_depth
   @path "eval"
-  @entry "eval"
+  # Use a name no source can write, so a call to `eval` inside the source
+  # reaches the built-in rather than the generated function.
+  @entry "eval entry"
 
   @statements [:let, :assign, :if, :while, :for, :return, :break, :continue, :raise, :try]
-
-  @doc false
-  # Creates the cache of compiled sources, owned by the calling process.
-  def new_table, do: :ets.new(@table, [:named_table, :public, :set, read_concurrency: true])
 
   @doc "Runs `source` with `bindings`, a guest map, in the running turn."
   def run(source, bindings) when is_binary(source) do
     Cost.charge("eval", byte_size(source))
     {names, values} = bindings |> entries!() |> Enum.sort() |> Enum.unzip()
 
-    case cached(source, names) do
-      {:ok, hash, index} ->
+    case compile(source, names) do
+      {:ok, module} ->
+        # Store the module only when it has entries besides the generated
+        # function. Those are lambdas and nested functions, which compiled
+        # code finds by hash. The generated function itself is called only
+        # here, so it needs no lookup.
+        if tuple_size(module.entries) > 1, do: Code.register(module)
+        entry = elem(module.entries, Map.fetch!(module.functions, @entry))
         depth = Process.get(@depth, 0)
         Process.put(@depth, depth + 1)
 
         try do
-          Code.call(hash, index, values)
+          Code.invoke(entry, values, {:tup, {}, 0})
         after
           Process.put(@depth, depth)
         end
@@ -60,35 +67,17 @@ defmodule Glebe.Eval do
   def running?, do: Process.get(@depth, 0) > 0
 
   @doc false
-  # Returns `{:ok, hash, index}` naming the compiled entry for `source`
-  # with the parameters `names`, or `{:error, message}`, compiling it on
-  # the first request.
-  def cached(source, names) do
-    key = :crypto.hash(:sha256, :erlang.term_to_binary({source, names}))
-
-    case :ets.lookup(@table, key) do
-      [{^key, result}] ->
-        result
-
-      [] ->
-        result = compile(source, names)
-        :ets.insert(@table, {key, result})
-        result
-    end
-  end
-
-  @doc false
   # Parses, checks and compiles `source` as the body of a function whose
-  # parameters are `names`, and registers the result. Returns
-  # `{:ok, hash, index}` or `{:error, message}`.
+  # parameters are `names`. Returns `{:ok, module}`, not yet registered,
+  # or `{:error, message}`. Registers the standard library modules the
+  # source imports, which the node keeps anyway.
   def compile(source, names) do
     with {:ok, body, _docs} <- Syntax.parse_documented(source),
          {:ok, body} <- wrap(body, names),
          {:ok, checked} <- Check.run_parsed(%{@path => {:ok, body, %{}}}) do
-      modules = Compile.run(checked, [])
-      Enum.each(modules, fn {_path, module} -> Code.register(module) end)
-      module = modules[@path]
-      {:ok, module.hash, Map.fetch!(module.functions, @entry)}
+      {module, library} = checked |> Compile.run([]) |> Map.pop!(@path)
+      Enum.each(library, fn {_path, module} -> Code.register(module) end)
+      {:ok, module}
     else
       {:error, %{line: _} = error} -> {:error, message([error])}
       {:error, errors} when is_list(errors) -> {:error, message(errors)}

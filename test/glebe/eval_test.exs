@@ -1,6 +1,5 @@
 defmodule Glebe.EvalTest do
-  # Not async: a test counts calls of Glebe.Eval.compile/2 node-wide.
-  use ExUnit.Case, async: false
+  use ExUnit.Case, async: true
 
   alias Glebe.{Code, Runtime, Store, TestRun}
 
@@ -95,30 +94,32 @@ defmodule Glebe.EvalTest do
     assert {:ok, 0} = Runtime.call(rt, console, {:count})
   end
 
-  test "a repeated source compiles once, and costs the same fuel each time" do
-    source = "fn main() { return eval(\"n * #{System.unique_integer([:positive])}\", {\"n\": 2}) }"
-    :erlang.trace_pattern({Glebe.Eval, :compile, 2}, true, [:call_count])
+  test "code without lambdas leaves no module stored" do
+    snippet = "n * #{System.unique_integer([:positive])}"
+    {:ok, module} = Glebe.Eval.compile(snippet, ["n"])
+    source = "fn main() { return eval(#{inspect(snippet)}, {\"n\": 2}) }"
 
-    try do
-      assert {:ok, _, first} = TestRun.fuel(source, "main")
-      assert {:ok, _, second} = TestRun.fuel(source, "main")
-      assert first == second
-      assert {:call_count, 1} = :erlang.trace_info({Glebe.Eval, :compile, 2}, :call_count)
-    after
-      :erlang.trace_pattern({Glebe.Eval, :compile, 2}, false, [:call_count])
-    end
+    assert {:ok, _} = TestRun.call(source, "main")
+    assert :persistent_term.get({Code, module.hash}, nil) == nil
   end
 
-  test "a source that fails to check is cached too" do
-    source = "fn main() { return eval(\"nope#{System.unique_integer([:positive])}\", {}) }"
-    :erlang.trace_pattern({Glebe.Eval, :compile, 2}, true, [:call_count])
+  test "a lambda made by eval can be called after eval returns" do
+    snippet = "fn(v) => v * k + #{System.unique_integer([:positive])} * 0"
+    {:ok, module} = Glebe.Eval.compile(snippet, ["k"])
+    source = "fn main() {\nlet f = eval(#{inspect(snippet)}, {\"k\": 3})\nreturn f(2)\n}"
 
-    try do
-      assert {:error, %{"kind" => "eval"}} = TestRun.call(source, "main")
-      assert {:error, %{"kind" => "eval"}} = TestRun.call(source, "main")
-      assert {:call_count, 1} = :erlang.trace_info({Glebe.Eval, :compile, 2}, :call_count)
-    after
-      :erlang.trace_pattern({Glebe.Eval, :compile, 2}, false, [:call_count])
-    end
+    assert {:ok, 6} = TestRun.call(source, "main")
+    assert :persistent_term.get({Code, module.hash}, nil) != nil
+  end
+
+  test "eval inside eval reaches the built-in" do
+    source = ~S|fn main() { return eval("eval(\"1 + x\", {\"x\": y})", {"y": 2}) }|
+    assert {:ok, 3} = TestRun.call(source, "main")
+  end
+
+  test "repeated calls cost the same fuel" do
+    source = ~S|fn main() { return eval("n * 2", {"n": 2}) }|
+    assert {:ok, 4, fuel} = TestRun.fuel(source, "main")
+    assert {:ok, 4, ^fuel} = TestRun.fuel(source, "main")
   end
 end
