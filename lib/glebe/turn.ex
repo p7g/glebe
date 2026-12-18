@@ -16,13 +16,14 @@ defmodule Glebe.Turn do
 
   @heap :glebe_heap
   @fields :glebe_fields
-  @fuel :glebe_fuel
+  @left :glebe_left
+  @reserve :glebe_reserve
   @budget :glebe_budget
   @self :glebe_self
   @cpu :glebe_cpu
 
-  # Check the reduction count each time the fuel used passes a multiple of
-  # this, and when the turn ends.
+  # Check the reduction count each time about this much fuel is used, and
+  # when the turn ends.
   @cpu_interval 1024
 
   @doc """
@@ -42,30 +43,30 @@ defmodule Glebe.Turn do
   logged and becomes an error of kind `internal`.
   """
   def run(heap, fields, budget, fun, opts \\ []) do
-    Process.put(@heap, heap)
-    Process.put(@fields, fields)
-    Process.put(@fuel, 0)
-    Process.put(@budget, budget)
-    Process.put(@self, Keyword.get(opts, :self, {:ref, nil}))
+    :erlang.put(@heap, heap)
+    :erlang.put(@fields, fields)
+    :erlang.put(@budget, budget)
+    fill(budget)
+    :erlang.put(@self, Keyword.get(opts, :self, {:ref, nil}))
 
     case Keyword.get(opts, :cpu) do
       nil -> Process.delete(@cpu)
-      limit -> Process.put(@cpu, {reductions(), limit})
+      limit -> :erlang.put(@cpu, {reductions(), limit})
     end
 
     try do
       value = fun.()
       check_cpu()
-      {:ok, value, Process.get(@heap), Process.get(@fields), Process.get(@fuel)}
+      {:ok, value, :erlang.get(@heap), :erlang.get(@fields), used()}
     catch
       :throw, thrown ->
-        {:error, error(thrown), Process.get(@fuel)}
+        {:error, error(thrown), used()}
 
       kind, reason ->
         Logger.error("Glebe internal error: " <> Exception.format(kind, reason, __STACKTRACE__))
-        {:error, %{"kind" => "internal", "message" => "the runtime failed"}, Process.get(@fuel)}
+        {:error, %{"kind" => "internal", "message" => "the runtime failed"}, used()}
     after
-      Enum.each([@heap, @fields, @fuel, @budget, @self, @cpu], &Process.delete/1)
+      Enum.each([@heap, @fields, @left, @reserve, @budget, @self, @cpu], &Process.delete/1)
     end
   end
 
@@ -86,23 +87,23 @@ defmodule Glebe.Turn do
     do: %{"kind" => "cpu", "message" => "the turn used far more CPU than its fuel accounts for"}
 
   @doc "Returns the current turn's heap."
-  def heap, do: Process.get(@heap)
+  def heap, do: :erlang.get(@heap)
 
   @doc "Replaces the current turn's heap."
   def put_heap(heap) do
-    Process.put(@heap, heap)
+    :erlang.put(@heap, heap)
     :ok
   end
 
   @doc "Returns field `index` of the actor running the turn."
-  def field(index), do: elem(Process.get(@fields), index)
+  def field(index), do: elem(:erlang.get(@fields), index)
 
   @doc "Returns the fields of the actor running the turn, as a tuple."
-  def field_values, do: Process.get(@fields)
+  def field_values, do: :erlang.get(@fields)
 
   @doc "Sets field `index` of the actor running the turn."
   def set_field(index, value) do
-    Process.put(@fields, put_elem(Process.get(@fields), index, value))
+    :erlang.put(@fields, put_elem(:erlang.get(@fields), index, value))
     :ok
   end
 
@@ -110,7 +111,7 @@ defmodule Glebe.Turn do
   Returns the reference to the actor running the turn. Until references
   exist (stage 3), this is a placeholder.
   """
-  def this, do: Process.get(@self)
+  def this, do: :erlang.get(@self)
 
   @doc """
   Adds `cost` to the fuel used. Throws `:glebe_fuel` once the total passes
@@ -118,17 +119,34 @@ defmodule Glebe.Turn do
   limit. No `try` in the program catches either.
   """
   def charge(cost) do
-    before = Process.get(@fuel)
-    used = before + cost
-    Process.put(@fuel, used)
-    if used > Process.get(@budget), do: throw(:glebe_fuel)
-    if div(used, @cpu_interval) != div(before, @cpu_interval), do: check_cpu()
+    # Count down only to the next reduction check, so the common case is
+    # one read, one write and one comparison. The rest of the budget waits
+    # in the reserve until the count goes below zero.
+    left = :erlang.get(@left) - cost
+    :erlang.put(@left, left)
+    if left < 0, do: refill()
     :ok
   end
 
+  defp refill do
+    total = :erlang.get(@left) + :erlang.get(@reserve)
+    if total < 0, do: throw(:glebe_fuel)
+    check_cpu()
+    fill(total)
+  end
+
+  # Splits `total` fuel between the count and the reserve.
+  defp fill(total) do
+    left = min(total, @cpu_interval)
+    :erlang.put(@left, left)
+    :erlang.put(@reserve, total - left)
+  end
+
+  defp used, do: :erlang.get(@budget) - :erlang.get(@left) - :erlang.get(@reserve)
+
   defp check_cpu do
-    case Process.get(@cpu) do
-      nil -> :ok
+    case :erlang.get(@cpu) do
+      :undefined -> :ok
       {start, limit} -> if reductions() - start > limit, do: throw(:glebe_cpu), else: :ok
     end
   end

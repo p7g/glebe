@@ -179,8 +179,7 @@ defmodule Glebe.Compile do
       frame_size: frame_size(owner),
       params: fun.params,
       boxed: ctx.boxed,
-      metered?: ctx.metered?,
-      body: block(fun.body, ctx)
+      body: block(fun.body, ctx, 1)
     }
   end
 
@@ -192,8 +191,7 @@ defmodule Glebe.Compile do
       params: ids,
       captures: captures,
       boxed: ctx.boxed,
-      metered?: ctx.metered?,
-      body: block(body, ctx)
+      body: block(body, ctx, 1)
     }
   end
 
@@ -224,12 +222,64 @@ defmodule Glebe.Compile do
   # ---------------------------------------------------------------------
   # Statements
 
-  defp block([], _ctx), do: fn frame -> {:ok, frame} end
-  defp block([stmt], ctx), do: stmt(stmt, ctx)
+  @compounds [:if, :while, :for, :try]
 
-  defp block([stmt | rest], ctx) do
-    first = stmt(stmt, ctx)
-    rest = block(rest, ctx)
+  # Charge each straight-line run once, before its first statement, for
+  # all of it. A run is a sequence of simple statements, followed by the
+  # part of an if, while, for or try that always runs when it is reached:
+  # an if's first condition and a for's iterable. The rest of a compound
+  # statement charges for itself as it runs. A run that ends early by
+  # `return`, `break`, `continue` or an error has paid for the statements
+  # it skipped, as the spec allows.
+  #
+  # `entry` is a cost paid every time the block starts, such as a call's
+  # or a loop iteration's. It joins the first run's charge.
+  defp block(stmts, ctx, entry \\ 0) do
+    {runs, last} =
+      Enum.reduce(stmts, {[], []}, fn stmt, {runs, current} ->
+        if compound?(stmt),
+          do: {[Enum.reverse([stmt | current]) | runs], []},
+          else: {runs, [stmt | current]}
+      end)
+
+    runs = Enum.reverse(if last == [], do: runs, else: [Enum.reverse(last) | runs])
+
+    case runs do
+      [] ->
+        metered(sequence([]), entry, ctx)
+
+      [first | rest] ->
+        sequence([run(first, entry, ctx) | Enum.map(rest, &run(&1, 0, ctx))])
+    end
+  end
+
+  defp run(stmts, extra, ctx) do
+    cost = stmts |> Enum.map(&prepaid_cost/1) |> Enum.sum()
+
+    closures =
+      Enum.map(stmts, fn stmt ->
+        if compound?(stmt), do: compound(stmt, ctx), else: simple(stmt, ctx)
+      end)
+
+    metered(sequence(closures), cost + extra, ctx)
+  end
+
+  # Returns what a statement's run pays for it in advance.
+  defp prepaid_cost({:if, _, [{cond, _} | _], _}), do: count(cond)
+  defp prepaid_cost({:for, _, _, iterable, _}), do: count(iterable)
+  defp prepaid_cost({:while, _, _, _}), do: 0
+  defp prepaid_cost({:try, _, _, _, _, _}), do: 0
+  defp prepaid_cost(stmt), do: cost(stmt)
+
+  defp compound?(stmt), do: elem(stmt, 0) in @compounds
+
+  # Returns a closure that runs `closures` in order, stopping at the first
+  # that doesn't end with `{:ok, frame}`.
+  defp sequence([]), do: fn frame -> {:ok, frame} end
+  defp sequence([only]), do: only
+
+  defp sequence([first | rest]) do
+    rest = sequence(rest)
 
     fn frame ->
       case first.(frame) do
@@ -239,20 +289,10 @@ defmodule Glebe.Compile do
     end
   end
 
-  # if, while, for and try charge for their parts as they run them.
-  defp stmt({kind, _, _, _} = node, ctx) when kind in [:if, :while],
-    do: compound(node, ctx)
-
-  defp stmt({kind, _, _, _, _} = node, ctx) when kind in [:for],
-    do: compound(node, ctx)
-
-  defp stmt({:try, _, _, _, _, _} = node, ctx), do: compound(node, ctx)
-
-  defp stmt(node, ctx), do: metered(simple(node, ctx), cost(node), ctx)
-
   # Returns `fun`, a closure that takes a frame, charging `cost` before it
   # runs.
   defp metered(fun, _cost, %{metered?: false}), do: fun
+  defp metered(fun, 0, _ctx), do: fun
 
   defp metered(fun, cost, _ctx) do
     fn frame ->
@@ -309,9 +349,11 @@ defmodule Glebe.Compile do
     otherwise = if else_body, do: block(else_body, ctx), else: fn frame -> {:ok, frame} end
 
     clauses
+    |> Enum.with_index()
     |> Enum.reverse()
-    |> Enum.reduce(otherwise, fn {cond, body}, next ->
-      test = metered(expr(cond, ctx), count(cond), ctx)
+    |> Enum.reduce(otherwise, fn {{cond, body}, i}, next ->
+      # The run that ends with this if has paid for the first condition.
+      test = if i == 0, do: expr(cond, ctx), else: metered(expr(cond, ctx), count(cond), ctx)
       body = block(body, ctx)
 
       fn frame ->
@@ -341,9 +383,10 @@ defmodule Glebe.Compile do
   end
 
   defp compound({:for, _, ids, iterable, body}, ctx) do
-    items = metered(expr(iterable, ctx), count(iterable), ctx)
+    # The run that ends with this for has paid for the iterable.
+    items = expr(iterable, ctx)
     # Charge 1 per iteration.
-    body = metered(block(body, ctx), 1, ctx)
+    body = block(body, ctx, 1)
 
     bind =
       case ids do
