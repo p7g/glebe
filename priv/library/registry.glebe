@@ -12,6 +12,12 @@ fn names(registry) {
   return call(registry, (:names,))
 }
 
+/// Returns the source text of the module registered at `path`, such as
+/// "tasks", or nil.
+fn source(registry, path) {
+  return call(registry, (:source, path))
+}
+
 /// Loads `sources`, a map from module path to source text, and moves
 /// the registry's names to the new versions, with those of the
 /// registered modules that import them. Returns a map from definition
@@ -20,8 +26,8 @@ fn load(registry, sources) {
   return call(registry, (:load, sources))
 }
 
-/// Returns a reference to the same registry that takes only `lookup`
-/// and `names`.
+/// Returns a reference to the same registry that takes only `lookup`,
+/// `names` and `source`.
 fn read_only(registry) {
   return call(registry, (:read_only,))
 }

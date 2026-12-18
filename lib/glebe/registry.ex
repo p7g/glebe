@@ -12,13 +12,15 @@ defmodule Glebe.Registry do
       dot and an actor name, at its registered version, or nil.
     * `(:names,)` - returns the names of the registered definitions,
       sorted.
+    * `(:source, path)` - returns the source text of the module
+      registered at `path`, or nil.
     * `(:load, sources)` - loads `sources`, a map from module path to
       source text, as `Glebe.Code.load/3` does, and moves the registry's
       names. Returns a map from definition name to definition for every
       module compiled. Raises `eval` for code that doesn't check, with
       the problems in its `"issues"` list.
     * `(:read_only,)` - returns a reference to the same registry that
-      takes only `:lookup` and `:names`.
+      takes only `:lookup`, `:names` and `:source`.
 
   Looking up code grants no authority, since a module acts only on the
   references passed to it. Moving names does: it changes what every
@@ -46,7 +48,7 @@ defmodule Glebe.Registry do
       "name" => "Registry",
       "doc" =>
         "Maps module paths to versions. The module glebe/registry wraps these messages. " <>
-          "A read-only registry takes only lookup and names.",
+          "A read-only registry takes only lookup, names and source.",
       "handlers" => [
         %{
           "name" => "lookup",
@@ -54,6 +56,11 @@ defmodule Glebe.Registry do
           "doc" => "Returns the registered definition `name`, such as \"tasks.TaskList\", or nil."
         },
         %{"name" => "names", "params" => [], "doc" => "Returns the registered definition names, sorted."},
+        %{
+          "name" => "source",
+          "params" => ["path"],
+          "doc" => "Returns the source text of the module registered at `path`, or nil."
+        },
         %{
           "name" => "load",
           "params" => ["sources"],
@@ -64,7 +71,7 @@ defmodule Glebe.Registry do
         %{
           "name" => "read_only",
           "params" => [],
-          "doc" => "Returns a reference to this registry that takes only lookup and names."
+          "doc" => "Returns a reference to this registry that takes only lookup, names and source."
         }
       ]
     }
@@ -94,6 +101,19 @@ defmodule Glebe.Registry do
 
     {:reply, Enum.sort(names), state}
   end
+
+  def handle_message({:source, path}, _from, state) when is_binary(path) do
+    source =
+      case Map.fetch(Glebe.Runtime.registry(state.runtime), path) do
+        {:ok, hash} -> Code.fetch(hash).source
+        :error -> nil
+      end
+
+    {:reply, source, state}
+  end
+
+  def handle_message({:source, _}, _from, state),
+    do: {:error, type("(:source, path) takes a module path, a string"), state}
 
   def handle_message({:read_only}, _from, state),
     do: {:reply, Native.facet_ref(:read_only), state}
@@ -174,8 +194,8 @@ defmodule Glebe.Registry do
   defp no_handler(from) do
     message =
       if Native.facet(from) == :read_only,
-        do: "a read-only registry takes (:lookup, name) and (:names,)",
-        else: "a registry takes (:lookup, name), (:names,), (:load, sources) and (:read_only,)"
+        do: "a read-only registry takes (:lookup, name), (:names,) and (:source, path)",
+        else: "a registry takes (:lookup, name), (:names,), (:source, path), (:load, sources) and (:read_only,)"
 
     %{"kind" => "no_handler", "message" => message}
   end

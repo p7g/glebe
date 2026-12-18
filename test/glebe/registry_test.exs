@@ -104,6 +104,14 @@ defmodule Glebe.RegistryTest do
     assert {:ok, 1} = Runtime.call(c.rt, c.agent, {:spawn_named, c.registry, "app.App", {:n}})
   end
 
+  test "source returns a registered module's text, through a read-only registry too", c do
+    {:ok, read_only} = Runtime.call(c.rt, c.registry, {:read_only})
+    assert {:ok, lib_source} = Runtime.call(c.rt, read_only, {:source, "lib"})
+    assert lib_source == lib(1)
+    assert {:ok, nil} = Runtime.call(c.rt, c.registry, {:source, "nope"})
+    assert {:error, %{"kind" => "type"}} = Runtime.call(c.rt, c.registry, {:source, 3})
+  end
+
   test "a load through the code reference moves no names", c do
     before = Runtime.registry(c.rt)
 
