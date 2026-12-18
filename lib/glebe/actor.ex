@@ -40,13 +40,19 @@ defmodule Glebe.Actor do
   # monitor of the callee, so a late reply is dropped once the caller
   # stops waiting.
   #
-  #   {:glebe_call, reply_to, msg, deadline, gates}  caller -> callee
-  #   {:glebe_send, from, msg, on_error, gates}      sender -> target
-  #   {:glebe_failed, on_error, error}               target -> sender
-  #   {:glebe_reply, reply_to, result}               callee -> caller
-  #   {:glebe_host_call, reply_to, term}             Elixir -> actor
-  #   {:glebe_host_info, reply_to, key}              Elixir -> actor
-  #   {:glebe_host_stop}                             Elixir -> actor
+  #   {:glebe_call, reply_to, msg, deadline, gates}   caller -> callee
+  #   {:glebe_send, from, msg, on_error, gates}       sender -> target
+  #   {:glebe_failed, on_error, error}                target -> sender
+  #   {:glebe_reply, reply_to, result}                callee -> caller
+  #   {:glebe_probe, initiator, id, path, sent_at}    waiting -> its callee
+  #   {:glebe_host_call, reply_to, term, deadline}    Elixir -> actor
+  #   {:glebe_host_info, reply_to, key}               Elixir -> actor
+  #   {:glebe_host_stop}                              Elixir -> actor
+  #
+  # A deadline is the milliseconds left, or :infinity, because monotonic
+  # time is per node. Probes are deadlock detection's (see
+  # `Glebe.Builtins.Actors.call/3`); an actor that isn't waiting drops
+  # them.
 
   @defaults %{fuel: 1_000_000, memory: 256 * 1024 * 1024, cpu: nil, watchdog: 30_000}
   @cpu_per_fuel 1_000
@@ -55,6 +61,7 @@ defmodule Glebe.Actor do
   # in `Glebe.Builtins.Actors`.
   @context :glebe_context
   @exit :glebe_exit
+  @deadline :glebe_deadline
 
   @doc """
   Starts an actor from the definition `name` in the loaded `module`, with
@@ -92,10 +99,11 @@ defmodule Glebe.Actor do
   a turn raises, the kinds are `no_handler` when no handler has that name
   and number of arguments, `type` when `message` isn't such a tuple, and
   `cpu`, `memory`, `stopped` or `timeout` when the actor ended or didn't
-  answer in time.
+  answer in time. The handler's calls inherit `timeout` as their
+  deadline.
   """
   def call(pid, message, timeout \\ :infinity) do
-    case request(pid, {:glebe_host_call, :reply_to, message}, timeout) do
+    case request(pid, {:glebe_host_call, :reply_to, message, timeout}, timeout) do
       {:down, reason} -> {:error, error_map(down_error(reason))}
       result -> result
     end
@@ -181,6 +189,16 @@ defmodule Glebe.Actor do
   def request_exit, do: :erlang.put(@exit, true)
 
   @doc false
+  # Returns the monotonic time in milliseconds by which the running turn's
+  # caller stops waiting, or :infinity.
+  def deadline do
+    case :erlang.get(@deadline) do
+      :undefined -> :infinity
+      deadline -> deadline
+    end
+  end
+
+  @doc false
   # Reports `error`, packed, that no `on_error` takes.
   def unhandled(%{name: name, errors: errors}, packed) do
     error = Value.packed_to_elixir(packed)
@@ -244,10 +262,10 @@ defmodule Glebe.Actor do
 
   defp loop(state) do
     receive do
-      {:glebe_call, reply_to, msg, _deadline, _gates} ->
+      {:glebe_call, reply_to, msg, deadline, _gates} ->
         {result, state} =
           case handler(state, packed_tag(msg)) do
-            {:ok, index} -> turn(state, call_run(state, index, msg), :packed)
+            {:ok, index} -> turn(state, call_run(state, index, msg), :packed, deadline)
             {:error, error} -> {{:error, packed(error)}, state}
           end
 
@@ -258,7 +276,7 @@ defmodule Glebe.Actor do
         state =
           case handler(state, packed_tag(msg)) do
             {:ok, index} ->
-              case turn(state, send_run(state, index, msg), :packed) do
+              case turn(state, send_run(state, index, msg), :packed, :infinity) do
                 {{:ok, _}, state} -> state
                 {{:error, error}, state} -> bounced(state, from, on_error, error)
               end
@@ -275,7 +293,7 @@ defmodule Glebe.Actor do
         state =
           case handler(state, {name, arity + 1}) do
             {:ok, index} ->
-              case turn(state, failed_run(state, index, on_error, error), :packed) do
+              case turn(state, failed_run(state, index, on_error, error), :packed, :infinity) do
                 {{:ok, _}, state} -> state
                 {{:error, error}, state} -> unhandled_in(state, error)
               end
@@ -287,10 +305,10 @@ defmodule Glebe.Actor do
 
         next(state)
 
-      {:glebe_host_call, reply_to, message} ->
+      {:glebe_host_call, reply_to, message, deadline} ->
         {result, state} =
           case host_handler(state, message) do
-            {:ok, index, args} -> turn(state, host_run(state, index, args), :elixir)
+            {:ok, index, args} -> turn(state, host_run(state, index, args), :elixir, deadline)
             {:error, error} -> {{:error, error_map(error)}, state}
           end
 
@@ -343,7 +361,7 @@ defmodule Glebe.Actor do
         unhandled(state.context, error)
         finish(state)
 
-      {:glebe_host_call, reply_to, _message} ->
+      {:glebe_host_call, reply_to, _message, _deadline} ->
         send(reply_to, {:glebe_reply, reply_to, {:error, error_map(stopped())}})
         finish(state)
     after
@@ -444,12 +462,17 @@ defmodule Glebe.Actor do
 
   # Runs `run` as a turn, and returns `{{:ok, value} | {:error, error},
   # state}`. `errors` is the form of the error, as `Glebe.Turn.run/5`
-  # takes it.
-  defp turn(state, run, errors) do
+  # takes it, and `deadline` the milliseconds the caller waits.
+  defp turn(state, run, errors, deadline) do
     limits = state.context.limits
     turns = state.turns + 1
     Watchdog.start_turn(state.watched, turns, limits.watchdog)
     :erlang.put(@exit, false)
+
+    :erlang.put(
+      @deadline,
+      if(deadline == :infinity, do: :infinity, else: now() + deadline)
+    )
 
     result =
       Turn.run(state.heap, state.fields, limits.fuel, run,
@@ -459,6 +482,7 @@ defmodule Glebe.Actor do
       )
 
     Watchdog.end_turn()
+    :erlang.erase(@deadline)
     exiting = :erlang.erase(@exit)
     state = %{state | turns: turns}
 
@@ -472,4 +496,6 @@ defmodule Glebe.Actor do
         {{:error, error}, %{state | last_fuel: fuel}}
     end
   end
+
+  defp now, do: System.monotonic_time(:millisecond)
 end

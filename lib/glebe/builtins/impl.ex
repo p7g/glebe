@@ -40,6 +40,7 @@ defmodule Glebe.Builtins.Impl do
 
   defp global("spawn", [d]), do: Actors.spawn(d)
   defp global("call", [ref, msg]), do: Actors.call(ref, msg)
+  defp global("call", [ref, msg, seconds]), do: Actors.call(ref, msg, seconds)
   defp global("send", [ref, msg, on_error]), do: Actors.send(ref, msg, on_error)
   defp global("exit", []), do: Actors.exit()
   defp global("type", [v]), do: type(v)
