@@ -25,7 +25,7 @@ defmodule Glebe.Actor do
 
   use GenServer
 
-  alias Glebe.{Code, Heap, Turn, Value}
+  alias Glebe.{Code, Heap, Turn, Value, Watchdog}
 
   @defaults %{fuel: 1_000_000, memory: 256 * 1024 * 1024, cpu: nil, watchdog: 30_000}
   @cpu_per_fuel 1_000
@@ -112,7 +112,9 @@ defmodule Glebe.Actor do
        limits: limits,
        heap: heap,
        fields: fields,
-       last_fuel: 0
+       last_fuel: 0,
+       turns: 0,
+       watched: Watchdog.new_cell()
      }}
   end
 
@@ -169,7 +171,8 @@ defmodule Glebe.Actor do
 
   defp turn(index, args, state) do
     %{hash: hash, limits: limits} = state
-    {:ok, watchdog} = :timer.exit_after(limits.watchdog, self(), :cpu)
+    turns = state.turns + 1
+    timer = Watchdog.watch(state.watched, turns, limits.watchdog)
 
     run = fn ->
       args = Enum.map(args, fn arg -> Turn.alloc(&Value.from_elixir(arg, &1)) end)
@@ -183,7 +186,8 @@ defmodule Glebe.Actor do
         self: {:ref, self()}
       )
 
-    :timer.cancel(watchdog)
+    Watchdog.release(state.watched, timer)
+    state = %{state | turns: turns}
 
     case result do
       {:ok, value, heap, fields, fuel} ->

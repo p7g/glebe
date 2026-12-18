@@ -169,11 +169,18 @@ defmodule Bench.Turns do
     Bench.row(["Turn.run, empty", per_call.(fn _ -> Turn.run(Heap.new(), {0}, 1000, fn -> nil end) end)])
 
     Bench.row([
-      "watchdog timer",
+      ":timer.exit_after and cancel",
       per_call.(fn _ ->
         {:ok, t} = :timer.exit_after(30_000, self(), :cpu)
         :timer.cancel(t)
       end)
+    ])
+
+    cell = Glebe.Watchdog.new_cell()
+
+    Bench.row([
+      "Watchdog.watch and release",
+      per_call.(fn i -> Glebe.Watchdog.release(cell, Glebe.Watchdog.watch(cell, i, 30_000)) end)
     ])
 
     Bench.row(["Process.info reductions", per_call.(fn _ -> Process.info(self(), :reductions) end)])

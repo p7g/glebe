@@ -206,6 +206,13 @@ defmodule Glebe.ActorTest do
       assert kind(Actor.call(c, {:get})) == "stopped"
     end
 
+    test "the watchdog leaves an actor alone once its turn has ended" do
+      c = start(@counter, "Counter", watchdog: 20)
+      assert Actor.call(c, {:inc, 1}) == {:ok, 1}
+      Process.sleep(60)
+      assert Actor.call(c, {:get}) == {:ok, 1}
+    end
+
     test "an actor past its memory limit ends" do
       source = """
       actor Hog {
