@@ -241,8 +241,8 @@ defmodule Glebe.ActorTest do
 
       c = start(source, "Churn")
       assert Actor.call(c, {:churn, 2_000}) == {:ok, 1}
-      heap = :sys.get_state(c).heap
-      assert map_size(heap.objects) == 1
+      {:dictionary, dict} = Process.info(c, :dictionary)
+      assert Enum.count(dict, fn {key, _} -> is_integer(key) end) == 1
     end
   end
 end

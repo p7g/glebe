@@ -364,7 +364,21 @@ defmodule Bench.Collect do
         end)
         |> then(fn {items, heap} -> Heap.new_list(heap, items) end)
 
-      us = Bench.time(fn -> Heap.collect(heap, [root]) end, 5)
+      # Collection erases the garbage in place, so allocate it again before
+      # each timed run.
+      refill = fn ->
+        Enum.reduce(1..live, heap, fn i, heap -> elem(Heap.new_list(heap, [i]), 1) end)
+      end
+
+      us =
+        Enum.map(1..6, fn _ ->
+          heap = refill.()
+          elem(:timer.tc(fn -> Heap.collect(heap, [root]) end), 0)
+        end)
+        |> tl()
+        |> Enum.sort()
+        |> Enum.at(2)
+
       Bench.row([live, us, Bench.round(us * 1000 / live)])
     end
   end
