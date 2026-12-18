@@ -71,6 +71,8 @@ defmodule Glebe.Actor do
   @context :glebe_context
   @exit :glebe_exit
   @deadline :glebe_deadline
+  @revoked :glebe_revoked
+  @monitors :glebe_monitors
 
   @doc """
   Starts an actor from the definition `name` in the loaded `module`, with
@@ -91,6 +93,16 @@ defmodule Glebe.Actor do
 
     {:ok, spawn_actor(module.hash, context, nil)}
   end
+
+  @doc false
+  # Records the revocation of `token`. Messages through a reference gated
+  # by it fail with `revoked` from then on.
+  def revoke(token), do: :erlang.put(@revoked, MapSet.put(:erlang.get(@revoked), token))
+
+  @doc false
+  # Records a monitor the running turn created, which is kept if the turn
+  # returns and removed if it fails.
+  def add_monitor(ref, packed), do: :erlang.put(@monitors, [{ref, packed} | :erlang.get(@monitors)])
 
   @doc false
   # Returns the default reduction ceiling for a turn with `fuel`.
@@ -260,6 +272,7 @@ defmodule Glebe.Actor do
   @doc false
   def init(hash, context, owner) do
     :erlang.put(@context, context)
+    :erlang.put(@revoked, MapSet.new())
     owner_ref = owner && Process.monitor(owner)
     definition = Map.fetch!(Code.fetch(hash).actors, context.name)
     empty = List.to_tuple(Enum.map(definition.fields, fn _ -> nil end))
@@ -285,30 +298,35 @@ defmodule Glebe.Actor do
       last_fuel: 0,
       turns: 0,
       exiting: false,
+      monitors: %{},
       watched: Watchdog.new_cell()
     })
   end
 
   defp loop(state) do
     receive do
-      {:glebe_call, reply_to, msg, deadline, _gates} ->
+      {:glebe_call, reply_to, msg, deadline, gates} ->
         {result, state} =
-          case handler(state, packed_tag(msg)) do
+          case dispatch(state, msg, gates) do
             {:ok, index} -> turn(state, call_run(state, index, msg), :packed, deadline)
+            :revoked -> {{:ok, {nil, {}}}, state}
             {:error, error} -> {{:error, packed(error)}, state}
           end
 
         send(reply_to, {:glebe_reply, reply_to, result})
         next(state)
 
-      {:glebe_send, from, msg, on_error, _gates} ->
+      {:glebe_send, from, msg, on_error, gates} ->
         state =
-          case handler(state, packed_tag(msg)) do
+          case dispatch(state, msg, gates) do
             {:ok, index} ->
               case turn(state, send_run(state, index, msg), :packed, :infinity) do
                 {{:ok, _}, state} -> state
                 {{:error, error}, state} -> bounced(state, from, on_error, error)
               end
+
+            :revoked ->
+              state
 
             {:error, error} ->
               bounced(state, from, on_error, packed(error))
@@ -353,6 +371,25 @@ defmodule Glebe.Actor do
 
       {:DOWN, ref, :process, _, _} when ref == state.owner ->
         finish(state)
+
+      {:DOWN, ref, :process, _, _} when is_map_key(state.monitors, ref) ->
+        {msg, monitors} = Map.pop!(state.monitors, ref)
+        state = %{state | monitors: monitors}
+
+        # Run `msg` as a send from this actor with no on_error.
+        state =
+          case handler(state, packed_tag(msg)) do
+            {:ok, index} ->
+              case turn(state, send_run(state, index, msg), :packed, :infinity) do
+                {{:ok, _}, state} -> state
+                {{:error, error}, state} -> unhandled_in(state, error)
+              end
+
+            {:error, error} ->
+              unhandled_in(state, packed(error))
+          end
+
+        next(state)
 
       _other ->
         loop(state)
@@ -405,6 +442,30 @@ defmodule Glebe.Actor do
   defp packed_tag({{:tup, elements, _}, _objects}) do
     {:sym, name} = elem(elements, 0)
     {name, tuple_size(elements) - 1}
+  end
+
+  # Returns what to do with a message that came through a reference with
+  # `gates`: `{:ok, index}` to run the handler `index`, `:revoked` when the
+  # message revoked a token, or `{:error, {kind, message}}`.
+  defp dispatch(_state, msg, {:revoker, token}) do
+    case packed_tag(msg) do
+      {"revoke", 0} ->
+        revoke(token)
+        :revoked
+
+      _ ->
+        {:error, {:no_handler, "a revoker takes only the message (:revoke,)"}}
+    end
+  end
+
+  defp dispatch(state, msg, gates) do
+    revoked = :erlang.get(@revoked)
+
+    if Enum.any?(gates, &MapSet.member?(revoked, &1)) do
+      {:error, {:revoked, "this reference was revoked"}}
+    else
+      handler(state, packed_tag(msg))
+    end
   end
 
   # Returns `{:ok, index}` with the entry index of the handler `name` that
@@ -497,6 +558,7 @@ defmodule Glebe.Actor do
     turns = state.turns + 1
     Watchdog.start_turn(state.watched, turns, limits.watchdog)
     :erlang.put(@exit, false)
+    :erlang.put(@monitors, [])
 
     :erlang.put(
       @deadline,
@@ -513,15 +575,27 @@ defmodule Glebe.Actor do
     Watchdog.end_turn()
     :erlang.erase(@deadline)
     exiting = :erlang.erase(@exit)
+    added = :erlang.erase(@monitors)
     state = %{state | turns: turns}
 
     case result do
       {:ok, value, heap, fields, fuel} ->
         heap = if Heap.collect?(heap), do: Heap.collect(heap, Tuple.to_list(fields)), else: heap
-        state = %{state | heap: heap, fields: fields, last_fuel: fuel, exiting: exiting}
+        monitors = Enum.into(added, state.monitors)
+
+        state = %{
+          state
+          | heap: heap,
+            fields: fields,
+            last_fuel: fuel,
+            exiting: exiting,
+            monitors: monitors
+        }
+
         {{:ok, value}, state}
 
       {:error, error, fuel} ->
+        Enum.each(added, fn {ref, _} -> Process.demonitor(ref, [:flush]) end)
         {{:error, error}, %{state | last_fuel: fuel}}
     end
   end

@@ -103,6 +103,23 @@ defmodule Glebe.Builtins.Actors do
     message!(msg, "call's message")
     deadline = deadline!(seconds)
 
+    case gates do
+      {:revoker, token} when pid == self() -> revoke_own(token, msg)
+      _ -> call(pid, gates, msg, deadline)
+    end
+  end
+
+  # Revokes a reference to the running actor, as its loop would.
+  defp revoke_own(token, {:tup, {{:sym, "revoke"}}, 1}) do
+    Cost.charge("call", 1)
+    Actor.revoke(token)
+    nil
+  end
+
+  defp revoke_own(_token, _msg),
+    do: raise_error(:no_handler, "a revoker takes only the message (:revoke,)")
+
+  defp call(pid, gates, msg, deadline) do
     if pid == self() do
       raise_error(:deadlock, "an actor can't call itself; call a helper fn instead")
     end
@@ -242,6 +259,36 @@ defmodule Glebe.Builtins.Actors do
     end
 
     nil
+  end
+
+  @doc """
+  Sends `msg` to the running actor, as a send with no on_error, when the
+  actor `ref` names ends or can't be reached. Returns nil. The monitor is
+  removed if the turn fails, and doesn't keep the actor alive.
+  """
+  def monitor(ref, msg) do
+    {pid, _gates} = reference!(ref, "monitor")
+    message!(msg, "monitor's message")
+    Cost.charge("monitor", 1)
+    Actor.add_monitor(Process.monitor(pid), pack(msg))
+    nil
+  end
+
+  @doc """
+  Returns `(r, revoke)`: `r` reaches the same actor as `ref`, until
+  `revoke` gets the message `(:revoke,)`. From then on every message
+  through `r`, or a reference made from it, fails with `revoked`.
+  """
+  def revocable(ref) do
+    case reference!(ref, "revocable") do
+      {_pid, {:revoker, _}} ->
+        raise_error(:type, "revocable takes a reference to an actor, not a revoker")
+
+      {pid, gates} ->
+        Cost.charge("revocable", 1)
+        token = make_ref()
+        {:tup, {{:ref, pid, [token | gates]}, {:ref, pid, {:revoker, token}}}, 2}
+    end
   end
 
   @doc "Ends the running actor once the turn returns. Returns nil."

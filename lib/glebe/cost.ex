@@ -99,6 +99,8 @@ defmodule Glebe.Cost do
     "call" => 300_000,
     "send" => 100_000,
     "spawn" => 500_000,
+    "monitor" => 50_000,
+    "revocable" => 5000,
     # Per value of a message, its on_error or a call's result, as
     # Glebe.Value.pack/3 counts them.
     "message" => 5000
