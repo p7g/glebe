@@ -10,20 +10,83 @@ defmodule Glebe.Builtins.Actors do
 
   import Kernel, except: [spawn: 1]
   import Glebe.Error, only: [raise_error: 2]
-  alias Glebe.{Actor, Code, Cost, Ops, Turn, Value, Watchdog}
+  alias Glebe.{Actor, Census, Code, Cost, Heap, Ops, Turn, Value, Watchdog}
 
   @doc """
   Starts an actor from the definition `definition`, owned by the running
-  actor and with its limits, and returns a reference to it.
+  actor, and returns a reference to it.
+
+  The child gets its owner's limits, lowered by `limits`, a map with any
+  of "fuel", "memory" and "actors", each a positive integer. Raises
+  `limits` when a value is larger than the owner's, or when the spawn
+  would put an actor tree past its limit of live actors, and `type` for
+  another key or value.
   """
-  def spawn({:def, hash, index}) do
+  def spawn(definition, limits \\ nil)
+
+  def spawn({:def, hash, index}, limits) do
+    lowered = limits!(limits)
     Cost.charge("spawn", 1)
     {name, _} = Enum.find(Code.fetch(hash).actors, fn {_, actor} -> actor.index == index end)
-    context = %{Actor.context() | name: name}
+    context = Enum.reduce(lowered, %{Actor.context() | name: name}, &lower/2)
     {:ref, Actor.spawn_actor(hash, context, self()), []}
   end
 
-  def spawn(other), do: raise_error(:type, "spawn takes an actor definition, not #{describe(other)}")
+  def spawn(other, _limits),
+    do: raise_error(:type, "spawn takes an actor definition, not #{describe(other)}")
+
+  @limit_keys ["fuel", "memory", "actors"]
+
+  defp limits!(nil), do: []
+
+  defp limits!({:obj, id} = value) do
+    heap = Turn.heap()
+
+    if Heap.kind(heap, id) != :map do
+      raise_error(:type, "spawn's limits must be a map, not #{describe(value)}")
+    end
+
+    for {key, n} <- Heap.map_entries(heap, id) do
+      unless key in @limit_keys do
+        raise_error(:type, "spawn's limits take \"fuel\", \"memory\" and \"actors\", not #{describe_key(key)}")
+      end
+
+      unless is_integer(n) and n > 0 do
+        raise_error(:type, "the #{key} limit must be a positive integer, not #{describe(n)}")
+      end
+
+      {key, n}
+    end
+  end
+
+  defp limits!(other), do: raise_error(:type, "spawn's limits must be a map, not #{describe(other)}")
+
+  # Returns `context` with the limit `key` lowered to `n`.
+  defp lower({"fuel", n}, context) do
+    owner = context.limits.fuel
+    not_above!("fuel", n, owner)
+    cpu = min(context.limits.cpu, Actor.cpu_for(n))
+    %{context | limits: %{context.limits | fuel: n, cpu: cpu}}
+  end
+
+  defp lower({"memory", n}, context) do
+    not_above!("memory", n, context.limits.memory)
+    %{context | limits: %{context.limits | memory: n}}
+  end
+
+  defp lower({"actors", n}, context) do
+    [{_, owner} | _] = context.counters
+    not_above!("actors", n, owner)
+    %{context | counters: [Census.new_counter(n) | context.counters]}
+  end
+
+  defp not_above!(key, n, owner) when n > owner,
+    do: raise_error(:limits, "a child's #{key} limit can't exceed its owner's, #{owner}")
+
+  defp not_above!(_key, _n, _owner), do: :ok
+
+  defp describe_key(key) when is_binary(key), do: inspect(key)
+  defp describe_key(key), do: describe(key)
 
   @doc """
   Sends `msg` to the actor `ref` names, waits for its handler to return,

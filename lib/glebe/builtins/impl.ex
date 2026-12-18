@@ -39,6 +39,7 @@ defmodule Glebe.Builtins.Impl do
     do: raise_error(:arithmetic, "int's result is larger than #{Ops.int_bits()} bits")
 
   defp global("spawn", [d]), do: Actors.spawn(d)
+  defp global("spawn", [d, limits]), do: Actors.spawn(d, limits)
   defp global("call", [ref, msg]), do: Actors.call(ref, msg)
   defp global("call", [ref, msg, seconds]), do: Actors.call(ref, msg, seconds)
   defp global("send", [ref, msg, on_error]), do: Actors.send(ref, msg, on_error)

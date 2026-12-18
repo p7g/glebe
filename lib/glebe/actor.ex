@@ -19,9 +19,12 @@ defmodule Glebe.Actor do
     * `:watchdog` - the most milliseconds one turn may run, not counting
       time spent waiting in `call`. Past it the actor ends, its caller
       gets `cpu`, and later calls get `stopped`. Default 30,000.
+    * `:actors` - the most live actors the tree this actor roots may
+      hold, itself included. Past it `spawn` raises `limits`. Default
+      10,000.
 
-  An actor spawned by another gets its owner's limits and ends when its
-  owner ends.
+  An actor spawned by another gets its owner's limits, unless `spawn`
+  lowers them, and ends when its owner ends.
 
   Errors that no `on_error` takes, such as those of a `send` whose
   `on_error` is nil, are logged. With the option `errors: pid`, they are
@@ -33,7 +36,7 @@ defmodule Glebe.Actor do
   """
 
   require Logger
-  alias Glebe.{Code, Cost, Heap, Turn, Value, Watchdog}
+  alias Glebe.{Census, Code, Cost, Heap, Turn, Value, Watchdog}
 
   # Messages between processes. `msg` and `on_error` are packed by
   # `Glebe.Value.pack/3`, and `reply_to` is an alias that is also a
@@ -54,7 +57,13 @@ defmodule Glebe.Actor do
   # `Glebe.Builtins.Actors.call/3`); an actor that isn't waiting drops
   # them.
 
-  @defaults %{fuel: 1_000_000, memory: 256 * 1024 * 1024, cpu: nil, watchdog: 30_000}
+  @defaults %{
+    fuel: 1_000_000,
+    memory: 256 * 1024 * 1024,
+    cpu: nil,
+    watchdog: 30_000,
+    actors: 10_000
+  }
   @cpu_per_fuel 1_000
 
   # Process dictionary keys of the running actor, read by the built-ins
@@ -70,15 +79,35 @@ defmodule Glebe.Actor do
   """
   def start(%Code.Module{} = module, name, limits \\ %{}, opts \\ []) do
     limits = Map.merge(@defaults, Map.new(limits))
-    limits = %{limits | cpu: limits.cpu || limits.fuel * @cpu_per_fuel}
-    context = %{name: name, limits: limits, errors: Keyword.get(opts, :errors)}
+    limits = %{limits | cpu: limits.cpu || cpu_for(limits.fuel)}
+    {actors, limits} = Map.pop!(limits, :actors)
+
+    context = %{
+      name: name,
+      limits: limits,
+      counters: [Census.new_counter(actors)],
+      errors: Keyword.get(opts, :errors)
+    }
+
     {:ok, spawn_actor(module.hash, context, nil)}
   end
 
   @doc false
+  # Returns the default reduction ceiling for a turn with `fuel`.
+  def cpu_for(fuel), do: fuel * @cpu_per_fuel
+
+  @doc false
   # Starts an actor from the definition `context.name` in the module
   # `hash`, owned by `owner` when it isn't nil, and returns its pid.
+  # Raises `limits` when a subtree in `context.counters` is full.
   def spawn_actor(hash, context, owner) do
+    Census.enter(context.counters)
+    pid = start_process(hash, context, owner)
+    Census.watch(pid, context.counters)
+    pid
+  end
+
+  defp start_process(hash, context, owner) do
     max_heap = %{
       size: div(context.limits.memory, :erlang.system_info(:wordsize)),
       kill: true,
