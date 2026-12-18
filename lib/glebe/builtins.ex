@@ -56,7 +56,9 @@ defmodule Glebe.Builtins do
       "ends_with" => [2],
       "replace" => [3],
       "slice" => [3],
-      "repeat" => [2]
+      "repeat" => [2],
+      "codes" => [1],
+      "from_codes" => [1]
     },
     "Int" => %{"div" => [2]},
     "Tuple" => %{"len" => [1]},

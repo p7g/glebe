@@ -22,10 +22,21 @@ defmodule Glebe.Code do
       * `:params` - the local ids of the parameters.
       * `:captures` - for a lambda, the local ids its captured boxes go in.
       * `:boxed` - the local ids that hold a box rather than a value.
+      * `:metered?` - false when the code charges no fuel (see
+        `Glebe.Compile.run/2`).
       * `:body` - the compiled body, a function from a frame to a result
         (see `Glebe.Compile`).
     """
-    defstruct [:name, :arity, :frame_size, :body, params: [], captures: [], boxed: MapSet.new()]
+    defstruct [
+      :name,
+      :arity,
+      :frame_size,
+      :body,
+      params: [],
+      captures: [],
+      boxed: MapSet.new(),
+      metered?: true
+    ]
   end
 
   defmodule Module do
@@ -91,7 +102,7 @@ defmodule Glebe.Code do
   result, or nil when its body ends without `return`.
   """
   def invoke(%Entry{} = entry, args, captures) do
-    Turn.charge(1)
+    if entry.metered?, do: Turn.charge(1)
     frame = :erlang.make_tuple(entry.frame_size, nil)
 
     frame =

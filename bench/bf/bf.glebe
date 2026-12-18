@@ -1,0 +1,76 @@
+// A brainfuck interpreter, following kostya/benchmarks' bf.ex: the
+// source is parsed into ops, a loop holds the ops of its body, and the
+// tape grows to the right. Output is folded into the same checksum as
+// bf.ex's quiet mode, so the two can be compared.
+
+let PLUS = 43
+let MINUS = 45
+let RIGHT = 62
+let LEFT = 60
+let DOT = 46
+let OPEN = 91
+let CLOSE = 93
+
+// Returns the ops of `source`: (:inc, 1 or -1), (:move, 1 or -1),
+// (:print,) and (:loop, ops).
+fn parse(source) {
+  let stack = [[]]
+  for c in String.codes(source) {
+    let ops = stack[-1]
+    if c == PLUS {
+      List.push(ops, (:inc, 1))
+    } else if c == MINUS {
+      List.push(ops, (:inc, -1))
+    } else if c == RIGHT {
+      List.push(ops, (:move, 1))
+    } else if c == LEFT {
+      List.push(ops, (:move, -1))
+    } else if c == DOT {
+      List.push(ops, (:print,))
+    } else if c == OPEN {
+      List.push(stack, [])
+    } else if c == CLOSE {
+      let body = List.pop(stack)
+      List.push(stack[-1], (:loop, body))
+    }
+  }
+  return stack[0]
+}
+
+// Runs `ops` on `cells` starting at `pos`, and returns the position it
+// ends at. `out` holds the two checksum sums.
+fn run(ops, cells, pos, out) {
+  for op in ops {
+    let kind = op[0]
+    if kind == :inc {
+      cells[pos] += op[1]
+    } else if kind == :move {
+      pos += op[1]
+      if pos == List.len(cells) {
+        List.push(cells, 0)
+      }
+    } else if kind == :print {
+      out[0] = (out[0] + cells[pos]) % 255
+      out[1] = (out[1] + out[0]) % 255
+    } else {
+      let body = op[1]
+      while cells[pos] != 0 {
+        pos = run(body, cells, pos, out)
+      }
+    }
+  }
+  return pos
+}
+
+// Returns the checksum of the output of `source`.
+fn checksum(source) {
+  let out = [0, 0]
+  run(parse(source), [0], 0, out)
+  return out[1] * 256 + out[0]
+}
+
+actor Interpreter {
+  on run(source) {
+    return checksum(source)
+  }
+}

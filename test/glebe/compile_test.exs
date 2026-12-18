@@ -352,6 +352,9 @@ defmodule Glebe.CompileTest do
 
     test "strings and conversions" do
       assert value(~s|return String.split("a,b", ",")|) == ["a", "b"]
+      assert value(~s|return String.codes("aé")|) == [97, 233]
+      assert value(~s|return String.from_codes([97, 233])|) == "aé"
+      assert {"type", _} = error("return String.from_codes([55296])")
       assert value(~s|return string([1, "a"])|) == ~s|[1, "a"]|
 
       assert value(~s|return (int("42"), float(1), type([]), type(nil))|) ==

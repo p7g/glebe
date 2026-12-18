@@ -321,6 +321,17 @@ defmodule Glebe.Builtins.Impl do
 
   defp string("repeat", [_s, n]), do: type_error("String.repeat", "a count of 0 or more", n)
 
+  defp string("codes", [s]), do: new_list(String.to_charlist(str(s, "String.codes")))
+
+  defp string("from_codes", [l]) do
+    items(l, "String.from_codes")
+    |> Enum.map(fn
+      c when is_integer(c) and c in 0..0x10FFFF and c not in 0xD800..0xDFFF -> c
+      c -> type_error("String.from_codes", "a list of code points", c)
+    end)
+    |> List.to_string()
+  end
+
   # ---------------------------------------------------------------------
   # Int
 

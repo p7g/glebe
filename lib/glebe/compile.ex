@@ -35,10 +35,24 @@ defmodule Glebe.Compile do
   @doc """
   Returns a map from each module's path to its `Glebe.Code.Module`, for
   the map of checked modules that `Glebe.Check.run/1` returns.
+
+  Options:
+
+    * `:fuel` - when false, the code charges no fuel, so a turn never
+      runs out. Only benchmarks use this, to measure what charging
+      costs. The modules' hashes get the suffix `"/unmetered"`, so their
+      code is stored apart from the metered code. Default true.
   """
-  def run(checked) do
+  def run(checked, opts \\ []) do
+    metered? = Keyword.get(opts, :fuel, true)
+
+    checked =
+      if metered?,
+        do: checked,
+        else: Map.new(checked, fn {path, m} -> {path, %{m | hash: m.hash <> "/unmetered"}} end)
+
     layouts = Map.new(checked, fn {path, module} -> {path, layout(module)} end)
-    Map.new(checked, fn {path, _} -> {path, module(layouts[path], layouts)} end)
+    Map.new(checked, fn {path, _} -> {path, module(layouts[path], layouts, metered?)} end)
   end
 
   # ---------------------------------------------------------------------
@@ -131,7 +145,7 @@ defmodule Glebe.Compile do
   # ---------------------------------------------------------------------
   # Modules and entries
 
-  defp module(layout, layouts) do
+  defp module(layout, layouts, metered?) do
     module = layout.module
 
     entries =
@@ -141,7 +155,8 @@ defmodule Glebe.Compile do
           layout: layout,
           hash: module.hash,
           actor: actor && layout.actors[actor],
-          boxed: boxed(owner)
+          boxed: boxed(owner),
+          metered?: metered?
         }
 
         entry(source, owner, ctx)
@@ -164,6 +179,7 @@ defmodule Glebe.Compile do
       frame_size: frame_size(owner),
       params: fun.params,
       boxed: ctx.boxed,
+      metered?: ctx.metered?,
       body: block(fun.body, ctx)
     }
   end
@@ -176,6 +192,7 @@ defmodule Glebe.Compile do
       params: ids,
       captures: captures,
       boxed: ctx.boxed,
+      metered?: ctx.metered?,
       body: block(body, ctx)
     }
   end
@@ -231,13 +248,16 @@ defmodule Glebe.Compile do
 
   defp stmt({:try, _, _, _, _, _} = node, ctx), do: compound(node, ctx)
 
-  defp stmt(node, ctx) do
-    run = simple(node, ctx)
-    cost = cost(node)
+  defp stmt(node, ctx), do: metered(simple(node, ctx), cost(node), ctx)
 
+  # Returns `fun`, a closure that takes a frame, charging `cost` before it
+  # runs.
+  defp metered(fun, _cost, %{metered?: false}), do: fun
+
+  defp metered(fun, cost, _ctx) do
     fn frame ->
       Turn.charge(cost)
-      run.(frame)
+      fun.(frame)
     end
   end
 
@@ -291,25 +311,20 @@ defmodule Glebe.Compile do
     clauses
     |> Enum.reverse()
     |> Enum.reduce(otherwise, fn {cond, body}, next ->
-      test = expr(cond, ctx)
+      test = metered(expr(cond, ctx), count(cond), ctx)
       body = block(body, ctx)
-      cost = count(cond)
 
       fn frame ->
-        Turn.charge(cost)
         if truthy?(test.(frame)), do: body.(frame), else: next.(frame)
       end
     end)
   end
 
   defp compound({:while, _, cond, body}, ctx) do
-    test = expr(cond, ctx)
+    test = metered(expr(cond, ctx), count(cond), ctx)
     body = block(body, ctx)
-    cost = count(cond)
 
     loop = fn loop, frame ->
-      Turn.charge(cost)
-
       if truthy?(test.(frame)) do
         case body.(frame) do
           {:ok, frame} -> loop.(loop, frame)
@@ -326,9 +341,9 @@ defmodule Glebe.Compile do
   end
 
   defp compound({:for, _, ids, iterable, body}, ctx) do
-    items = expr(iterable, ctx)
-    body = block(body, ctx)
-    cost = count(iterable)
+    items = metered(expr(iterable, ctx), count(iterable), ctx)
+    # Charge 1 per iteration.
+    body = metered(block(body, ctx), 1, ctx)
 
     bind =
       case ids do
@@ -337,11 +352,7 @@ defmodule Glebe.Compile do
       end
 
     fn frame ->
-      Turn.charge(cost)
-
       Enum.reduce_while(iteration(items.(frame)), {:ok, frame}, fn item, {:ok, frame} ->
-        Turn.charge(1)
-
         case body.(bind.(frame, item)) do
           {:ok, frame} -> {:cont, {:ok, frame}}
           {:continue, frame} -> {:cont, {:ok, frame}}
