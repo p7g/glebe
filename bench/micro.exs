@@ -246,6 +246,11 @@ defmodule Bench.Builtins do
   fn plus(s) { return s + s }
   fn inspect_list(xs) { return inspect(xs) }
   fn copy_list(xs) { return copy(xs) }
+  fn equal_lists(p) { return p[0] == p[1] }
+  fn equal_tuples(p) { return p[0] == p[1] }
+  fn same_tuples(p) { return p[0] is p[1] }
+  fn order_tuples(p) { return p[0] < p[1] }
+  fn tuple_key(t) { return Map.has({}, t) }
   """
 
   # name => {table name, argument for size n, units of work for size n}
@@ -292,13 +297,19 @@ defmodule Bench.Builtins do
       "repeat" => {"String.repeat", text, &(2 * &1)},
       "plus" => {"+", text, &(2 * &1)},
       "inspect_list" => {"inspect", ints, &(&1 |> ints.() |> inspect(limit: :infinity) |> byte_size())},
-      "copy_list" => {"copy", ints, & &1}
+      "copy_list" => {"copy", ints, & &1},
+      "equal_lists" => {"compare", &{ints.(&1), ints.(&1)}, & &1},
+      "equal_tuples" => {"compare", &{List.to_tuple(ints.(&1)), List.to_tuple(ints.(&1))}, & &1},
+      "same_tuples" => {"compare", &{List.to_tuple(ints.(&1)), List.to_tuple(ints.(&1))}, & &1},
+      "order_tuples" => {"compare", &{List.to_tuple(ints.(&1)), List.to_tuple(ints.(&1))}, & &1},
+      "tuple_key" => {"key", &List.to_tuple(ints.(&1)), & &1}
     }
   end
 
   @sizes [1_000, 4_000, 16_000, 64_000]
 
   def run(names \\ nil) do
+    names = names || (System.get_env("BUILTINS") && String.split(System.get_env("BUILTINS"), ","))
     module = Bench.load(@source)
     cases = cases()
     names = names || cases |> Map.keys() |> Enum.sort()

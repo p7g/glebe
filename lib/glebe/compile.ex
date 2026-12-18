@@ -28,7 +28,7 @@ defmodule Glebe.Compile do
   """
 
   import Glebe.Error, only: [raise_error: 2]
-  alias Glebe.{Code, Heap, Ops, Turn}
+  alias Glebe.{Code, Cost, Heap, Ops, Turn}
   alias Glebe.Code.Entry
   alias Glebe.Check.Function
 
@@ -620,18 +620,23 @@ defmodule Glebe.Compile do
   # Charges for the bytes of a string `+` builds, so joining strings in a
   # loop can't build a large string for one unit of fuel per step.
   defp add(a, b) when is_binary(a) and is_binary(b) do
-    Glebe.Cost.charge("+", byte_size(a) + byte_size(b))
+    Cost.charge("+", byte_size(a) + byte_size(b))
     a <> b
   end
 
   defp add(a, b), do: Ops.binary(:+, a, b, Turn.heap())
+
+  # Returns whether `a is b`: the same object for lists and maps, and the
+  # same value for anything else.
+  defp identical?({:obj, a}, {:obj, b}), do: a == b
+  defp identical?(a, b), do: Ops.same?(a, b, &Cost.charge_compare/1)
 
   defp get({:obj, id} = container, key) do
     heap = Turn.heap()
 
     case Heap.kind(heap, id) do
       :list -> Heap.list_get(heap, id, key)
-      :map -> Heap.map_get(heap, id, key)
+      :map -> Heap.map_get(heap, id, key, &Cost.charge_key/1)
       _ -> not_indexable(container)
     end
   end
@@ -647,7 +652,7 @@ defmodule Glebe.Compile do
     heap =
       case Heap.kind(heap, id) do
         :list -> Heap.list_set(heap, id, key, value)
-        :map -> Heap.map_put(heap, id, key, value)
+        :map -> Heap.map_put(heap, id, key, value, &Cost.charge_key/1)
         _ -> not_indexable(container)
       end
 
@@ -724,7 +729,7 @@ defmodule Glebe.Compile do
 
     fn frame ->
       values = Enum.map(pairs, fn {k, v} -> {k.(frame), v.(frame)} end)
-      Turn.alloc(&Heap.new_map(&1, values))
+      Turn.alloc(fn heap -> Heap.new_map(heap, values, &Cost.charge_key/1) end)
     end
   end
 
@@ -757,7 +762,38 @@ defmodule Glebe.Compile do
   defp expr({:binop, _, :is, left, right}, ctx) do
     left = expr(left, ctx)
     right = expr(right, ctx)
-    fn frame -> left.(frame) === right.(frame) end
+    fn frame -> identical?(left.(frame), right.(frame)) end
+  end
+
+  defp expr({:binop, _, op, left, right}, ctx) when op in [:==, :!=] do
+    left = expr(left, ctx)
+    right = expr(right, ctx)
+    want = op == :==
+
+    fn frame ->
+      a = left.(frame)
+      b = right.(frame)
+      Ops.equal?(a, b, Turn.heap(), &Cost.charge_compare/1) == want
+    end
+  end
+
+  defp expr({:binop, _, op, left, right}, ctx) when op in [:<, :<=, :>, :>=] do
+    left = expr(left, ctx)
+    right = expr(right, ctx)
+
+    accept =
+      case op do
+        :< -> [:lt]
+        :<= -> [:lt, :eq]
+        :> -> [:gt]
+        :>= -> [:gt, :eq]
+      end
+
+    fn frame ->
+      a = left.(frame)
+      b = right.(frame)
+      Ops.compare(op, a, b, Turn.heap(), &Cost.charge_compare/1) in accept
+    end
   end
 
   defp expr({:binop, _, :+, left, right}, ctx) do

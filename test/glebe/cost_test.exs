@@ -117,6 +117,53 @@ defmodule Glebe.CostTest do
     end
   end
 
+  describe "comparisons charge for what they walk" do
+    # Two tuples built apart, each holding the one before it twice, so each
+    # has 2^40 leaves in 41 tuples.
+    @shared "let t = (1,)\nlet u = (1,)\nfor i in 0..40 { t = (t, t)\nu = (u, u) }\n"
+
+    test "== on shared tuples runs out of fuel" do
+      assert {:error, %{"kind" => "fuel"}} =
+               TestRun.call(source(@shared <> "return t == u"), "main", [], 100_000)
+    end
+
+    test "is on shared tuples runs out of fuel" do
+      assert {:error, %{"kind" => "fuel"}} =
+               TestRun.call(source(@shared <> "return t is u"), "main", [], 100_000)
+    end
+
+    test "ordering shared tuples runs out of fuel" do
+      body = @shared <> "return (t, 1) < (u, 2)"
+      assert {:error, %{"kind" => "fuel"}} = TestRun.call(source(body), "main", [], 100_000)
+    end
+
+    test "a shared tuple as a map key runs out of fuel" do
+      body = @shared <> "let m = {}\nm[t] = 1"
+      assert {:error, %{"kind" => "fuel"}} = TestRun.call(source(body), "main", [], 100_000)
+    end
+
+    test "comparing lists costs a unit per pair of elements" do
+      base = "let xs = []\nlet ys = []\nfor i in 0..1000 { List.push(xs, i)\nList.push(ys, i) }\n"
+      {:ok, true, equal} = TestRun.fuel(source(base <> "return xs == ys"), "main")
+      {:ok, true, same} = TestRun.fuel(source(base <> "return xs == xs"), "main")
+      assert equal - same == 1000 * Glebe.Cost.price("compare", 1)
+    end
+
+    test "comparing long strings costs a unit per 256 bytes" do
+      base = ~s|let s = String.repeat("x", 25600)\nlet t = String.repeat("x", 25600)\n|
+      {:ok, true, long} = TestRun.fuel(source(base <> "return s == t"), "main")
+      {:ok, true, short} = TestRun.fuel(source(base <> "return 1 == 1"), "main")
+      assert long - short == 100 * Glebe.Cost.price("compare", 1)
+    end
+
+    test "comparing scalars and symbols costs nothing extra" do
+      {:ok, true, numbers} = TestRun.fuel(source("return 1 == 1"), "main")
+      {:ok, true, symbols} = TestRun.fuel(source("return :a == :a"), "main")
+      {:ok, true, strings} = TestRun.fuel(source(~s|return "a" == "a"|), "main")
+      assert numbers == symbols and symbols == strings
+    end
+  end
+
   describe "integers hold at most 1,024 bits" do
     test "arithmetic past the limit raises arithmetic" do
       doubled = fn n -> "let x = 1\nfor i in 0..#{n} { x = x * 2 }\nreturn x" end

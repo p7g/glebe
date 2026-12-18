@@ -45,7 +45,7 @@ defmodule Glebe.Ops do
   Arithmetic takes numbers, and `+` also joins two strings. An integer
   result larger than 1,024 bits raises `arithmetic`. An integer and
   a float give a float, and `/` always gives a float. `%` rounds toward
-  negative infinity. `==` and `!=` never raise; see `equal?/3`. Ordering
+  negative infinity. `==` and `!=` never raise; see `equal?/4`. Ordering
   takes two numbers, two strings or two tuples; see `compare/3`.
   """
   def binary(:+, a, b, _heap) when is_number(a) and is_number(b), do: arithmetic(fn -> a + b end)
@@ -115,22 +115,35 @@ defmodule Glebe.Ops do
   @doc """
   Returns whether `a == b`. Numbers compare by value, so `1 == 1.0`.
   Tuples and lists compare element by element, maps by their entries in
-  any order, and ranges by their ends. Values of different kinds are never
-  equal, and any other term is equal only to itself. Terminates on cyclic
-  lists and maps.
+  any order, and ranges by their ends. Functions are equal when they are
+  the same function with the same captured values. Values of different
+  kinds are never equal, and any other term is equal only to itself.
+  Terminates on cyclic lists and maps.
+
+  `charge`, if given, is called with a number of units before work that
+  grows with the values' size, so a turn pays for comparing nested values
+  as it goes: 1 per pair of elements or entries, and 1 per 256 bytes of a
+  pair of strings of equal length. Comparing numbers, symbols or short
+  strings calls it no times.
   """
-  def equal?(a, b, heap), do: equal?(a, b, heap, MapSet.new())
+  def equal?(a, b, heap, charge \\ nil), do: eq(a, b, heap, MapSet.new(), charge)
 
-  defp equal?(a, b, _heap, _seen) when is_number(a) and is_number(b), do: a == b
+  defp eq(a, b, _heap, _seen, _charge) when is_number(a) and is_number(b), do: a == b
 
-  defp equal?({:tup, xs}, {:tup, ys}, heap, seen) do
-    tuple_size(xs) == tuple_size(ys) and
-      all_equal?(Tuple.to_list(xs), Tuple.to_list(ys), heap, seen)
+  defp eq(a, b, _heap, _seen, charge) when is_binary(a) and is_binary(b) do
+    # Erlang compares the sizes first, and only equal sizes compare bytes.
+    if byte_size(a) == byte_size(b), do: pay_bytes(charge, byte_size(a))
+    a == b
   end
 
-  defp equal?({:obj, id}, {:obj, id}, _heap, _seen), do: true
+  defp eq({:tup, xs}, {:tup, ys}, heap, seen, charge) do
+    tuple_size(xs) == tuple_size(ys) and
+      all_eq?(Tuple.to_list(xs), Tuple.to_list(ys), heap, seen, charge)
+  end
 
-  defp equal?({:obj, a}, {:obj, b}, heap, seen) do
+  defp eq({:obj, id}, {:obj, id}, _heap, _seen, _charge), do: true
+
+  defp eq({:obj, a}, {:obj, b}, heap, seen, charge) do
     # Assume a pair already being compared further up is equal. A
     # difference anywhere else still makes the whole comparison false, and
     # the assumption makes comparing cyclic structures terminate.
@@ -142,15 +155,16 @@ defmodule Glebe.Ops do
       case {Heap.kind(heap, a), Heap.kind(heap, b)} do
         {:list, :list} ->
           Heap.list_size(heap, a) == Heap.list_size(heap, b) and
-            all_equal?(Heap.list_items(heap, a), Heap.list_items(heap, b), heap, seen)
+            all_eq?(Heap.list_items(heap, a), Heap.list_items(heap, b), heap, seen, charge)
 
         {:map, :map} ->
           Heap.map_size(heap, a) == Heap.map_size(heap, b) and
             Enum.all?(Heap.map_normalized_keys(heap, a), fn norm ->
+              pay(charge)
               {:ok, {_, x}} = Heap.map_fetch_normalized(heap, a, norm)
 
               case Heap.map_fetch_normalized(heap, b, norm) do
-                {:ok, {_, y}} -> equal?(x, y, heap, seen)
+                {:ok, {_, y}} -> eq(x, y, heap, seen, charge)
                 :error -> false
               end
             end)
@@ -161,40 +175,97 @@ defmodule Glebe.Ops do
     end
   end
 
-  defp equal?(a, b, _heap, _seen), do: a === b
+  defp eq({:fn, _, _, _} = a, {:fn, _, _, _} = b, _heap, _seen, charge), do: same?(a, b, charge)
+  defp eq(a, b, _heap, _seen, _charge), do: a === b
 
-  defp all_equal?(xs, ys, heap, seen) do
-    Enum.zip(xs, ys) |> Enum.all?(fn {x, y} -> equal?(x, y, heap, seen) end)
+  defp all_eq?([x | xs], [y | ys], heap, seen, charge) do
+    pay(charge)
+    eq(x, y, heap, seen, charge) and all_eq?(xs, ys, heap, seen, charge)
   end
+
+  defp all_eq?([], [], _heap, _seen, _charge), do: true
+
+  @doc """
+  Returns whether `a` and `b` are the same value, as `===` does: `is` for
+  values other than lists and maps. Calls `charge` as `equal?/4` does, for
+  each pair of tuple elements and captured values, and for strings.
+  """
+  def same?(a, b, charge \\ nil)
+
+  # Erlang compares shared parts of one term by pointer, but two terms
+  # built apart are compared in full, which is exponential in the depth of
+  # a tuple that holds itself twice. Walk tuples and captures here so each
+  # step is paid.
+  def same?({:tup, xs}, {:tup, ys}, charge) do
+    tuple_size(xs) == tuple_size(ys) and all_same?(Tuple.to_list(xs), Tuple.to_list(ys), charge)
+  end
+
+  def same?({:fn, hash, index, xs}, {:fn, hash, index, ys}, charge),
+    do: same?({:tup, xs}, {:tup, ys}, charge)
+
+  def same?({:fn, _, _, _}, {:fn, _, _, _}, _charge), do: false
+
+  def same?(a, b, charge) when is_binary(a) and is_binary(b) do
+    if byte_size(a) == byte_size(b), do: pay_bytes(charge, byte_size(a))
+    a == b
+  end
+
+  def same?(a, b, _charge), do: a === b
+
+  defp all_same?([x | xs], [y | ys], charge) do
+    pay(charge)
+    same?(x, y, charge) and all_same?(xs, ys, charge)
+  end
+
+  defp all_same?([], [], _charge), do: true
+
+  defp pay(nil), do: :ok
+  defp pay(charge), do: charge.(1)
+
+  # Comparing strings runs at about 0.03 ns per byte, so 256 bytes cost
+  # about what one pair of elements does.
+  defp pay_bytes(nil, _bytes), do: :ok
+  defp pay_bytes(_charge, bytes) when bytes < 256, do: :ok
+  defp pay_bytes(charge, bytes), do: charge.(div(bytes, 256))
 
   @doc """
   Returns `:lt`, `:eq` or `:gt`. Raises `type` naming the operator `op`
-  when the values can't be ordered.
+  when the values can't be ordered. Calls `charge` as `equal?/4` does.
 
   Numbers order by value. Strings order by code point. Tuples order by
   their first pair of elements that aren't `==`, and a tuple that matches
   the start of a longer one comes first; only that pair needs to be
   orderable. Nothing else can be ordered.
   """
-  def compare(op, a, b, heap) when is_number(a) and is_number(b), do: order(a, b, op, heap)
+  def compare(op, a, b, heap, charge \\ nil)
+
+  def compare(op, a, b, heap, _charge) when is_number(a) and is_number(b),
+    do: order(a, b, op, heap)
 
   # Erlang compares binaries byte by byte, and UTF-8 byte order is code
   # point order.
-  def compare(op, a, b, heap) when is_binary(a) and is_binary(b), do: order(a, b, op, heap)
+  def compare(op, a, b, heap, charge) when is_binary(a) and is_binary(b) do
+    pay_bytes(charge, min(byte_size(a), byte_size(b)))
+    order(a, b, op, heap)
+  end
 
-  def compare(op, {:tup, xs}, {:tup, ys}, heap),
-    do: compare_items(op, Tuple.to_list(xs), Tuple.to_list(ys), heap)
+  def compare(op, {:tup, xs}, {:tup, ys}, heap, charge),
+    do: compare_items(op, Tuple.to_list(xs), Tuple.to_list(ys), heap, charge)
 
-  def compare(op, a, b, heap) do
+  def compare(op, a, b, heap, _charge) do
     raise_error(:type, "`#{op}` can't order #{describe(a, heap)} and #{describe(b, heap)}")
   end
 
-  defp compare_items(_op, [], [], _heap), do: :eq
-  defp compare_items(_op, [], _, _heap), do: :lt
-  defp compare_items(_op, _, [], _heap), do: :gt
+  defp compare_items(_op, [], [], _heap, _charge), do: :eq
+  defp compare_items(_op, [], _, _heap, _charge), do: :lt
+  defp compare_items(_op, _, [], _heap, _charge), do: :gt
 
-  defp compare_items(op, [x | xs], [y | ys], heap) do
-    if equal?(x, y, heap), do: compare_items(op, xs, ys, heap), else: compare(op, x, y, heap)
+  defp compare_items(op, [x | xs], [y | ys], heap, charge) do
+    pay(charge)
+
+    if equal?(x, y, heap, charge),
+      do: compare_items(op, xs, ys, heap, charge),
+      else: compare(op, x, y, heap, charge)
   end
 
   defp order(a, b, _op, _heap) do

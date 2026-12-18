@@ -76,8 +76,18 @@ defmodule Glebe.Cost do
     # Per element of the list read.
     "String.from_codes" => 1600,
     # Per element, entry and tuple element copied.
-    "copy" => 2600
+    "copy" => 2600,
+    # Per pair of elements, entries or tuple elements compared by ==, !=,
+    # is, ordering, List.contains, List.index_of, List.sort, min and max,
+    # and per 256 bytes of a pair of strings compared. Charged a pair at a
+    # time, so it rounds up to whole fuel.
+    "compare" => 2000,
+    # Per tuple element of a map key normalized.
+    "key" => 2000
   }
+
+  @compare_fuel div(Map.fetch!(@prices, "compare") + 999, 1000)
+  @key_fuel div(Map.fetch!(@prices, "key") + 999, 1000)
 
   @doc "Returns the version of the price table."
   def version, do: @version
@@ -96,4 +106,17 @@ defmodule Glebe.Cost do
   Throws as `Glebe.Turn.charge/1` does once the budget is spent.
   """
   def charge(name, units), do: Turn.charge(price(name, units))
+
+  @doc """
+  Charges the running turn for comparing `units` pairs. Pass it as the
+  `charge` of `Glebe.Ops.equal?/4`, `Glebe.Ops.compare/5` and
+  `Glebe.Ops.same?/3`.
+  """
+  def charge_compare(units), do: Turn.charge(units * @compare_fuel)
+
+  @doc """
+  Charges the running turn for normalizing `units` tuple elements of a map
+  key. Pass it as the `charge` of `Glebe.Heap.key/2` and the map functions.
+  """
+  def charge_key(units), do: Turn.charge(units * @key_fuel)
 end

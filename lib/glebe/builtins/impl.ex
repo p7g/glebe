@@ -41,8 +41,8 @@ defmodule Glebe.Builtins.Impl do
   defp global("string", [v]) when is_binary(v), do: v
   defp global("string", [v]), do: Ops.show(v, Turn.heap(), charge: &Cost.charge("string", &1))
   defp global("copy", [v]), do: copy(v)
-  defp global("min", [a, b]), do: if(Ops.compare(:min, b, a, Turn.heap()) == :lt, do: b, else: a)
-  defp global("max", [a, b]), do: if(Ops.compare(:max, b, a, Turn.heap()) == :gt, do: b, else: a)
+  defp global("min", [a, b]), do: if(compare(:min, b, a) == :lt, do: b, else: a)
+  defp global("max", [a, b]), do: if(compare(:max, b, a) == :gt, do: b, else: a)
 
   defp global("int", [v]) when is_integer(v), do: v
   defp global("int", [v]) when is_float(v), do: trunc(v)
@@ -124,7 +124,7 @@ defmodule Glebe.Builtins.Impl do
         seen =
           Enum.reduce(entries, Map.put(seen, id, map), fn {k, v}, seen ->
             {v, seen} = copy(v, seen)
-            Turn.put_heap(Heap.map_put(Turn.heap(), new, k, v))
+            Turn.put_heap(Heap.map_put(Turn.heap(), new, k, v, &Cost.charge_key/1))
             seen
           end)
 
@@ -201,7 +201,8 @@ defmodule Glebe.Builtins.Impl do
     items = items(l, "List.sort")
     Cost.charge("List.sort", comparisons(items))
     heap = Turn.heap()
-    new_list(Enum.sort(items, &(Ops.compare(:sort, &1, &2, heap) != :gt)))
+    charge = &Cost.charge_compare/1
+    new_list(Enum.sort(items, fn a, b -> Ops.compare(:sort, a, b, heap, charge) != :gt end))
   end
 
   defp list("sort", [l, key]) do
@@ -209,9 +210,10 @@ defmodule Glebe.Builtins.Impl do
     Cost.charge("List.sort", comparisons(items))
     keyed = Enum.map(items, fn item -> {Code.apply_value(key, [item]), item} end)
     heap = Turn.heap()
+    charge = &Cost.charge_compare/1
 
     keyed
-    |> Enum.sort(fn {a, _}, {b, _} -> Ops.compare(:sort, a, b, heap) != :gt end)
+    |> Enum.sort(fn {a, _}, {b, _} -> Ops.compare(:sort, a, b, heap, charge) != :gt end)
     |> Enum.map(&elem(&1, 1))
     |> new_list()
   end
@@ -290,16 +292,17 @@ defmodule Glebe.Builtins.Impl do
   defp map("get", [m, k]), do: map("get", [m, k, nil])
 
   defp map("get", [m, k, default]) do
-    case Heap.map_fetch(Turn.heap(), map!(m, "Map.get"), k) do
+    case Heap.map_fetch(Turn.heap(), map!(m, "Map.get"), k, &Cost.charge_key/1) do
       {:ok, v} -> v
       :error -> default
     end
   end
 
-  defp map("has", [m, k]), do: Heap.map_fetch(Turn.heap(), map!(m, "Map.has"), k) != :error
+  defp map("has", [m, k]),
+    do: Heap.map_fetch(Turn.heap(), map!(m, "Map.has"), k, &Cost.charge_key/1) != :error
 
   defp map("delete", [m, k]) do
-    Turn.put_heap(Heap.map_delete(Turn.heap(), map!(m, "Map.delete"), k))
+    Turn.put_heap(Heap.map_delete(Turn.heap(), map!(m, "Map.delete"), k, &Cost.charge_key/1))
     nil
   end
 
@@ -314,7 +317,7 @@ defmodule Glebe.Builtins.Impl do
 
   defp map("merge", [a, b]) do
     pairs = entries(a, "Map.merge") ++ entries(b, "Map.merge")
-    Turn.alloc(&Heap.new_map(&1, pairs))
+    Turn.alloc(fn heap -> Heap.new_map(heap, pairs, &Cost.charge_key/1) end)
   end
 
   # ---------------------------------------------------------------------
@@ -417,7 +420,8 @@ defmodule Glebe.Builtins.Impl do
   defp call_value(f, args), do: Code.apply_value(f, args)
 
   defp truthy?(v), do: Ops.truthy?(v, Turn.heap())
-  defp equal?(a, b), do: Ops.equal?(a, b, Turn.heap())
+  defp equal?(a, b), do: Ops.equal?(a, b, Turn.heap(), &Cost.charge_compare/1)
+  defp compare(op, a, b), do: Ops.compare(op, a, b, Turn.heap(), &Cost.charge_compare/1)
 
   defp new_list(items), do: Turn.alloc(&Heap.new_list(&1, items))
 

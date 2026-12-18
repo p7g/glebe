@@ -130,11 +130,11 @@ defmodule Glebe.Heap do
   @doc """
   Allocates a map holding `pairs` in order, and returns its value. When two
   keys are `==`, the map keeps the first key and the last value. Raises
-  `bad_key` for a key that can change.
+  `bad_key` for a key that can change. Calls `charge` as `key/2` does.
   """
-  def new_map(heap, pairs) do
+  def new_map(heap, pairs, charge \\ nil) do
     {entries, next} =
-      Enum.reduce(pairs, {%{}, 0}, fn {k, v}, acc -> insert(acc, k, v) end)
+      Enum.reduce(pairs, {%{}, 0}, fn {k, v}, acc -> insert(acc, k, v, charge) end)
 
     alloc(heap, {:map, entries, next}, 1 + Kernel.map_size(entries))
   end
@@ -144,10 +144,10 @@ defmodule Glebe.Heap do
 
   @doc """
   Returns `{:ok, value}` for `key` in the map `id`, or `:error`. Raises
-  `bad_key` for a key that can change.
+  `bad_key` for a key that can change. Calls `charge` as `key/2` does.
   """
-  def map_fetch(heap, id, key) do
-    case Map.fetch(entries(heap, id), key(key)) do
+  def map_fetch(heap, id, key, charge \\ nil) do
+    case Map.fetch(entries(heap, id), key(key, charge)) do
       {:ok, {_key, value, _order}} -> {:ok, value}
       :error -> :error
     end
@@ -155,10 +155,10 @@ defmodule Glebe.Heap do
 
   @doc """
   Returns the value for `key` in the map `id`. Raises `missing_key` when
-  it is absent.
+  it is absent. Calls `charge` as `key/2` does.
   """
-  def map_get(heap, id, key) do
-    case map_fetch(heap, id, key) do
+  def map_get(heap, id, key, charge \\ nil) do
+    case map_fetch(heap, id, key, charge) do
       {:ok, value} ->
         value
 
@@ -169,20 +169,21 @@ defmodule Glebe.Heap do
 
   @doc """
   Sets `key` to `value` in the map `id`. A key already present keeps its
-  first-written form and its place in the order.
+  first-written form and its place in the order. Calls `charge` as
+  `key/2` does.
   """
-  def map_put(heap, id, key, value) do
+  def map_put(heap, id, key, value, charge \\ nil) do
     {:map, entries, next} = Map.fetch!(heap.objects, id)
     size = Kernel.map_size(entries)
-    {entries, next} = insert({entries, next}, key, value)
+    {entries, next} = insert({entries, next}, key, value, charge)
     heap = put(heap, id, {:map, entries, next})
     %{heap | allocated: heap.allocated + Kernel.map_size(entries) - size}
   end
 
-  @doc "Removes `key` from the map `id`, if present."
-  def map_delete(heap, id, key) do
+  @doc "Removes `key` from the map `id`, if present. Calls `charge` as `key/2` does."
+  def map_delete(heap, id, key, charge \\ nil) do
     {:map, entries, next} = Map.fetch!(heap.objects, id)
-    put(heap, id, {:map, Map.delete(entries, key(key)), next})
+    put(heap, id, {:map, Map.delete(entries, key(key, charge)), next})
   end
 
   @doc "Returns the entries of the map `id` as `{key, value}` pairs in insertion order."
@@ -212,21 +213,35 @@ defmodule Glebe.Heap do
   `==` have the same form. A float with a whole-number value becomes its
   integer, inside tuples too. Raises `bad_key` for a list or map, or a
   tuple holding one.
+
+  `charge`, if given, is called with 1 before each tuple element is
+  normalized, so a turn pays for walking a nested key, and for the
+  hashing of the result, which takes as long. A key that isn't a tuple
+  calls it no times.
   """
-  def key(key) when is_float(key) do
+  def key(key, charge \\ nil)
+
+  def key(key, _charge) when is_float(key) do
     if key == Float.round(key), do: trunc(key), else: key
   end
 
-  def key({:tup, items}),
-    do: {:tup, items |> Tuple.to_list() |> Enum.map(&key/1) |> List.to_tuple()}
+  def key({:tup, items}, charge) do
+    normalized =
+      Enum.map(Tuple.to_list(items), fn item ->
+        if charge, do: charge.(1)
+        key(item, charge)
+      end)
 
-  def key({:obj, _}),
+    {:tup, List.to_tuple(normalized)}
+  end
+
+  def key({:obj, _}, _charge),
     do: raise_error(:bad_key, "a list or map can't be a map key, because it can change")
 
-  def key(key), do: key
+  def key(key, _charge), do: key
 
-  defp insert({entries, next}, key, value) do
-    norm = key(key)
+  defp insert({entries, next}, key, value, charge) do
+    norm = key(key, charge)
 
     case Map.fetch(entries, norm) do
       {:ok, {first, _old, order}} -> {Map.put(entries, norm, {first, value, order}), next}
