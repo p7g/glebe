@@ -117,6 +117,9 @@ defmodule Glebe.Heap do
   out of range, and `type` when it isn't an integer. `what` names the
   sequence in the message.
   """
+  def index!(index, size, _what) when is_integer(index) and index >= 0 and index < size,
+    do: index
+
   def index!(index, size, what) when is_integer(index) do
     i = if index < 0, do: index + size, else: index
 
@@ -172,11 +175,43 @@ defmodule Glebe.Heap do
   """
   def map_get(heap, id, key, charge \\ nil) do
     case map_fetch(heap, id, key, charge) do
-      {:ok, value} ->
-        value
+      {:ok, value} -> value
+      :error -> missing_key(heap, key)
+    end
+  end
 
-      :error ->
-        raise_error(:missing_key, "the map has no key #{Glebe.Ops.show(key, heap, limit: 200)}")
+  defp missing_key(heap, key),
+    do: raise_error(:missing_key, "the map has no key #{Glebe.Ops.show(key, heap, limit: 200)}")
+
+  @doc """
+  Returns element `key` of the list `id`, or the value for `key` in the map
+  `id`, as `list_get/3` and `map_get/4` do.
+  """
+  def get(heap, id, key, charge) do
+    case Map.fetch!(heap.objects, id) do
+      {:list, array} ->
+        :array.get(index!(key, :array.size(array), "list"), array)
+
+      {:map, entries, _} ->
+        case Map.fetch(entries, key(key, charge)) do
+          {:ok, {_key, value, _order}} -> value
+          :error -> missing_key(heap, key)
+        end
+    end
+  end
+
+  @doc """
+  Sets element `key` of the list `id`, or `key` in the map `id`, to
+  `value`, as `list_set/4` and `map_put/5` do.
+  """
+  def set(heap, id, key, value, charge) do
+    case Map.fetch!(heap.objects, id) do
+      {:list, array} ->
+        i = index!(key, :array.size(array), "list")
+        heap |> store_one(value) |> put(id, {:list, :array.set(i, value, array)})
+
+      {:map, _, _} ->
+        map_put(heap, id, key, value, charge)
     end
   end
 

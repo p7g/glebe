@@ -208,7 +208,8 @@ defmodule Glebe.Builtins.Impl do
   defp list("sort", [l, key]) do
     items = items(l, "List.sort")
     Cost.charge("List.sort", comparisons(items))
-    keyed = Enum.map(items, fn item -> {Code.apply_value(key, [item]), item} end)
+    key = Code.callable(key, 1)
+    keyed = Enum.map(items, fn item -> {key.([item]), item} end)
     heap = Turn.heap()
     charge = &Cost.charge_compare/1
 
@@ -248,29 +249,47 @@ defmodule Glebe.Builtins.Impl do
     Enum.join(items, sep)
   end
 
-  defp list("map", [l, f]),
-    do: new_list(Enum.map(charged_items(l, "List.map"), &call_value(f, [&1])))
+  defp list("map", [l, f]) do
+    items = charged_items(l, "List.map")
+    f = Code.callable(f, 1)
+    new_list(Enum.map(items, &f.([&1])))
+  end
 
-  defp list("filter", [l, f]),
-    do: new_list(Enum.filter(charged_items(l, "List.filter"), &truthy?(call_value(f, [&1]))))
+  defp list("filter", [l, f]) do
+    items = charged_items(l, "List.filter")
+    f = Code.callable(f, 1)
+    new_list(Enum.filter(items, &truthy?(f.([&1]))))
+  end
 
-  defp list("find", [l, f]),
-    do: Enum.find(charged_items(l, "List.find"), &truthy?(call_value(f, [&1])))
+  defp list("find", [l, f]) do
+    items = charged_items(l, "List.find")
+    f = Code.callable(f, 1)
+    Enum.find(items, &truthy?(f.([&1])))
+  end
 
-  defp list("any", [l, f]),
-    do: Enum.any?(charged_items(l, "List.any"), &truthy?(call_value(f, [&1])))
+  defp list("any", [l, f]) do
+    items = charged_items(l, "List.any")
+    f = Code.callable(f, 1)
+    Enum.any?(items, &truthy?(f.([&1])))
+  end
 
-  defp list("all", [l, f]),
-    do: Enum.all?(charged_items(l, "List.all"), &truthy?(call_value(f, [&1])))
+  defp list("all", [l, f]) do
+    items = charged_items(l, "List.all")
+    f = Code.callable(f, 1)
+    Enum.all?(items, &truthy?(f.([&1])))
+  end
 
-  defp list("count", [l, f]),
-    do: Enum.count(charged_items(l, "List.count"), &truthy?(call_value(f, [&1])))
+  defp list("count", [l, f]) do
+    items = charged_items(l, "List.count")
+    f = Code.callable(f, 1)
+    Enum.count(items, &truthy?(f.([&1])))
+  end
 
-  defp list("reduce", [l, init, f]),
-    do:
-      Enum.reduce(charged_items(l, "List.reduce"), init, fn item, acc ->
-        call_value(f, [acc, item])
-      end)
+  defp list("reduce", [l, init, f]) do
+    items = charged_items(l, "List.reduce")
+    f = Code.callable(f, 2)
+    Enum.reduce(items, init, fn item, acc -> f.([acc, item]) end)
+  end
 
   defp list("sum", [l]) do
     heap = Turn.heap()
@@ -416,8 +435,6 @@ defmodule Glebe.Builtins.Impl do
   end
 
   defp replace(id, items), do: Turn.put_heap(Heap.list_replace(Turn.heap(), id, items))
-
-  defp call_value(f, args), do: Code.apply_value(f, args)
 
   defp truthy?(v), do: Ops.truthy?(v, Turn.heap())
   defp equal?(a, b), do: Ops.equal?(a, b, Turn.heap(), &Cost.charge_compare/1)

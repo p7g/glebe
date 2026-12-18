@@ -78,6 +78,18 @@ defmodule Glebe.Ops do
   def size({:fn, _, _, {:tup, _, size}}), do: size
   def size(_value), do: 0
 
+  @doc """
+  Returns the integer `n`, the result of an operator. Raises `arithmetic`
+  when it is larger than 1,024 bits.
+  """
+  def int(n) when n > @small_max or n < -@small_max do
+    if int_fits?(n),
+      do: n,
+      else: raise_error(:arithmetic, "the result is larger than #{@int_bits} bits")
+  end
+
+  def int(n), do: n
+
   @doc "Returns the most bits an integer may hold, besides its sign."
   def int_bits, do: @int_bits
 
@@ -93,13 +105,21 @@ defmodule Glebe.Ops do
   negative infinity. `==` and `!=` never raise; see `equal?/4`. Ordering
   takes two numbers, two strings or two tuples; see `compare/3`.
   """
+  def binary(:+, a, b, _heap) when is_integer(a) and is_integer(b), do: int(a + b)
+  def binary(:-, a, b, _heap) when is_integer(a) and is_integer(b), do: int(a - b)
+  def binary(:*, a, b, _heap) when is_integer(a) and is_integer(b), do: int(a * b)
   def binary(:+, a, b, _heap) when is_number(a) and is_number(b), do: arithmetic(fn -> a + b end)
   def binary(:+, a, b, _heap) when is_binary(a) and is_binary(b), do: a <> b
   def binary(:+, a, b, heap), do: type_error(:+, "two numbers or two strings", [a, b], heap)
 
-  def binary(op, a, b, heap) when op in [:-, :*] do
-    numbers!(op, a, b, heap)
-    arithmetic(fn -> apply(Kernel, op, [a, b]) end)
+  def binary(:-, a, b, heap) do
+    numbers!(:-, a, b, heap)
+    arithmetic(fn -> a - b end)
+  end
+
+  def binary(:*, a, b, heap) do
+    numbers!(:*, a, b, heap)
+    arithmetic(fn -> a * b end)
   end
 
   def binary(:/, a, b, heap) do
@@ -171,7 +191,7 @@ defmodule Glebe.Ops do
   pair of strings of equal length. Comparing numbers, symbols or short
   strings calls it no times.
   """
-  def equal?(a, b, heap, charge \\ nil), do: eq(a, b, heap, MapSet.new(), charge)
+  def equal?(a, b, heap, charge \\ nil), do: eq(a, b, heap, nil, charge)
 
   defp eq(a, b, _heap, _seen, _charge) when is_number(a) and is_number(b), do: a == b
 
@@ -192,6 +212,10 @@ defmodule Glebe.Ops do
     # Assume a pair already being compared further up is equal. A
     # difference anywhere else still makes the whole comparison false, and
     # the assumption makes comparing cyclic structures terminate.
+    # Make the set of pairs only once lists or maps are compared, since
+    # most comparisons are of scalars.
+    seen = seen || MapSet.new()
+
     if MapSet.member?(seen, {a, b}) do
       true
     else

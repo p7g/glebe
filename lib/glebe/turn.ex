@@ -132,7 +132,18 @@ defmodule Glebe.Turn do
     :ok
   end
 
-  defp refill do
+  @doc """
+  Returns the process dictionary key of the fuel left until the next
+  check, so compiled code can count it down as `charge/1` does without a
+  call. When the count goes below zero, the code must call `refill/0`.
+  """
+  def left_key, do: @left
+
+  @doc """
+  Moves fuel from the reserve to the count, after the count went below
+  zero. Throws as `charge/1` does.
+  """
+  def refill do
     total = :erlang.get(@left) + :erlang.get(@reserve)
     if total < 0, do: throw(:glebe_fuel)
     check_cpu()

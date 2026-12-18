@@ -10,7 +10,7 @@ defmodule Glebe.Code do
   """
 
   import Glebe.Error, only: [raise_error: 2]
-  alias Glebe.{Heap, Ops, Turn}
+  alias Glebe.{Ops, Turn}
 
   defmodule Entry do
     @moduledoc """
@@ -19,22 +19,14 @@ defmodule Glebe.Code do
 
       * `:name` - its name, for messages.
       * `:arity` - the number of parameters.
-      * `:frame_size` - the number of local slots a call needs.
-      * `:params` - the local ids of the parameters.
-      * `:captures` - for a lambda, the local ids its captured boxes go in.
-      * `:boxed` - the local ids that hold a box rather than a value.
-      * `:body` - the compiled body, which charges for the call itself, a function from a frame to a result
-        (see `Glebe.Compile`).
+      * `:start` - a function from the argument list and a lambda's
+        captures, a tuple value, to the frame the body starts with: the
+        arguments and captured boxes in their slots, with a new box for
+        each boxed parameter.
+      * `:body` - the compiled body, which charges for the call itself, a
+        function from a frame to a result (see `Glebe.Compile`).
     """
-    defstruct [
-      :name,
-      :arity,
-      :frame_size,
-      :body,
-      params: [],
-      captures: [],
-      boxed: MapSet.new()
-    ]
+    defstruct [:name, :arity, :start, :body]
   end
 
   defmodule Module do
@@ -96,27 +88,37 @@ defmodule Glebe.Code do
     do: raise_error(:type, "#{Ops.describe(value, Turn.heap())} can't be called")
 
   @doc """
-  Runs `entry` with `args` and a lambda's `captures`, a tuple value, and returns its
-  result, or nil when its body ends without `return`.
+  Returns a function from an argument list of `arity` values to the result
+  of calling `f` with it, as `apply_value/2` returns. Built-ins that call
+  `f` once per element use it to look `f` up once. When `f` can't take
+  `arity` arguments, the returned function raises as `apply_value/2` does,
+  so nothing raises until `f` would be called.
   """
-  def invoke(%Entry{} = entry, args, captures) do
-    frame = :erlang.make_tuple(entry.frame_size, nil)
+  def callable({:fn, hash, index, captures} = f, arity) do
+    entry = elem(fetch(hash).entries, index)
 
-    frame =
-      entry.captures
-      |> Enum.zip(Tuple.to_list(elem(captures, 1)))
-      |> Enum.reduce(frame, fn {id, box}, frame -> put_elem(frame, id, box) end)
+    if entry.arity == arity,
+      do: fn args -> invoke(entry, args, captures) end,
+      else: fn args -> apply_value(f, args) end
+  end
 
-    frame =
-      entry.params
-      |> Enum.zip(args)
-      |> Enum.reduce(frame, fn {id, value}, frame ->
-        if MapSet.member?(entry.boxed, id),
-          do: put_elem(frame, id, Turn.alloc(&Heap.new_box(&1, value))),
-          else: put_elem(frame, id, value)
-      end)
+  def callable({:builtin, module, name} = f, arity) do
+    arities =
+      if module, do: Glebe.Builtins.function(module, name), else: Glebe.Builtins.function(name)
 
-    case entry.body.(frame) do
+    if arity in arities,
+      do: fn args -> Glebe.Builtins.Impl.call(module, name, args) end,
+      else: fn args -> apply_value(f, args) end
+  end
+
+  def callable(f, _arity), do: fn args -> apply_value(f, args) end
+
+  @doc """
+  Runs `entry` with `args` and a lambda's `captures`, a tuple value, and
+  returns its result, or nil when its body ends without `return`.
+  """
+  def invoke(%Entry{start: start, body: body}, args, captures) do
+    case body.(start.(args, captures)) do
       {:return, value} -> value
       _ -> nil
     end

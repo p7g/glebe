@@ -32,6 +32,47 @@ defmodule Glebe.Compile do
   alias Glebe.Code.Entry
   alias Glebe.Check.Function
 
+  @left Turn.left_key()
+  # The largest integer the 64-bit BEAM holds without a bignum.
+  @small_max Bitwise.bsl(1, 59) - 1
+
+  # Expands to a closure from a frame to `body`, with `a` and `b` bound to
+  # the values of the expression nodes `left` and `right`, in that order.
+  # Read a local that isn't boxed, or a constant, inline: most operands
+  # are one or the other, and each saves a closure call.
+  defmacrop operands(left, right, ctx, do: body) do
+    a = Macro.var(:a, nil)
+    b = Macro.var(:b, nil)
+
+    read = fn
+      :local, slot -> quote(do: elem(frame, unquote(slot)))
+      :const, value -> value
+      :expr, fun -> quote(do: unquote(fun).(frame))
+    end
+
+    clauses =
+      for l <- [:local, :const, :expr], r <- [:local, :const, :expr] do
+        x = Macro.var(:x, __MODULE__)
+        y = Macro.var(:y, __MODULE__)
+
+        quote do
+          {{unquote(l), unquote(x)}, {unquote(r), unquote(y)}} ->
+            fn frame ->
+              _ = frame
+              unquote(a) = unquote(read.(l, x))
+              unquote(b) = unquote(read.(r, y))
+              unquote(body)
+            end
+        end
+      end
+
+    quote do
+      case {operand(unquote(left), unquote(ctx)), operand(unquote(right), unquote(ctx))} do
+        unquote(List.flatten(clauses))
+      end
+    end
+  end
+
   @doc """
   Returns a map from each module's path to its `Glebe.Code.Module`, for
   the map of checked modules that `Glebe.Check.run/1` returns.
@@ -176,9 +217,7 @@ defmodule Glebe.Compile do
     %Entry{
       name: fun.name,
       arity: length(fun.params),
-      frame_size: frame_size(owner),
-      params: fun.params,
-      boxed: ctx.boxed,
+      start: start(frame_size(owner), fun.params, [], ctx.boxed),
       body: block(fun.body, ctx, 1)
     }
   end
@@ -187,13 +226,63 @@ defmodule Glebe.Compile do
     %Entry{
       name: "fn",
       arity: length(ids),
-      frame_size: frame_size(owner),
-      params: ids,
-      captures: captures,
-      boxed: ctx.boxed,
+      start: start(frame_size(owner), ids, captures, ctx.boxed),
       body: block(body, ctx, 1)
     }
   end
+
+  # Returns the entry's `start` function (see `Glebe.Code.Entry`). Build
+  # the frame with one `make_tuple/3` from precomputed positions, and
+  # special-case up to four plain parameters with no captures, which most
+  # calls have.
+  defp start(size, params, captures, boxed) do
+    positions = Enum.map(params, &(&1 + 1))
+    plain? = captures == [] and not Enum.any?(params, &MapSet.member?(boxed, &1))
+
+    case {plain?, positions} do
+      {true, []} ->
+        frame = :erlang.make_tuple(size, nil)
+        fn [], _captures -> frame end
+
+      {true, [p]} ->
+        fn [a], _captures -> :erlang.make_tuple(size, nil, [{p, a}]) end
+
+      {true, [p, q]} ->
+        fn [a, b], _captures -> :erlang.make_tuple(size, nil, [{p, a}, {q, b}]) end
+
+      {true, [p, q, r]} ->
+        fn [a, b, c], _captures -> :erlang.make_tuple(size, nil, [{p, a}, {q, b}, {r, c}]) end
+
+      {true, [p, q, r, t]} ->
+        fn [a, b, c, d], _captures ->
+          :erlang.make_tuple(size, nil, [{p, a}, {q, b}, {r, c}, {t, d}])
+        end
+
+      _ ->
+        slots = captures |> Enum.with_index() |> Enum.map(fn {id, i} -> {id + 1, i} end)
+        spec = Enum.map(params, &{&1 + 1, MapSet.member?(boxed, &1)})
+
+        fn args, {:tup, boxes, _} ->
+          :erlang.make_tuple(size, nil, start_init(spec, args, capture_init(slots, boxes, [])))
+        end
+    end
+  end
+
+  # Returns the `make_tuple/3` pairs for captured boxes, added to `acc`.
+  defp capture_init([{slot, i} | slots], boxes, acc),
+    do: capture_init(slots, boxes, [{slot, elem(boxes, i)} | acc])
+
+  defp capture_init([], _boxes, acc), do: acc
+
+  # Returns the `make_tuple/3` pairs for arguments, added to `acc`. A boxed
+  # parameter gets a new box.
+  defp start_init([{slot, false} | spec], [value | args], acc),
+    do: start_init(spec, args, [{slot, value} | acc])
+
+  defp start_init([{slot, true} | spec], [value | args], acc),
+    do: start_init(spec, args, [{slot, Turn.alloc(&Heap.new_box(&1, value))} | acc])
+
+  defp start_init([], [], acc), do: acc
 
   # Lambdas share their owner's ids, so they use frames of its size.
   defp frame_size(%Function{locals: locals}) when map_size(locals) == 0, do: 0
@@ -227,10 +316,10 @@ defmodule Glebe.Compile do
   # Charge each straight-line run once, before its first statement, for
   # all of it. A run is a sequence of simple statements, followed by the
   # part of an if, while, for or try that always runs when it is reached:
-  # an if's first condition and a for's iterable. The rest of a compound
-  # statement charges for itself as it runs. A run that ends early by
-  # `return`, `break`, `continue` or an error has paid for the statements
-  # it skipped, as the spec allows.
+  # an if's first condition, a while's first check of its condition, and a
+  # for's iterable. The rest of a compound statement charges for itself as
+  # it runs. A run that ends early by `return`, `break`, `continue` or an
+  # error has paid for the statements it skipped, as the spec allows.
   #
   # `entry` is a cost paid every time the block starts, such as a call's
   # or a loop iteration's. It joins the first run's charge.
@@ -261,13 +350,33 @@ defmodule Glebe.Compile do
         if compound?(stmt), do: compound(stmt, ctx), else: simple(stmt, ctx)
       end)
 
-    metered(sequence(closures), cost + extra, ctx)
+    case closures do
+      [first, _ | _] when ctx.metered? and cost + extra > 0 ->
+        # Charge in the closure that runs the first statement, rather than
+        # in a closure around the sequence, to save a call per run.
+        rest = sequence(tl(closures))
+        cost = cost + extra
+
+        fn frame ->
+          left = :erlang.get(@left) - cost
+          :erlang.put(@left, left)
+          if left < 0, do: Turn.refill()
+
+          case first.(frame) do
+            {:ok, frame} -> rest.(frame)
+            other -> other
+          end
+        end
+
+      _ ->
+        metered(sequence(closures), cost + extra, ctx)
+    end
   end
 
   # Returns what a statement's run pays for it in advance.
   defp prepaid_cost({:if, _, [{cond, _} | _], _}), do: count(cond)
   defp prepaid_cost({:for, _, _, iterable, _}), do: count(iterable)
-  defp prepaid_cost({:while, _, _, _}), do: 0
+  defp prepaid_cost({:while, _, cond, _}), do: count(cond)
   defp prepaid_cost({:try, _, _, _, _, _}), do: 0
   defp prepaid_cost(stmt), do: cost(stmt)
 
@@ -295,16 +404,24 @@ defmodule Glebe.Compile do
   defp metered(fun, 0, _ctx), do: fun
 
   defp metered(fun, cost, _ctx) do
+    # Count down as `Turn.charge/1` does, without the call.
     fn frame ->
-      Turn.charge(cost)
+      left = :erlang.get(@left) - cost
+      :erlang.put(@left, left)
+      if left < 0, do: Turn.refill()
       fun.(frame)
     end
   end
 
   defp simple({:let, _, [id], expr}, ctx) do
     value = expr(expr, ctx)
-    bind = bind(id, ctx)
-    fn frame -> {:ok, bind.(frame, value.(frame))} end
+
+    if MapSet.member?(ctx.boxed, id) do
+      bind = bind(id, ctx)
+      fn frame -> {:ok, bind.(frame, value.(frame))} end
+    else
+      fn frame -> {:ok, put_elem(frame, id, value.(frame))} end
+    end
   end
 
   defp simple({:let, _, ids, expr}, ctx) do
@@ -356,18 +473,25 @@ defmodule Glebe.Compile do
       test = if i == 0, do: expr(cond, ctx), else: metered(expr(cond, ctx), count(cond), ctx)
       body = block(body, ctx)
 
-      fn frame ->
-        if truthy?(test.(frame)), do: body.(frame), else: next.(frame)
+      if boolean?(cond) do
+        fn frame -> if test.(frame), do: body.(frame), else: next.(frame) end
+      else
+        fn frame -> if truthy?(test.(frame)), do: body.(frame), else: next.(frame) end
       end
     end)
   end
 
   defp compound({:while, _, cond, body}, ctx) do
-    test = metered(expr(cond, ctx), count(cond), ctx)
-    body = block(body, ctx)
+    # The run that ends with this while has paid for the first check of
+    # the condition. Each iteration pays for the check after it when its
+    # body starts, so every check is paid without a charge of its own; one
+    # that ends with `break` has paid for a check it skips.
+    test = expr(cond, ctx)
+    test = if boolean?(cond), do: test, else: fn frame -> truthy?(test.(frame)) end
+    body = block(body, ctx, count(cond))
 
     loop = fn loop, frame ->
-      if truthy?(test.(frame)) do
+      if test.(frame) do
         case body.(frame) do
           {:ok, frame} -> loop.(loop, frame)
           {:continue, frame} -> loop.(loop, frame)
@@ -395,14 +519,10 @@ defmodule Glebe.Compile do
       end
 
     fn frame ->
-      Enum.reduce_while(iteration(items.(frame)), {:ok, frame}, fn item, {:ok, frame} ->
-        case body.(bind.(frame, item)) do
-          {:ok, frame} -> {:cont, {:ok, frame}}
-          {:continue, frame} -> {:cont, {:ok, frame}}
-          {:break, frame} -> {:halt, {:ok, frame}}
-          return -> {:halt, return}
-        end
-      end)
+      case iteration(items.(frame)) do
+        {from, last} -> for_range(from, last, frame, bind, body)
+        items -> for_list(items, frame, bind, body)
+      end
     end
   end
 
@@ -506,8 +626,8 @@ defmodule Glebe.Compile do
   end
 
   defp iteration({:tup, elements, _}), do: Tuple.to_list(elements)
-  defp iteration({:range, from, to, true}), do: from..to//1
-  defp iteration({:range, from, to, false}), do: from..(to - 1)//1
+  defp iteration({:range, from, to, true}), do: {from, to}
+  defp iteration({:range, from, to, false}), do: {from, to - 1}
 
   defp iteration(value) do
     raise_error(
@@ -515,6 +635,30 @@ defmodule Glebe.Compile do
       "for takes a list, map, tuple or range, not #{Ops.describe(value, Turn.heap())}"
     )
   end
+
+  # Runs a `for` body once for each of `items`, binding each with `bind`.
+  defp for_list([item | items], frame, bind, body) do
+    case body.(bind.(frame, item)) do
+      {:ok, frame} -> for_list(items, frame, bind, body)
+      {:continue, frame} -> for_list(items, frame, bind, body)
+      {:break, frame} -> {:ok, frame}
+      return -> return
+    end
+  end
+
+  defp for_list([], frame, _bind, _body), do: {:ok, frame}
+
+  # Runs a `for` body once for each integer from `i` to `last`.
+  defp for_range(i, last, frame, bind, body) when i <= last do
+    case body.(bind.(frame, i)) do
+      {:ok, frame} -> for_range(i + 1, last, frame, bind, body)
+      {:continue, frame} -> for_range(i + 1, last, frame, bind, body)
+      {:break, frame} -> {:ok, frame}
+      return -> return
+    end
+  end
+
+  defp for_range(_i, _last, frame, _bind, _body), do: {:ok, frame}
 
   # Returns a function that puts `value` in a newly declared local.
   defp bind(id, ctx) do
@@ -559,6 +703,47 @@ defmodule Glebe.Compile do
   # Assignment
 
   defp assign(op, {:local, _, id}, value, ctx) do
+    if op in [:=, :"+="] and not MapSet.member?(ctx.boxed, id),
+      do: assign_plain(op, id, value),
+      else: assign_local(op, id, value, ctx)
+  end
+
+  defp assign(op, {:field, _, _, index}, value, _ctx) do
+    update = update(op)
+
+    fn frame ->
+      Turn.set_field(index, update.(fn -> Turn.field(index) end, value.(frame)))
+      {:ok, frame}
+    end
+  end
+
+  defp assign(:=, {:index, _, target, index}, value, ctx) do
+    container = expr(target, ctx)
+    key = expr(index, ctx)
+
+    fn frame ->
+      c = container.(frame)
+      k = key.(frame)
+      set(c, k, value.(frame))
+      {:ok, frame}
+    end
+  end
+
+  defp assign(op, {:index, _, target, index}, value, ctx) do
+    container = expr(target, ctx)
+    key = expr(index, ctx)
+    combine = combine(op)
+
+    fn frame ->
+      c = container.(frame)
+      k = key.(frame)
+      v = value.(frame)
+      set(c, k, combine.(get(c, k), v))
+      {:ok, frame}
+    end
+  end
+
+  defp assign_local(op, id, value, ctx) do
     read = local(id, ctx)
 
     write =
@@ -576,49 +761,33 @@ defmodule Glebe.Compile do
     fn frame -> {:ok, write.(frame, update.(fn -> read.(frame) end, value.(frame)))} end
   end
 
-  defp assign(op, {:field, _, _, index}, value, _ctx) do
-    update = update(op)
+  # Assign to a local that isn't boxed without the closures
+  # `assign_local/4` uses.
+  defp assign_plain(:=, id, value), do: fn frame -> {:ok, put_elem(frame, id, value.(frame))} end
 
-    fn frame ->
-      Turn.set_field(index, update.(fn -> Turn.field(index) end, value.(frame)))
-      {:ok, frame}
-    end
-  end
-
-  defp assign(op, {:index, _, target, index}, value, ctx) do
-    container = expr(target, ctx)
-    key = expr(index, ctx)
-    update = update(op)
-
-    fn frame ->
-      c = container.(frame)
-      k = key.(frame)
-      v = update.(fn -> get(c, k) end, value.(frame))
-      set(c, k, v)
-      {:ok, frame}
-    end
-  end
+  defp assign_plain(:"+=", id, value),
+    do: fn frame -> {:ok, put_elem(frame, id, add(elem(frame, id), value.(frame)))} end
 
   # Returns a function that takes a reader for the current value and the
   # assigned value, and returns the value to store.
   defp update(:=), do: fn _read, value -> value end
 
   defp update(op) do
-    binop =
-      case op do
-        :"+=" -> :+
-        :"-=" -> :-
-        :"*=" -> :*
-        :"/=" -> :/
-      end
-
-    if binop == :+,
-      do: fn read, value -> add(read.(), value) end,
-      else: fn read, value -> Ops.binary(binop, read.(), value, Turn.heap()) end
+    combine = combine(op)
+    fn read, value -> combine.(read.(), value) end
   end
+
+  # Returns the function that an assignment operator other than `=`
+  # applies to the current value and the assigned one.
+  defp combine(:"+="), do: &add/2
+  defp combine(:"-="), do: fn a, b -> Ops.binary(:-, a, b, Turn.heap()) end
+  defp combine(:"*="), do: fn a, b -> Ops.binary(:*, a, b, Turn.heap()) end
+  defp combine(:"/="), do: fn a, b -> Ops.binary(:/, a, b, Turn.heap()) end
 
   # Charges for the bytes of a string `+` builds, so joining strings in a
   # loop can't build a large string for one unit of fuel per step.
+  defp add(a, b) when is_integer(a) and is_integer(b), do: small(a + b)
+
   defp add(a, b) when is_binary(a) and is_binary(b) do
     Cost.charge("+", byte_size(a) + byte_size(b))
     a <> b
@@ -631,33 +800,15 @@ defmodule Glebe.Compile do
   defp identical?({:obj, a}, {:obj, b}), do: a == b
   defp identical?(a, b), do: Ops.same?(a, b, &Cost.charge_compare/1)
 
-  defp get({:obj, id} = container, key) do
-    heap = Turn.heap()
-
-    case Heap.kind(heap, id) do
-      :list -> Heap.list_get(heap, id, key)
-      :map -> Heap.map_get(heap, id, key, &Cost.charge_key/1)
-      _ -> not_indexable(container)
-    end
-  end
+  defp get({:obj, id}, key), do: Heap.get(Turn.heap(), id, key, &Cost.charge_key/1)
 
   defp get({:tup, elements, _}, key),
     do: elem(elements, Heap.index!(key, tuple_size(elements), "tuple"))
 
   defp get(container, _key), do: not_indexable(container)
 
-  defp set({:obj, id} = container, key, value) do
-    heap = Turn.heap()
-
-    heap =
-      case Heap.kind(heap, id) do
-        :list -> Heap.list_set(heap, id, key, value)
-        :map -> Heap.map_put(heap, id, key, value, &Cost.charge_key/1)
-        _ -> not_indexable(container)
-      end
-
-    Turn.put_heap(heap)
-  end
+  defp set({:obj, id}, key, value),
+    do: Turn.put_heap(Heap.set(Turn.heap(), id, key, value, &Cost.charge_key/1))
 
   defp set({:tup, _, _}, _key, _value), do: raise_error(:type, "a tuple can't change")
   defp set(container, _key, _value), do: not_indexable(container)
@@ -773,40 +924,68 @@ defmodule Glebe.Compile do
   end
 
   defp expr({:binop, _, op, left, right}, ctx) when op in [:==, :!=] do
-    left = expr(left, ctx)
-    right = expr(right, ctx)
     want = op == :==
 
-    fn frame ->
-      a = left.(frame)
-      b = right.(frame)
-      Ops.equal?(a, b, Turn.heap(), &Cost.charge_compare/1) == want
+    case {scalar(left), scalar(right)} do
+      {nil, nil} when want ->
+        operands left, right, ctx do
+          equal?(a, b)
+        end
+
+      {nil, nil} ->
+        operands left, right, ctx do
+          not equal?(a, b)
+        end
+
+      {nil, constant} ->
+        eq_constant(left, constant, want, ctx)
+
+      {constant, _} ->
+        eq_constant(right, constant, want, ctx)
     end
   end
 
-  defp expr({:binop, _, op, left, right}, ctx) when op in [:<, :<=, :>, :>=] do
-    left = expr(left, ctx)
-    right = expr(right, ctx)
-
-    accept =
-      case op do
-        :< -> [:lt]
-        :<= -> [:lt, :eq]
-        :> -> [:gt]
-        :>= -> [:gt, :eq]
+  for {op, accept} <- [<: [:lt], <=: [:lt, :eq], >: [:gt], >=: [:gt, :eq]] do
+    defp expr({:binop, _, unquote(op), left, right}, ctx) do
+      operands left, right, ctx do
+        if is_number(a) and is_number(b),
+          do: unquote(op)(a, b),
+          else:
+            Ops.compare(unquote(op), a, b, Turn.heap(), &Cost.charge_compare/1) in unquote(accept)
       end
-
-    fn frame ->
-      a = left.(frame)
-      b = right.(frame)
-      Ops.compare(op, a, b, Turn.heap(), &Cost.charge_compare/1) in accept
     end
   end
 
   defp expr({:binop, _, :+, left, right}, ctx) do
-    left = expr(left, ctx)
-    right = expr(right, ctx)
-    fn frame -> add(left.(frame), right.(frame)) end
+    operands left, right, ctx do
+      add(a, b)
+    end
+  end
+
+  defp expr({:binop, _, :-, left, right}, ctx) do
+    operands left, right, ctx do
+      if is_integer(a) and is_integer(b),
+        do: small(a - b),
+        else: Ops.binary(:-, a, b, Turn.heap())
+    end
+  end
+
+  defp expr({:binop, _, :*, left, right}, ctx) do
+    operands left, right, ctx do
+      if is_integer(a) and is_integer(b),
+        do: small(a * b),
+        else: Ops.binary(:*, a, b, Turn.heap())
+    end
+  end
+
+  defp expr({:binop, _, :%, left, right}, ctx) do
+    # A floored modulo of integers is no larger than the divisor, so it
+    # needs no check against the cap.
+    operands left, right, ctx do
+      if is_integer(a) and is_integer(b) and b != 0,
+        do: Integer.mod(a, b),
+        else: Ops.binary(:%, a, b, Turn.heap())
+    end
   end
 
   defp expr({:binop, _, op, left, right}, ctx) do
@@ -826,15 +1005,24 @@ defmodule Glebe.Compile do
   end
 
   defp expr({:index, _, target, index}, ctx) do
-    container = expr(target, ctx)
-    key = expr(index, ctx)
-    fn frame -> get(container.(frame), key.(frame)) end
+    operands target, index, ctx do
+      get(a, b)
+    end
   end
 
   defp expr({:call, _, callee, args}, ctx) do
-    args = Enum.map(args, &expr(&1, ctx))
     call = callee(callee, ctx)
-    fn frame -> call.(frame, Enum.map(args, & &1.(frame))) end
+
+    # Build the argument lists of up to four arguments without
+    # `Enum.map/2`.
+    case Enum.map(args, &expr(&1, ctx)) do
+      [] -> fn frame -> call.(frame, []) end
+      [a] -> fn frame -> call.(frame, [a.(frame)]) end
+      [a, b] -> fn frame -> call.(frame, [a.(frame), b.(frame)]) end
+      [a, b, c] -> fn frame -> call.(frame, [a.(frame), b.(frame), c.(frame)]) end
+      [a, b, c, d] -> fn frame -> call.(frame, [a.(frame), b.(frame), c.(frame), d.(frame)]) end
+      args -> fn frame -> call.(frame, Enum.map(args, & &1.(frame))) end
+    end
   end
 
   defp expr({:fn, pos, _, _, captures}, ctx) do
@@ -880,6 +1068,56 @@ defmodule Glebe.Compile do
     {%Function{body: [{:return, _, node}]}, _, _} = Enum.at(layout.sources, index)
     node
   end
+
+  # Returns an integer result, checking it against the cap only when it is
+  # a bignum, as `Ops.int/1` does.
+  defp small(n) when n > @small_max or n < -@small_max, do: Ops.int(n)
+  defp small(n), do: n
+
+  defp equal?(a, b) when is_number(a) and is_number(b), do: a == b
+  defp equal?(a, b), do: Ops.equal?(a, b, Turn.heap(), &Cost.charge_compare/1)
+
+  # Returns the value of `node` when it is a literal or symbol that is `==`
+  # only to the same Erlang term, or a number, which is `==` to the numbers
+  # Erlang's `==` accepts. Strings of 256 bytes or more cost fuel to
+  # compare, so they don't count. Returns nil for anything else.
+  defp scalar({:lit, _, value}) when is_number(value) or is_boolean(value), do: {value}
+  defp scalar({:lit, _, nil}), do: {nil}
+  defp scalar({:lit, _, s}) when is_binary(s) and byte_size(s) < 256, do: {s}
+  defp scalar({:sym, _, name}), do: {{:sym, name}}
+  defp scalar(_node), do: nil
+
+  # Compares with a constant from `scalar/1`. A number compares by value
+  # with any number and is unequal to anything else, and Erlang's `==`
+  # does the same.
+  defp eq_constant(node, {constant}, want, ctx) do
+    case {operand(node, ctx), want} do
+      {{:local, id}, true} -> fn frame -> elem(frame, id) == constant end
+      {{:local, id}, false} -> fn frame -> elem(frame, id) != constant end
+      {_, true} -> eq_closure(expr(node, ctx), constant)
+      {_, false} -> ne_closure(expr(node, ctx), constant)
+    end
+  end
+
+  defp eq_closure(operand, constant), do: fn frame -> operand.(frame) == constant end
+  defp ne_closure(operand, constant), do: fn frame -> operand.(frame) != constant end
+
+  # Returns how `operands/4` reads `node`: `{:local, slot}` for a local
+  # that isn't boxed, `{:const, value}` for a literal or symbol, or
+  # `{:expr, closure}`.
+  defp operand({:local, _, id} = node, ctx) do
+    if MapSet.member?(ctx.boxed, id), do: {:expr, expr(node, ctx)}, else: {:local, id}
+  end
+
+  defp operand({:lit, _, value}, _ctx), do: {:const, value}
+  defp operand({:sym, _, name}, _ctx), do: {:const, {:sym, name}}
+  defp operand(node, ctx), do: {:expr, expr(node, ctx)}
+
+  # Returns whether `node` always gives `true` or `false`, so a condition
+  # can skip `truthy?/1`.
+  defp boolean?({:binop, _, op, _, _}) when op in [:==, :!=, :<, :<=, :>, :>=, :is], do: true
+  defp boolean?({:unop, _, :!, _}), do: true
+  defp boolean?(_node), do: false
 
   defp truthy?(true), do: true
   defp truthy?(false), do: false
