@@ -177,10 +177,15 @@ defmodule Glebe.Builtins.Actors do
 
     receive do
       {:glebe_reply, ^reply_to, result} ->
+        Actor.turn_input(result)
         result
 
       {:DOWN, ^reply_to, :process, _, reason} ->
         {:down, reason}
+
+      {:glebe_code_report, _pass} ->
+        Actor.answer_in_turn()
+        wait(pid, reply_to, deadline, started)
 
       {:glebe_probe, ^self, ^reply_to, path, _sent_at} ->
         cancel(reply_to, {:deadlock, path})
@@ -203,7 +208,9 @@ defmodule Glebe.Builtins.Actors do
     :erlang.unalias(reply_to)
 
     receive do
-      {:glebe_reply, ^reply_to, result} -> result
+      {:glebe_reply, ^reply_to, result} ->
+        Actor.turn_input(result)
+        result
     after
       0 -> outcome
     end

@@ -98,6 +98,11 @@ defmodule Glebe.Actor do
   @deadline :glebe_deadline
   @revoked :glebe_revoked
   @monitors :glebe_monitors
+  # What the running turn received, for a collection pass: the fields and
+  # monitors it started with, each packed message it unpacked, and the
+  # modules eval registered.
+  @inputs :glebe_turn_inputs
+  @turn_code :glebe_turn_code
 
   @doc "Returns the default limits, as a map."
   def defaults, do: @defaults
@@ -222,6 +227,8 @@ defmodule Glebe.Actor do
   # `hash`, owned by `owner` when it isn't nil, and returns its pid.
   # Raises `limits` when a subtree in `context.counters` is full.
   def spawn_actor(hash, context, owner) do
+    # A pass may already have asked every actor, so record the version.
+    Glebe.Collector.note([hash])
     Census.enter(context.counters)
     pid = start_process(hash, context, owner)
     Glebe.Describe.record(pid, {hash, context.name})
@@ -577,6 +584,16 @@ defmodule Glebe.Actor do
         send(reply_to, {:glebe_reply, reply_to, value})
         loop(state)
 
+      {:glebe_code_report, pass} ->
+        # Between turns, no frame holds a value, and every message sent
+        # before the pass started was handled first, since this loop takes
+        # messages in order. Later ones were recorded as they were packed.
+        # Skip a pass the last turn answered.
+        if :erlang.get(:glebe_answered) != pass,
+          do: Glebe.Collector.answer(pass, code_hashes(state))
+
+        loop(state)
+
       {:glebe_host_stop} ->
         finish(state)
 
@@ -604,6 +621,56 @@ defmodule Glebe.Actor do
 
       _other ->
         loop(state)
+    end
+  end
+
+  # Returns the hashes of the code the actor refers to: its version, the
+  # functions and definitions its fields reach, and those in the messages
+  # its monitors will send.
+  defp code_hashes(state) do
+    acc = Heap.code_hashes(Tuple.to_list(state.fields), MapSet.new([state.hash]))
+    Glebe.Collector.hashes(state.monitors, acc)
+  end
+
+  @doc false
+  # Answers a running collection pass from inside a turn, when this is an
+  # actor that hasn't answered it yet.
+  def answer_in_turn do
+    with %{version: version} <- :erlang.get(@context),
+         pass when pass != nil <- Glebe.Collector.unanswered() do
+      Glebe.Collector.answer(pass, turn_code_hashes(version))
+    else
+      _ -> :ok
+    end
+  end
+
+  # Returns the hashes of the code the running turn could hold. Its frames
+  # can't be read, but every value in them came from the turn's inputs,
+  # from an object (an overwritten value is in the undo log), or from
+  # code those reach, so walk all of them.
+  defp turn_code_hashes(version) do
+    acc = Heap.all_code_hashes(MapSet.new([version | :erlang.get(@turn_code)]))
+    acc = Glebe.Collector.hashes(Turn.field_values(), acc)
+    acc = Glebe.Collector.hashes(:erlang.get(@monitors), acc)
+    Glebe.Collector.hashes(:erlang.get(@inputs), acc)
+  end
+
+  @doc false
+  # Records `packed`, a message or reply the running turn received, for a
+  # collection pass. Does nothing outside an actor's turn.
+  def turn_input(packed) do
+    case :erlang.get(@inputs) do
+      inputs when is_list(inputs) -> :erlang.put(@inputs, [packed | inputs])
+      _ -> :ok
+    end
+  end
+
+  @doc false
+  # Records `hash`, a module eval registered in the running turn.
+  def turn_code(hash) do
+    case :erlang.get(@turn_code) do
+      code when is_list(code) -> :erlang.put(@turn_code, [hash | code])
+      _ -> :ok
     end
   end
 
@@ -769,6 +836,7 @@ defmodule Glebe.Actor do
 
   # Unpacks a message into the turn's heap and returns its arguments.
   defp args(msg) do
+    turn_input(msg)
     {:tup, elements, _} = Turn.alloc(&Value.unpack(msg, &1))
     [_tag | args] = Tuple.to_list(elements)
     args
@@ -783,6 +851,8 @@ defmodule Glebe.Actor do
     Watchdog.start_turn(state.watched, turns, limits.watchdog)
     :erlang.put(@exit, false)
     :erlang.put(@monitors, [])
+    :erlang.put(@inputs, [state.fields, state.monitors])
+    :erlang.put(@turn_code, [])
 
     :erlang.put(
       @deadline,
@@ -797,6 +867,8 @@ defmodule Glebe.Actor do
       )
 
     Watchdog.end_turn()
+    :erlang.erase(@inputs)
+    :erlang.erase(@turn_code)
     :erlang.erase(@deadline)
     exiting = :erlang.erase(@exit)
     added = :erlang.erase(@monitors)

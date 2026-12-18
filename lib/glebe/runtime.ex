@@ -117,22 +117,50 @@ defmodule Glebe.Runtime do
   with an error map; `Glebe.Actor.call/4` lists the kinds. Takes the
   option `:timeout`, in milliseconds or `:infinity`, which the handler's
   own calls inherit as their deadline. Default 5,000.
+
+  A function or definition in a reply arrives as `Glebe.Value.Opaque`,
+  for display only: `message` can't hold one, and gets a `bad_value`
+  error. The code it names may be collected once no actor refers to it
+  (see `Glebe.Collector`). Keep a function in an actor to use it later.
   """
   def call(rt, %Ref{} = ref, message, opts \\ []) do
     _ = rt
-    Actor.call(ref, message, Keyword.get(opts, :timeout, 5_000))
+
+    with :ok <- from_host(message),
+         do: Actor.call(ref, message, Keyword.get(opts, :timeout, 5_000))
   end
 
   @doc """
   Sends `message` to `ref` without waiting, with the semantics of a guest
   `send` whose `on_error` is nil: an error the handler raises goes where
   the runtime's unhandled errors go. Returns `:ok`, or `{:error, error}`
-  when `message` can't be sent.
+  when `message` can't be sent, including a `bad_value` error when it
+  holds a `Glebe.Value.Opaque`, as for `call/4`.
   """
   def send(rt, %Ref{} = ref, message) do
     _ = rt
-    Actor.send_message(ref, message)
+    with :ok <- from_host(message), do: Actor.send_message(ref, message)
   end
+
+  # Returns :ok, or a `bad_value` error when `term` holds a function or
+  # definition. The host can't be searched for the code it refers to, so
+  # it can't hand code back in.
+  defp from_host(term) do
+    if opaque?(term),
+      do:
+        {:error,
+         %{
+           "kind" => "bad_value",
+           "message" => "a function or actor definition can't be passed in from Elixir"
+         }},
+      else: :ok
+  end
+
+  defp opaque?(%Glebe.Value.Opaque{}), do: true
+  defp opaque?(term) when is_tuple(term), do: term |> Tuple.to_list() |> Enum.any?(&opaque?/1)
+  defp opaque?([head | tail]), do: opaque?(head) or opaque?(tail)
+  defp opaque?(%{} = term) when not is_struct(term), do: Enum.any?(term, fn {k, v} -> opaque?(k) or opaque?(v) end)
+  defp opaque?(_term), do: false
 
   @doc false
   # Records `modules`, a map from path to `Glebe.Code.Module`, as loaded
@@ -183,6 +211,13 @@ defmodule Glebe.Runtime do
 
   @impl true
   def handle_call({:loaded, modules}, _from, state) do
+    # `Glebe.Code.load/2` pinned the new modules to this runtime. Unpin
+    # the ones they replace, so a module no actor runs can be collected.
+    for {path, module} <- modules,
+        old = state.modules[path],
+        old != nil and old.hash != module.hash,
+        do: Glebe.Collector.unpin(old.hash, self())
+
     {:reply, :ok, %{state | modules: Map.merge(state.modules, modules)}}
   end
 

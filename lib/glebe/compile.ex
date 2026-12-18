@@ -223,13 +223,18 @@ defmodule Glebe.Compile do
         entry(source, owner, ctx)
       end)
 
+    refs =
+      for {_alias, path} <- module.imports, path != module.name, uniq: true,
+          do: layouts[path].module.hash
+
     %Code.Module{
       path: module.name,
       hash: module.hash,
       entries: List.to_tuple(entries),
       constants: layout.constants,
       functions: layout.functions,
-      actors: layout.actors
+      actors: layout.actors,
+      refs: refs
     }
   end
 

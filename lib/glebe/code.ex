@@ -5,8 +5,8 @@ defmodule Glebe.Code do
   A compiled module is stored under its version hash in `:persistent_term`,
   so any process can call it without copying it. Function values name
   their code by hash and index, `{:fn, hash, index, captures}` with
-  `captures` a tuple value, so they
-  stay valid in any process that has the module loaded.
+  `captures` a tuple value, so they stay valid in any process on the
+  node, until `Glebe.Collector` erases a module nothing refers to.
   """
 
   import Glebe.Error, only: [raise_error: 2]
@@ -42,8 +42,10 @@ defmodule Glebe.Code do
         field order; and `:helpers`, `:handlers` and `:migrations`, maps
         from name (or schema version) to entry index; and `:description`,
         what `describe` returns for the definition, as Elixir terms.
+      * `:refs` - the hashes of the other modules its code refers to: the
+        modules it imports.
     """
-    defstruct [:path, :hash, entries: {}, constants: %{}, functions: %{}, actors: %{}]
+    defstruct [:path, :hash, entries: {}, constants: %{}, functions: %{}, actors: %{}, refs: []]
   end
 
   @doc """
@@ -60,21 +62,47 @@ defmodule Glebe.Code do
   keep running it.
   """
   def load(rt, sources) do
-    with {:ok, modules} <- Glebe.load(sources) do
+    with {:ok, modules} <- Glebe.compile(sources) do
+      Enum.each(modules, fn {_path, module} -> register(module, rt) end)
       :ok = Glebe.Runtime.loaded(rt, modules)
       {:ok, Map.new(modules, fn {path, module} -> {path, module.hash} end)}
     end
   end
 
-  @doc "Stores `module` so code in any process can call it."
-  def register(%Module{hash: hash} = module) do
+  @doc """
+  Stores `module` so code in any process can call it. `holder`, a pid or
+  `:host`, keeps it from being collected while the pid lives, or for
+  good. Without one, `Glebe.Collector` erases it once nothing refers to
+  it.
+  """
+  def register(%Module{hash: hash} = module, holder \\ nil) do
+    Glebe.Collector.registered(module, holder)
     key = {__MODULE__, hash}
     if :persistent_term.get(key, nil) == nil, do: :persistent_term.put(key, module)
     :ok
   end
 
-  @doc "Returns the registered module with version `hash`."
-  def fetch(hash), do: :persistent_term.get({__MODULE__, hash})
+  @doc """
+  Returns the registered module with version `hash`. Raises `internal`
+  when there is none, which means a collection pass erased a module
+  something still refers to.
+  """
+  def fetch(hash) do
+    case :persistent_term.get({__MODULE__, hash}, nil) do
+      nil -> raise_error(:internal, "the code #{inspect(hash)} was collected while still in use")
+      module -> module
+    end
+  end
+
+  @doc false
+  # Removes the module `hash`. Only `Glebe.Collector` calls it.
+  def erase(hash), do: :persistent_term.erase({__MODULE__, hash})
+
+  @doc """
+  Erases the compiled modules nothing on this node refers to, and returns
+  `%{erased: n, kept: n}`. See `Glebe.Collector`.
+  """
+  def collect(timeout \\ :infinity), do: Glebe.Collector.collect(timeout)
 
   @doc "Calls entry `index` of the module `hash` with `args`."
   def call(hash, index, args), do: invoke(elem(fetch(hash).entries, index), args, {:tup, {}, 0})

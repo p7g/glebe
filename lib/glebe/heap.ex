@@ -421,6 +421,57 @@ defmodule Glebe.Heap do
 
   defp step({live, traced}), do: {live, traced + 1}
 
+  @doc """
+  Returns `acc`, a `MapSet`, with the hash of every function and actor
+  definition value that `roots`, a list of values, reach through the
+  objects in the calling process.
+  """
+  def code_hashes(roots, acc) do
+    {_seen, acc} = Enum.reduce(roots, {%{}, acc}, &code/2)
+    acc
+  end
+
+  @doc """
+  Returns `acc`, a `MapSet`, with the hash of every function and actor
+  definition value in any object in the calling process, reachable or
+  not, and in the running turn's undo log.
+  """
+  def all_code_hashes(acc) do
+    acc = Glebe.Collector.hashes(:erlang.get(@log), acc)
+
+    for key <- :erlang.get_keys(), is_integer(key), reduce: acc do
+      acc -> Glebe.Collector.hashes(:erlang.get(key), acc)
+    end
+  end
+
+  defp code({:obj, id}, {seen, acc} = state) do
+    if is_map_key(seen, id) do
+      state
+    else
+      state = {Map.put(seen, id, true), acc}
+
+      case :erlang.get(id) do
+        {:list, array, _} ->
+          :array.foldl(fn _i, v, state -> code(v, state) end, state, array)
+
+        {:map, entries, _, _} ->
+          Enum.reduce(entries, state, fn {_, {k, v, _}}, state -> code(v, code(k, state)) end)
+
+        {:box, value, _} ->
+          code(value, state)
+      end
+    end
+  end
+
+  defp code({:tup, elements, _}, state),
+    do: elements |> Tuple.to_list() |> Enum.reduce(state, &code/2)
+
+  defp code({:fn, hash, _, captures}, {seen, acc}),
+    do: code(captures, {seen, MapSet.put(acc, hash)})
+
+  defp code({:def, hash, _}, {seen, acc}), do: {seen, MapSet.put(acc, hash)}
+  defp code(_value, state), do: state
+
   # ---------------------------------------------------------------------
   # Turns
 

@@ -94,7 +94,20 @@ defmodule Glebe.Native do
   """
   @callback describe() :: map()
 
-  @optional_callbacks handle_info: 2, describe: 0
+  @doc """
+  Returns the part of `state` that holds guest values: messages, replies
+  or `from` values kept for later, and `Glebe.Value.Opaque` values. A
+  collection pass keeps the code that any function or definition in it
+  names (see `Glebe.Collector`). Without it, the pass walks the whole
+  state. Return nil from a state that never holds a function, such as a
+  store's, to skip the walk.
+
+  Keep guest values in the state, never only in a timer's message, an
+  ETS table or another process, where no pass can find them.
+  """
+  @callback references(state :: term()) :: term()
+
+  @optional_callbacks handle_info: 2, describe: 0, references: 1
 
   @doc false
   # Returns `module`'s description, with defaults for what it leaves out.
@@ -254,9 +267,25 @@ defmodule Glebe.Native do
         send(reply_to, {:glebe_reply, reply_to, nil})
         loop(s)
 
+      {:glebe_code_report, pass} ->
+        Glebe.Collector.answer(pass, Glebe.Collector.hashes(held(s), MapSet.new()))
+        loop(s)
+
       other ->
         s |> info(other) |> loop()
     end
+  end
+
+  # Returns the part of the state that holds guest values. Walk the whole
+  # state when `references/1` fails, since keeping too much is safe.
+  defp held(s) do
+    if function_exported?(s.module, :references, 1),
+      do: s.module.references(s.state),
+      else: s.state
+  rescue
+    _ -> s.state
+  catch
+    _, _ -> s.state
   end
 
   # Handles `msg`, packed, that came through a reference with `gates`, and

@@ -8,7 +8,8 @@ defmodule Glebe.Value do
   becomes an existing atom of the same name when there is one, and a
   `Glebe.Symbol` otherwise, so converting never creates atoms. A reference
   becomes a `Glebe.Ref`. Functions and actor definitions become opaque
-  `Glebe.Value.Opaque` structs that Elixir can pass back but not run.
+  `Glebe.Value.Opaque` structs that Elixir can't run. A native actor can
+  pass one back; the host can't (see `Glebe.Runtime.call/4`).
 
   `pack/4` and `unpack/2` copy a value from one actor's heap to another's,
   for messages between actors.
@@ -23,9 +24,16 @@ defmodule Glebe.Value do
   end
 
   defmodule Opaque do
-    @moduledoc "A function or actor definition, which Elixir can only pass back."
+    @moduledoc """
+    A function or actor definition, which Elixir can only pass back.
+    `:value` holds it packed, as `Glebe.Value.pack/4` packs it, so a
+    function keeps the values it captured.
+    """
     defstruct [:value]
   end
+
+  # The most values a function's captures may hold to leave for Elixir.
+  @opaque_max 1_000_000
 
   @doc """
   Returns `value` as an Elixir term, reading its lists and maps from
@@ -70,7 +78,10 @@ defmodule Glebe.Value do
   end
 
   defp out({:ref, pid, gates}, _heap, _path), do: %Glebe.Ref{pid: pid, gates: gates}
-  defp out(value, _heap, _path), do: %Opaque{value: value}
+  defp out(value, heap, _path) do
+    {packed, _count} = pack(value, heap, @opaque_max)
+    %Opaque{value: packed}
+  end
 
   @doc """
   Returns the Glebe value for the Elixir `term`, with any lists and maps
@@ -99,7 +110,7 @@ defmodule Glebe.Value do
 
   def from_elixir(term, heap) when is_atom(term), do: {{:sym, Atom.to_string(term)}, heap}
   def from_elixir(%Symbol{name: name}, heap), do: {{:sym, name}, heap}
-  def from_elixir(%Opaque{value: value}, heap), do: {value, heap}
+  def from_elixir(%Opaque{value: packed}, heap), do: unpack(packed, heap)
   def from_elixir(%Glebe.Ref{pid: pid, gates: gates}, heap), do: {{:ref, pid, gates}, heap}
 
   def from_elixir(%Range{first: first, last: last, step: 1}, heap),
@@ -165,11 +176,15 @@ defmodule Glebe.Value do
       ids: %{},
       next: 0,
       queue: [],
-      objects: %{}
+      objects: %{},
+      # While a collection pass runs, collect the code hashes copied, so
+      # the pass keeps code that moves to an actor after it reported.
+      code: if(Glebe.Collector.recording?(), do: [], else: nil)
     }
 
     {root, state} = walk(value, state)
     state = contents(state)
+    if state.code, do: Glebe.Collector.note(state.code)
     charge.(rem(state.count, @charge_every))
     objects = List.to_tuple(for i <- 0..(state.next - 1)//1, do: Map.fetch!(state.objects, i))
     {{root, objects}, state.count}
@@ -195,11 +210,16 @@ defmodule Glebe.Value do
   end
 
   defp walk({:fn, hash, index, captures}, state) do
-    {captures, state} = walk(captures, count(state))
+    {captures, state} = walk(captures, state |> count() |> code(hash))
     {{:fn, hash, index, captures}, state}
   end
 
+  defp walk({:def, hash, _} = value, state), do: {value, state |> count() |> code(hash)}
+
   defp walk(value, state), do: {value, count(state)}
+
+  defp code(%{code: nil} = state, _hash), do: state
+  defp code(%{code: code} = state, hash), do: %{state | code: [hash | code]}
 
   # Walks the contents of the objects found but not yet walked, which can
   # find more.

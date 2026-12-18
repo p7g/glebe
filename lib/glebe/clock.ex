@@ -30,7 +30,13 @@ defmodule Glebe.Clock do
   def start(rt), do: Native.start(rt, __MODULE__, max: Glebe.Runtime.limits(rt).message)
 
   @impl Native
-  def init(opts), do: {:ok, %{max: Keyword.get(opts, :max, Actor.defaults().message)}}
+  def init(opts),
+    do: {:ok, %{max: Keyword.get(opts, :max, Actor.defaults().message), pending: %{}}}
+
+  # Keep each pending message in the state, where a collection pass can
+  # find the code it refers to, and give the timer only its key.
+  @impl Native
+  def references(state), do: state.pending
 
   @impl Native
   def describe do
@@ -63,8 +69,9 @@ defmodule Glebe.Clock do
     if ms > @max_ms do
       {:error, type("a clock waits at most #{div(@max_ms, 1000)} seconds"), state}
     else
-      Process.send_after(self(), {:glebe_clock, target, msg, on_error}, ms)
-      {:reply, nil, state}
+      key = make_ref()
+      Process.send_after(self(), {:glebe_clock, key}, ms)
+      {:reply, nil, put_in(state.pending[key], {target, msg, on_error})}
     end
   end
 
@@ -83,10 +90,11 @@ defmodule Glebe.Clock do
   end
 
   @impl Native
-  def handle_info({:glebe_clock, target, msg, on_error}, state) do
+  def handle_info({:glebe_clock, key}, state) do
+    {{target, msg, on_error}, pending} = Map.pop!(state.pending, key)
     # The messages were checked when they came in, so this can't fail.
     :ok = Actor.send_message(target, msg, on_error: on_error, from: target.pid, max: state.max)
-    {:noreply, state}
+    {:noreply, %{state | pending: pending}}
   end
 
   def handle_info(_message, state), do: {:noreply, state}

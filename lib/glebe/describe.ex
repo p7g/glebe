@@ -75,6 +75,10 @@ defmodule Glebe.Describe do
   # Removes the entry of `pid`, which has ended.
   def forget(pid), do: :ets.delete(@table, pid)
 
+  @doc false
+  # Returns the pids of the live actors, guest and native, on this node.
+  def pids, do: :ets.select(@table, [{{:"$1", :_}, [], [:"$1"]}])
+
   @doc """
   Returns the description of the definition at `index` in the module
   `hash`.

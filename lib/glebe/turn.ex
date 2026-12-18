@@ -175,6 +175,8 @@ defmodule Glebe.Turn do
     total = :erlang.get(@left) + :erlang.get(@reserve)
     if total < 0, do: throw(:glebe_fuel)
     check_cpu()
+    # Answer a collection pass here, so a long turn doesn't hold it up.
+    Glebe.Actor.answer_in_turn()
     fill(total)
   end
 

@@ -44,7 +44,11 @@ defmodule Glebe.Eval do
         # function. Those are lambdas and nested functions, which compiled
         # code finds by hash. The generated function itself is called only
         # here, so it needs no lookup.
-        if tuple_size(module.entries) > 1, do: Code.register(module)
+        if tuple_size(module.entries) > 1 do
+          Code.register(module)
+          Glebe.Actor.turn_code(module.hash)
+        end
+
         entry = elem(module.entries, Map.fetch!(module.functions, @entry))
         depth = Process.get(@depth, 0)
         Process.put(@depth, depth + 1)

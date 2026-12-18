@@ -113,4 +113,8 @@ defmodule Glebe.TestRun do
   defp from(term), do: Turn.alloc(&Value.from_elixir(term, &1))
 end
 
+# Collect code only when a test asks. Tests run turns in their own
+# processes, which no collection pass can search.
+Application.put_env(:glebe, :collect_code_after, :never)
+
 ExUnit.start()

@@ -64,6 +64,11 @@ defmodule Glebe.Store do
     end
   end
 
+  # A store refuses functions and definitions, so its data never refers
+  # to code.
+  @impl Native
+  def references(_state), do: nil
+
   @impl Native
   def describe do
     %{
