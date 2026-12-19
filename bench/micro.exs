@@ -266,7 +266,7 @@ defmodule Bench.Builtins do
   fn trim(s) { return String.trim(s) }
   fn split(s) { return String.split(s, "a") }
   fn str_contains(s) { return String.contains(s, "zz") }
-  fn str_slice(s) { return String.slice(s, 1, -1) }
+  fn str_slice(s) { return String.slice(s, 1, 1000000000) }
   fn codes(s) { return String.codes(s) }
   fn from_codes(cs) { return String.from_codes(cs) }
   fn parse_int(d) { return int(d) }
@@ -370,7 +370,9 @@ defmodule Bench.Builtins do
       "trim" => {"String.trim", &(" " <> text.(&1)), & &1},
       "split" => {"String.split", text, & &1},
       "str_contains" => {"String.contains", text, & &1},
-      "str_slice" => {"String.slice", text, & &1},
+      # Positions from the start, so the walk is timed alone, on text
+      # whose characters aren't all ASCII.
+      "str_slice" => {"String.slice", mixed, &byte_size(mixed.(&1))},
       "codes" => {"String.codes", text, & &1},
       "from_codes" => {"String.from_codes", &List.duplicate(?a, &1), & &1},
       "parse_int" => {"int", &String.duplicate("7", &1), & &1, @digit_sizes},

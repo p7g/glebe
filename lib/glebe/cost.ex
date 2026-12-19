@@ -27,8 +27,9 @@ defmodule Glebe.Cost do
   # section, and leaves the others as they were. Version 6 adds measured
   # prices for JSON.encode and JSON.decode, from the builtins section, and
   # leaves the others as they were. Version 7 adds measured prices for the
-  # Bytes and URL functions, from the builtins section, and leaves the
-  # others as they were. Every version sets one unit
+  # Bytes and URL functions, from the builtins section, and re-measures
+  # String.slice, which now walks a string only as far as its end
+  # position. It leaves the others as they were. Every version sets one unit
   # of fuel to about 10 ns of built-in work, as measured by the builtins
   # section of bench/micro.exs on an Apple M4 Max with OTP 28. Interpreted
   # code gets 4 to 15 ns per unit of fuel there, so a unit of fuel never
@@ -81,10 +82,13 @@ defmodule Glebe.Cost do
     "String.contains" => 100,
     "String.starts_with" => 100,
     "String.ends_with" => 100,
-    "String.slice" => 4800,
     "String.codes" => 1600,
     "int" => 500,
     "float" => 700,
+    # Per byte walked, from the start of the string to the end position.
+    # A negative position also costs String.len's price for the whole
+    # string, to count its characters.
+    "String.slice" => 1420,
     # Per byte of the string built.
     "String.replace" => 900,
     "String.repeat" => 100,

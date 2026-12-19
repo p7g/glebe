@@ -423,6 +423,43 @@ defmodule Glebe.CompileTest do
       end
     end
 
+    test "String.slice cuts by character, as a list of its characters would" do
+      # Characters of one to several bytes, and pairs that form one
+      # character: "\r\n", "e" and a combining accent, and two regional
+      # indicators.
+      pieces = ["a", " ", "\r", "\n", "\r\n", "é", "e\u0301", "日", "🇫🇷", "\u0301"]
+      :rand.seed(:exsss, {1, 2, 3})
+      source = "fn main(s, a, b) { return String.slice(s, a, b) }"
+
+      for _ <- 1..300 do
+        s = Enum.map_join(1..:rand.uniform(12), fn _ -> Enum.random(pieces) end)
+        {from, to} = {:rand.uniform(19) - 10, :rand.uniform(19) - 10}
+
+        # Python's slice of the list of characters.
+        chars = String.graphemes(s)
+        n = length(chars)
+        clamp = fn i -> if(i < 0, do: i + n, else: i) |> max(0) |> min(n) end
+        {a, b} = {clamp.(from), clamp.(to)}
+        expected = if b > a, do: chars |> Enum.slice(a, b - a) |> Enum.join(), else: ""
+
+        assert TestRun.call(source, "main", [s, from, to]) == {:ok, expected},
+               inspect({s, from, to})
+      end
+    end
+
+    test "String.slice costs fuel for the bytes up to its end position" do
+      source = "fn main(s, a, b) { return String.slice(s, a, b) }"
+      long = String.duplicate("abcd", 25_000)
+      {:ok, "a", near} = TestRun.fuel(source, "main", [long, 0, 1])
+      {:ok, "d", far} = TestRun.fuel(source, "main", [long, 99_999, 100_000])
+      {:ok, "d", from_end} = TestRun.fuel(source, "main", [long, -1, 100_000])
+
+      walk = Glebe.Cost.price("String.slice", 100_000)
+      count = Glebe.Cost.price("String.len", 100_000)
+      assert far - near == walk - Glebe.Cost.price("String.slice", 1)
+      assert from_end - far == count
+    end
+
     test "copy copies deeply, keeping cycles" do
       body = """
       let a = [1, [2]]

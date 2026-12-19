@@ -132,6 +132,11 @@ the job, to a loop:
 - Decode a form body with `URL.decode_form`, which costs about 1 fuel
   per byte and 111 per field. A 16 KB form decoded by a loop in Glebe
   costs 280,726 fuel; `URL.decode_form` costs about 16,300.
+- Read a string one character at a time from `String.codes(s)`, or one
+  byte at a time from `Bytes.from(s)`, not with `String.slice(s, i, i + 1)`.
+  `String.slice` walks the string from its start to `to` on each call,
+  so that loop costs time and fuel that grow with the square of the
+  string's length.
 
 Some byte work has no built-in yet: compression, constant-time
 comparison of secrets, character encodings other than UTF-8, and UTF-8

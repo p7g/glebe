@@ -571,9 +571,25 @@ defmodule Glebe.Builtins.Impl do
     String.replace(s, from, to)
   end
 
+  defp string("slice", [s, from, to]) when is_integer(from) and is_integer(to) do
+    s = string!(s, "String.slice")
+
+    # Count the characters only when a position counts from the end.
+    {from, to} =
+      if from < 0 or to < 0 do
+        Cost.charge("String.len", byte_size(s))
+        n = String.length(s)
+        {if(from < 0, do: max(from + n, 0), else: from), if(to < 0, do: to + n, else: to)}
+      else
+        {from, to}
+      end
+
+    if to > from, do: slice_string(s, from, to), else: ""
+  end
+
   defp string("slice", [s, from, to]) do
-    chars = String.graphemes(str(s, "String.slice"))
-    chars |> slice(from, to) |> Enum.join()
+    string!(s, "String.slice")
+    slice([], from, to)
   end
 
   defp string("repeat", [s, n]) when is_integer(n) and n >= 0 do
@@ -593,6 +609,39 @@ defmodule Glebe.Builtins.Impl do
       c -> type_error("String.from_codes", "a list of code points", c)
     end)
     |> List.to_string()
+  end
+
+  # Returns characters `from` up to `to` of `s`, with 0 <= from < to.
+  defp slice_string(s, from, to) do
+    # Walk the characters from the start only as far as `to`, so the work
+    # grows with `to` and not with the length of `s`. A character takes at
+    # least one byte, so charge for `to` bytes before the walk and for the
+    # rest of the bytes walked after it.
+    first = min(to, byte_size(s))
+    Cost.charge("String.slice", first)
+    {rest, start} = skip(s, from, 0)
+    {_rest, size} = skip(rest, to - from, 0)
+    Cost.charge("String.slice", start + size - first)
+    binary_part(s, start, size)
+  end
+
+  # Returns `s` without its first `n` characters, and the number of bytes
+  # they took, added to `bytes`.
+  defp skip(s, 0, bytes), do: {s, bytes}
+
+  # A byte below 128 followed by another is a character of its own, except
+  # for "\r\n". A byte of 128 or more can start a mark that joins the
+  # character before it.
+  defp skip(<<a, b, _::binary>> = s, n, bytes) when a < 128 and b < 128 and a != ?\r do
+    <<_, rest::binary>> = s
+    skip(rest, n - 1, bytes + 1)
+  end
+
+  defp skip(s, n, bytes) do
+    case String.next_grapheme_size(s) do
+      {size, rest} -> skip(rest, n - 1, bytes + size)
+      nil -> {s, bytes}
+    end
   end
 
   # ---------------------------------------------------------------------
