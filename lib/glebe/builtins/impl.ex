@@ -38,6 +38,8 @@ defmodule Glebe.Builtins.Impl do
   def call("Map", name, args), do: map(name, args)
   def call("String", name, args), do: string(name, args)
   def call("Int", "div", [a, b]), do: int_div(a, b)
+  def call("Int", name, [a, b]), do: int_bits(name, a, b)
+  def call("Bytes", name, args), do: Glebe.Builtins.Bytes.call(name, args)
   def call("Tuple", "len", [t]), do: tuple_size(tuple!(t, "Tuple.len"))
   def call("JSON", "encode", [v]), do: Glebe.Builtins.JSON.encode(v)
   def call("JSON", "decode", [text]), do: Glebe.Builtins.JSON.decode(text)
@@ -124,6 +126,7 @@ defmodule Glebe.Builtins.Impl do
   defp type(v) when is_binary(v), do: "string"
   defp type({:sym, _}), do: "symbol"
   defp type({:tup, _, _}), do: "tuple"
+  defp type({:bytes, _}), do: "bytes"
   defp type({:range, _, _, _}), do: "range"
   defp type({:obj, id}), do: Atom.to_string(Heap.kind(Turn.heap(), id))
   defp type({:def, _, _}), do: "definition"
@@ -476,15 +479,40 @@ defmodule Glebe.Builtins.Impl do
   # ---------------------------------------------------------------------
   # Int
 
-  defp int_div(a, b) when is_integer(a) and is_integer(b) do
+  @doc false
+  def int_div(a, b) when is_integer(a) and is_integer(b) do
     if b == 0, do: raise_error(:arithmetic, "division by zero")
     Integer.floor_div(a, b)
   end
 
-  defp int_div(a, b) do
+  def int_div(a, b) do
     bad = if is_integer(a), do: b, else: a
     type_error("Int.div", "integers", bad)
   end
+
+  # The bitwise functions treat a negative integer as two's complement
+  # with as many sign bits as needed, as Erlang does.
+  defp int_bits("and", a, b) when is_integer(a) and is_integer(b), do: Bitwise.band(a, b)
+  defp int_bits("or", a, b) when is_integer(a) and is_integer(b), do: Bitwise.bor(a, b)
+  defp int_bits("xor", a, b) when is_integer(a) and is_integer(b), do: Bitwise.bxor(a, b)
+
+  # A shift of more than the most bits an integer holds can't fit, so
+  # refuse it before building the result.
+  defp int_bits("shl", a, n) when is_integer(a) and is_integer(n) and n >= 0 do
+    if n > Ops.int_bits(),
+      do: raise_error(:arithmetic, "the result is larger than #{Ops.int_bits()} bits")
+
+    Ops.int(Bitwise.bsl(a, n))
+  end
+
+  defp int_bits("shr", a, n) when is_integer(a) and is_integer(n) and n >= 0,
+    do: Bitwise.bsr(a, min(n, Ops.int_bits() + 1))
+
+  defp int_bits(name, a, b) when name in ["shl", "shr"] and is_integer(a),
+    do: type_error("Int.#{name}", "a shift of 0 or more", b)
+
+  defp int_bits(name, a, b),
+    do: type_error("Int.#{name}", "integers", if(is_integer(a), do: b, else: a))
 
   # ---------------------------------------------------------------------
   # Helpers

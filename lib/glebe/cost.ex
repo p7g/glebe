@@ -16,7 +16,7 @@ defmodule Glebe.Cost do
 
   alias Glebe.Turn
 
-  @version 6
+  @version 7
 
   # Version 3 re-measures version 2's prices after the interpreter's calls
   # to functions passed to built-ins got faster. Version 4 adds measured
@@ -26,6 +26,8 @@ defmodule Glebe.Cost do
   # section, and for eval, describe and bindings, from the discovery
   # section, and leaves the others as they were. Version 6 adds measured
   # prices for JSON.encode and JSON.decode, from the builtins section, and
+  # leaves the others as they were. Version 7 adds prices for the Bytes
+  # functions, measured by the bytes section of bench/micro.exs, and
   # leaves the others as they were. Every version sets one unit
   # of fuel to about 10 ns of built-in work, as measured by the builtins
   # section of bench/micro.exs on an Apple M4 Max with OTP 28. Interpreted
@@ -96,6 +98,16 @@ defmodule Glebe.Cost do
     "JSON.encode" => 1080,
     # Per byte of JSON text read.
     "JSON.decode" => 1430,
+    # Per byte read: checking that the bytes are UTF-8.
+    "Bytes.to_string" => 100,
+    # Per byte of the bytes built.
+    "Bytes.to_list" => 1600,
+    "Bytes.concat" => 200,
+    "Bytes.xor" => 200,
+    # Per element of the list read.
+    "Bytes.from" => 1400,
+    # Per byte searched.
+    "Bytes.index_of" => 100,
     # Per element, entry and tuple element copied.
     "copy" => 3900,
     # Per pair of elements, entries or tuple elements compared by ==, !=,

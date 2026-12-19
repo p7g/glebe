@@ -1,0 +1,170 @@
+defmodule Glebe.Builtins.Bytes do
+  @moduledoc """
+  Runs the `Bytes` functions inside a turn.
+
+  A bytes value is `{:bytes, binary}`: a sequence of bytes that can't
+  change, with no encoding. `len`, `at`, `slice`, `uint` and `from` of a
+  string take constant time and copy nothing: a slice shares the bytes of
+  the value it was cut from. The functions whose work grows with their
+  input charge for it from `Glebe.Cost` first.
+  """
+
+  import Glebe.Error, only: [raise_error: 2]
+  alias Glebe.{Cost, Heap, Ops, Turn}
+
+  @doc "Calls the `Bytes` function `name` with `args`."
+  def call("len", [b]), do: len(b)
+  def call("at", [b, i]), do: at(b, i)
+  def call("slice", [b, from, to]), do: slice(b, from, to)
+
+  def call("from", [s]) when is_binary(s), do: {:bytes, s}
+  def call("from", [{:bytes, _} = b]), do: b
+
+  def call("from", [{:obj, id} = v]) do
+    heap = Turn.heap()
+    if Heap.kind(heap, id) != :list, do: type_error("Bytes.from", "a string or a list", v)
+    items = Heap.list_items(heap, id)
+    Cost.charge("Bytes.from", length(items))
+
+    Enum.each(items, fn
+      c when is_integer(c) and c >= 0 and c <= 255 -> :ok
+      c -> type_error("Bytes.from", "a list of integers from 0 to 255", c)
+    end)
+
+    {:bytes, :erlang.list_to_binary(items)}
+  end
+
+  def call("from", [v]), do: type_error("Bytes.from", "a string or a list", v)
+
+  def call("to_string", [b]) do
+    data = data!(b, "Bytes.to_string")
+    Cost.charge("Bytes.to_string", byte_size(data))
+
+    if String.valid?(data),
+      do: data,
+      else: raise_error(:bad_value, "Bytes.to_string takes bytes that are UTF-8 text")
+  end
+
+  def call("to_list", [b]) do
+    data = data!(b, "Bytes.to_list")
+    Cost.charge("Bytes.to_list", byte_size(data))
+    Turn.alloc(&Heap.new_list(&1, :binary.bin_to_list(data)))
+  end
+
+  def call("concat", [{:obj, id} = v]) do
+    heap = Turn.heap()
+    if Heap.kind(heap, id) != :list, do: type_error("Bytes.concat", "a list of bytes", v)
+    parts = Enum.map(Heap.list_items(heap, id), &part!(&1, "Bytes.concat"))
+    Cost.charge("Bytes.concat", parts |> Enum.map(&byte_size/1) |> Enum.sum())
+    {:bytes, IO.iodata_to_binary(parts)}
+  end
+
+  def call("concat", [v]), do: type_error("Bytes.concat", "a list of bytes", v)
+
+  def call("index_of", [b, part]), do: call("index_of", [b, part, 0])
+
+  def call("index_of", [b, part, from]) do
+    data = data!(b, "Bytes.index_of")
+    part = part!(part, "Bytes.index_of")
+    if part == "", do: raise_error(:type, "Bytes.index_of takes a non-empty pattern")
+    n = byte_size(data)
+
+    unless is_integer(from) and from >= 0 and from <= n do
+      raise_error(:index, "Bytes.index_of starts at a position from 0 to #{n}")
+    end
+
+    # Charge for the bytes searched, which is known only afterwards. The
+    # search can't cost more than the bytes the actor already holds, and a
+    # loop that asks for each match in turn then pays for each byte once.
+    case :binary.match(data, part, scope: {from, n - from}) do
+      {at, _} ->
+        Cost.charge("Bytes.index_of", at - from + byte_size(part))
+        at
+
+      :nomatch ->
+        Cost.charge("Bytes.index_of", n - from)
+        nil
+    end
+  end
+
+  # Returns the bytes with byte i changed to itself xor byte i of the key,
+  # the key repeating. A WebSocket masks its payload this way.
+  def call("xor", [b, key]) do
+    data = data!(b, "Bytes.xor")
+    key = data!(key, "Bytes.xor")
+    if key == "", do: raise_error(:type, "Bytes.xor takes a key of at least one byte")
+    n = byte_size(data)
+    Cost.charge("Bytes.xor", n)
+    k = byte_size(key)
+    pad = binary_part(:binary.copy(key, div(n, k) + 1), 0, n)
+    {:bytes, :crypto.exor(data, pad)}
+  end
+
+  # Returns the unsigned integer that `size` bytes at `from` hold, most
+  # significant byte first.
+  def call("uint", [b, from, size]) do
+    data = data!(b, "Bytes.uint")
+
+    unless is_integer(size) and size >= 1 and size <= 8 do
+      raise_error(:type, "Bytes.uint reads 1 to 8 bytes")
+    end
+
+    unless is_integer(from) and from >= 0 and from + size <= byte_size(data) do
+      raise_error(:index, "Bytes.uint reads past the end of #{byte_size(data)} bytes")
+    end
+
+    <<_::binary-size(from), n::unsigned-big-size(size)-unit(8), _::binary>> = data
+    n
+  end
+
+  def call("from_uint", [n, size]) do
+    unless is_integer(size) and size >= 1 and size <= 8 do
+      raise_error(:type, "Bytes.from_uint writes 1 to 8 bytes")
+    end
+
+    unless is_integer(n) and n >= 0 and n < Bitwise.bsl(1, 8 * size) do
+      raise_error(:type, "Bytes.from_uint takes an integer from 0 that fits in #{size} bytes")
+    end
+
+    {:bytes, <<n::unsigned-big-size(size)-unit(8)>>}
+  end
+
+  @doc false
+  def len(b), do: byte_size(data!(b, "Bytes.len"))
+
+  @doc false
+  def at({:bytes, data}, i) when is_integer(i) and i >= 0 and i < byte_size(data),
+    do: :binary.at(data, i)
+
+  def at(b, i) do
+    data = data!(b, "Bytes.at")
+    :binary.at(data, Heap.index!(i, byte_size(data), "bytes"))
+  end
+
+  @doc false
+  # Clamps both positions to the bytes, with negative ones counting from
+  # the end, as `List.slice` does.
+  def slice(b, from, to) when is_integer(from) and is_integer(to) do
+    data = data!(b, "Bytes.slice")
+    n = byte_size(data)
+    a = clamp(from, n)
+    z = clamp(to, n)
+    {:bytes, if(z > a, do: binary_part(data, a, z - a), else: "")}
+  end
+
+  def slice(_b, from, to),
+    do: type_error("Bytes.slice", "integer positions", if(is_integer(from), do: to, else: from))
+
+  defp clamp(i, n), do: if(i < 0, do: i + n, else: i) |> max(0) |> min(n)
+
+  defp data!({:bytes, data}, _name), do: data
+  defp data!(v, name), do: type_error(name, "bytes", v)
+
+  # Returns the binary of a bytes value or a string.
+  defp part!({:bytes, data}, _name), do: data
+  defp part!(s, _name) when is_binary(s), do: s
+  defp part!(v, name), do: type_error(name, "bytes or a string", v)
+
+  defp type_error(name, takes, got),
+    do: raise_error(:type, "#{name} takes #{takes}, not #{Ops.describe(got, Turn.heap())}")
+end

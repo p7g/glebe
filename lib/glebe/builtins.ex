@@ -63,7 +63,27 @@ defmodule Glebe.Builtins do
       "codes" => [1],
       "from_codes" => [1]
     },
-    "Int" => %{"div" => [2]},
+    "Int" => %{
+      "div" => [2],
+      "and" => [2],
+      "or" => [2],
+      "xor" => [2],
+      "shl" => [2],
+      "shr" => [2]
+    },
+    "Bytes" => %{
+      "len" => [1],
+      "at" => [2],
+      "slice" => [3],
+      "from" => [1],
+      "to_string" => [1],
+      "to_list" => [1],
+      "concat" => [1],
+      "index_of" => [2, 3],
+      "xor" => [2],
+      "uint" => [3],
+      "from_uint" => [2]
+    },
     "Tuple" => %{"len" => [1]},
     "JSON" => %{"encode" => [1], "decode" => [1]}
   }

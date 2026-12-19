@@ -1,0 +1,73 @@
+// Parses one HTTP/1.1 request held in bytes, as a socket delivers it.
+
+// Returns a map with "method", "target", "version", "headers" (names in
+// lower case) and "body" (bytes), or nil when the request isn't all there
+// yet.
+fn parse_request(data) {
+  let end = Bytes.index_of(data, "\r\n\r\n")
+  if end == nil {
+    return nil
+  }
+  let lines = String.split(Bytes.to_string(Bytes.slice(data, 0, end)), "\r\n")
+  let request = String.split(lines[0], " ")
+  if List.len(request) != 3 {
+    raise {"kind": "http", "message": "the request line is malformed"}
+  }
+  let headers = {}
+  for i in 1..List.len(lines) {
+    let kv = String.split(lines[i], ":")
+    if List.len(kv) < 2 {
+      raise {"kind": "http", "message": "a header has no colon"}
+    }
+    let name = String.lower(String.trim(kv[0]))
+    headers[name] = String.trim(List.join(List.slice(kv, 1, List.len(kv)), ":"))
+  }
+  let length = int(Map.get(headers, "content-length", "0"))
+  if Bytes.len(data) < end + 4 + length {
+    return nil
+  }
+  let body = Bytes.slice(data, end + 4, end + 4 + length)
+  return {"method": request[0], "target": request[1], "version": request[2], "headers": headers, "body": body}
+}
+
+fn hex(c) {
+  if c >= 48 && c <= 57 {
+    return c - 48
+  }
+  if c >= 65 && c <= 70 {
+    return c - 55
+  }
+  if c >= 97 && c <= 102 {
+    return c - 87
+  }
+  raise {"kind": "http", "message": "a percent escape isn't hexadecimal"}
+}
+
+// Returns `text` with its percent escapes and plus signs decoded.
+fn percent_decode(text) {
+  let b = Bytes.from(String.replace(text, "+", " "))
+  let n = Bytes.len(b)
+  let parts = []
+  let i = 0
+  while true {
+    let at = Bytes.index_of(b, "%", i)
+    if at == nil || at + 2 >= n {
+      break
+    }
+    List.push(parts, Bytes.slice(b, i, at))
+    List.push(parts, Bytes.from([hex(b[at + 1]) * 16 + hex(b[at + 2])]))
+    i = at + 3
+  }
+  List.push(parts, Bytes.slice(b, i, n))
+  return Bytes.to_string(Bytes.concat(parts))
+}
+
+// Returns the fields of an application/x-www-form-urlencoded body.
+fn form_decode(body) {
+  let fields = {}
+  for pair in String.split(Bytes.to_string(body), "&") {
+    let kv = String.split(pair, "=")
+    fields[percent_decode(kv[0])] = percent_decode(List.join(List.slice(kv, 1, List.len(kv)), "="))
+  }
+  return fields
+}

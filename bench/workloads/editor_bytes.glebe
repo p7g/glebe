@@ -1,0 +1,31 @@
+// The editor's strip_numbers, reading each line as bytes instead of
+// slicing it one character at a time.
+
+fn strip_numbers(text) {
+  let out = []
+  for line in String.split(text, "\n") {
+    let rest = after_number(line)
+    if rest == nil {
+      return text
+    }
+    List.push(out, rest)
+  }
+  return List.join(out, "\n")
+}
+
+fn after_number(line) {
+  let b = Bytes.from(line)
+  let n = Bytes.len(b)
+  let i = 0
+  while i < n && b[i] == 32 {
+    i += 1
+  }
+  let digits = i
+  while i < n && b[i] >= 48 && b[i] <= 57 {
+    i += 1
+  }
+  if i == digits || i >= n || b[i] != 9 {
+    return nil
+  }
+  return Bytes.to_string(Bytes.slice(b, i + 1, n))
+}

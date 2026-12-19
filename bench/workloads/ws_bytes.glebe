@@ -1,0 +1,48 @@
+// WebSocket frames (RFC 6455) over bytes values.
+
+// Returns (fin, opcode, payload) for the one frame `frame` holds, with
+// the payload unmasked.
+fn parse(frame) {
+  let b0 = frame[0]
+  let b1 = frame[1]
+  let len = Int.and(b1, 127)
+  let pos = 2
+  if len == 126 {
+    len = Bytes.uint(frame, 2, 2)
+    pos = 4
+  } else if len == 127 {
+    len = Bytes.uint(frame, 2, 8)
+    pos = 10
+  }
+  if Int.and(b1, 128) == 0 {
+    return (b0 >= 128, Int.and(b0, 15), Bytes.slice(frame, pos, pos + len))
+  }
+  let key = Bytes.slice(frame, pos, pos + 4)
+  pos += 4
+  return (b0 >= 128, Int.and(b0, 15), Bytes.xor(Bytes.slice(frame, pos, pos + len), key))
+}
+
+// Returns one final frame holding `payload`, masked with the four bytes
+// of `key`, as a client must send it.
+fn build(opcode, payload, key) {
+  let len = Bytes.len(payload)
+  let head = nil
+  if len < 126 {
+    head = Bytes.from([128 + opcode, 128 + len])
+  } else if len < 65536 {
+    head = Bytes.concat([Bytes.from([128 + opcode, 254]), Bytes.from_uint(len, 2)])
+  } else {
+    head = Bytes.concat([Bytes.from([128 + opcode, 255]), Bytes.from_uint(len, 8)])
+  }
+  return Bytes.concat([head, key, Bytes.xor(payload, key)])
+}
+
+// Returns `payload` masked with `key` one byte at a time, as code without
+// Bytes.xor would.
+fn mask_loop(payload, key) {
+  let out = []
+  for i in 0..Bytes.len(payload) {
+    List.push(out, Int.xor(payload[i], key[i % 4]))
+  }
+  return Bytes.from(out)
+}

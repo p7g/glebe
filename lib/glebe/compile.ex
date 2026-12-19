@@ -833,12 +833,14 @@ defmodule Glebe.Compile do
   defp get({:tup, elements, _}, key),
     do: elem(elements, Heap.index!(key, tuple_size(elements), "tuple"))
 
+  defp get({:bytes, data}, key), do: :binary.at(data, Heap.index!(key, byte_size(data), "bytes"))
   defp get(container, _key), do: not_indexable(container)
 
   defp set({:obj, id}, key, value),
     do: Turn.put_heap(Heap.set(Turn.heap(), id, key, value, &Cost.charge_key/1))
 
   defp set({:tup, _, _}, _key, _value), do: raise_error(:type, "a tuple can't change")
+  defp set({:bytes, _}, _key, _value), do: raise_error(:type, "bytes can't change")
   defp set(container, _key, _value), do: not_indexable(container)
 
   defp not_indexable(value),

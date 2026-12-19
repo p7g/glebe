@@ -7,7 +7,7 @@ defmodule Glebe.Value do
   term on the way out, and fresh heap objects on the way in. A symbol
   becomes an existing atom of the same name when there is one, and a
   `Glebe.Symbol` otherwise, so converting never creates atoms. A reference
-  becomes a `Glebe.Ref`. Functions and actor definitions become opaque
+  becomes a `Glebe.Ref`, and bytes a `Glebe.Bytes`. Functions and actor definitions become opaque
   `Glebe.Value.Opaque` structs that Elixir can't run. A native actor can
   pass one back; the host can't (see `Glebe.Runtime.call/4`).
 
@@ -78,6 +78,7 @@ defmodule Glebe.Value do
   end
 
   defp out({:ref, pid, gates}, _heap, _path), do: %Glebe.Ref{pid: pid, gates: gates}
+  defp out({:bytes, data}, _heap, _path), do: %Glebe.Bytes{data: data}
 
   defp out(value, heap, _path) do
     {packed, _count} = pack(value, heap, @opaque_max)
@@ -119,6 +120,7 @@ defmodule Glebe.Value do
   def from_elixir(%Symbol{name: name}, heap), do: {{:sym, name}, heap}
   def from_elixir(%Opaque{value: packed}, heap), do: unpack(packed, heap)
   def from_elixir(%Glebe.Ref{pid: pid, gates: gates}, heap), do: {{:ref, pid, gates}, heap}
+  def from_elixir(%Glebe.Bytes{data: data}, heap) when is_binary(data), do: {{:bytes, data}, heap}
 
   def from_elixir(%Range{first: first, last: last, step: 1}, heap),
     do: {{:range, first, last, true}, heap}
@@ -224,6 +226,7 @@ defmodule Glebe.Value do
   defp walk({:def, hash, _} = value, state), do: {value, state |> count() |> code(hash)}
 
   defp walk(value, state) when is_binary(value), do: {own(value), count(state)}
+  defp walk({:bytes, data}, state), do: {{:bytes, own(data)}, count(state)}
 
   defp walk(value, state), do: {value, count(state)}
 

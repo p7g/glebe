@@ -300,6 +300,8 @@ defmodule Work.Plain do
     IO.iodata_to_binary([<<1::1, 0::3, opcode::4>>, size, key, mask(payload, key, 0, [])])
   end
 
+  def ws_mask(payload, key), do: mask(payload, key, 0, [])
+
   # XOR each byte with the key's, one byte at a time.
   defp mask(<<b, rest::binary>>, key, i, acc),
     do: mask(rest, key, i + 1, [bxor(b, :binary.at(key, rem(i, 4))) | acc])
@@ -517,6 +519,107 @@ defmodule Work.Run do
 
   defp xor_table, do: for(a <- 0..15, b <- 0..15, do: Bitwise.bxor(a, b))
 
+  # The same frames with the bytes type, Bytes.xor and the bitwise Int
+  # functions.
+  def ws_bytes do
+    key = <<0x37, 0xFA, 0x21, 0x3D>>
+    bytes = fn bin -> %Glebe.Bytes{data: bin} end
+
+    for size <- [125, 4_096, 65_536] do
+      payload = :erlang.list_to_binary(Data.bytes(size))
+
+      masked =
+        :erlang.list_to_binary(
+          Data.frame(:binary.bin_to_list(payload), :binary.bin_to_list(key), true)
+        )
+
+      plain =
+        :erlang.list_to_binary(
+          Data.frame(:binary.bin_to_list(payload), :binary.bin_to_list(key), false)
+        )
+
+      same = fn {true, 1, %Glebe.Bytes{data: got}}, {true, 1, want} -> got == want end
+
+      Work.measure(
+        "ws parse masked #{size} B, bytes",
+        "ws_bytes",
+        "parse",
+        [bytes.(masked)],
+        fn -> Plain.ws_parse(masked) end,
+        same
+      )
+
+      Work.measure(
+        "ws parse unmasked #{size} B, bytes",
+        "ws_bytes",
+        "parse",
+        [bytes.(plain)],
+        fn -> Plain.ws_parse(plain) end,
+        same
+      )
+
+      Work.measure(
+        "ws build masked #{size} B, bytes",
+        "ws_bytes",
+        "build",
+        [1, bytes.(payload), bytes.(key)],
+        fn -> Plain.ws_build(1, payload, key) end,
+        fn %Glebe.Bytes{data: got}, want -> got == want end
+      )
+
+      Work.measure(
+        "ws mask in a Glebe loop #{size} B, bytes",
+        "ws_bytes",
+        "mask_loop",
+        [bytes.(payload), bytes.(key)],
+        fn -> Plain.ws_mask(payload, key) end,
+        fn %Glebe.Bytes{data: got}, want -> got == want end
+      )
+    end
+  end
+
+  def http_bytes do
+    for size <- [0, 1_024, 65_536] do
+      request = Data.http_request(size)
+
+      Work.measure(
+        "http parse, #{byte_size(request)} B, bytes",
+        "http_bytes",
+        "parse_request",
+        [%Glebe.Bytes{data: request}],
+        fn -> Plain.http_parse(request) end,
+        fn got, want -> %{got | "body" => got["body"].data} == want end
+      )
+    end
+
+    for size <- [1_024, 16_384] do
+      form = Data.form(size)
+
+      Work.measure(
+        "form decode, #{byte_size(form)} B, bytes",
+        "http_bytes",
+        "form_decode",
+        [%Glebe.Bytes{data: form}],
+        fn -> Plain.form_decode(form) end,
+        &==/2
+      )
+    end
+  end
+
+  def editor_bytes do
+    text = Data.source_file(2_000)
+    view = Plain.view(String.split(text, "\n") |> Enum.take(200) |> Enum.join("\n"))
+
+    Work.measure(
+      "editor strip_numbers, 200 lines, bytes",
+      "editor_bytes",
+      "strip_numbers",
+      [view],
+      fn -> Plain.strip_numbers(view) end,
+      &==/2
+    )
+  end
+
   def http do
     for size <- [0, 1_024, 65_536] do
       request = Data.http_request(size)
@@ -713,7 +816,7 @@ defmodule Work.Run do
     end
   end
 
-  @sections ~w(ws http html json editor relay)
+  @sections ~w(ws ws_bytes http http_bytes html json editor editor_bytes relay)
 
   def main(args) do
     names = if args == [], do: @sections, else: args

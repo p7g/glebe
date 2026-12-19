@@ -162,6 +162,7 @@ defmodule Glebe.Ops do
   def truthy?(value, _heap) when value in [false, nil, ""], do: false
   def truthy?(value, _heap) when is_number(value), do: value != 0
   def truthy?({:tup, elements, _}, _heap), do: tuple_size(elements) > 0
+  def truthy?({:bytes, data}, _heap), do: data != ""
   def truthy?({:range, from, to, true}, _heap), do: from <= to
   def truthy?({:range, from, to, false}, _heap), do: from < to
 
@@ -202,6 +203,11 @@ defmodule Glebe.Ops do
 
   defp eq(a, b, _heap, _seen, charge) when is_binary(a) and is_binary(b) do
     # Erlang compares the sizes first, and only equal sizes compare bytes.
+    if byte_size(a) == byte_size(b), do: pay_bytes(charge, byte_size(a))
+    a == b
+  end
+
+  defp eq({:bytes, a}, {:bytes, b}, _heap, _seen, charge) do
     if byte_size(a) == byte_size(b), do: pay_bytes(charge, byte_size(a))
     a == b
   end
@@ -277,6 +283,8 @@ defmodule Glebe.Ops do
   def same?({:fn, hash, index, xs}, {:fn, hash, index, ys}, charge), do: same?(xs, ys, charge)
 
   def same?({:fn, _, _, _}, {:fn, _, _, _}, _charge), do: false
+
+  def same?({:bytes, a}, {:bytes, b}, charge), do: same?(a, b, charge)
 
   def same?(a, b, charge) when is_binary(a) and is_binary(b) do
     if byte_size(a) == byte_size(b), do: pay_bytes(charge, byte_size(a))
@@ -379,6 +387,14 @@ defmodule Glebe.Ops do
     do: emit(Kernel.inspect(value), state)
 
   defp show({:sym, name}, _heap, _seen, state), do: emit(":" <> name, state)
+
+  # Show at most the first 32 bytes, in hexadecimal.
+  defp show({:bytes, data}, _heap, _seen, state) do
+    shown = binary_part(data, 0, min(byte_size(data), 32))
+    more = if byte_size(data) > 32, do: "...", else: ""
+    emit("<bytes #{byte_size(data)}: #{Base.encode16(shown, case: :lower)}#{more}>", state)
+  end
+
   defp show({:range, a, b, true}, _heap, _seen, state), do: emit("#{a}..=#{b}", state)
   defp show({:range, a, b, false}, _heap, _seen, state), do: emit("#{a}..#{b}", state)
 
@@ -483,6 +499,7 @@ defmodule Glebe.Ops do
   def describe(value, _heap) when is_boolean(value), do: "a boolean"
   def describe(nil, _heap), do: "nil"
   def describe({:sym, _}, _heap), do: "a symbol"
+  def describe({:bytes, _}, _heap), do: "bytes"
   def describe({:tup, _, _}, _heap), do: "a tuple"
   def describe({:range, _, _, _}, _heap), do: "a range"
   def describe({:obj, id}, heap), do: "a #{Heap.kind(heap, id)}"
