@@ -49,6 +49,9 @@ defmodule Glebe.Compile.Beam do
   def entries(layout, layouts, mode) do
     name = module_name(layout.module.hash)
     if not :erlang.module_loaded(name), do: load(name, layout, layouts, mode)
+    # `Glebe.Compile.Rt.call_value/2` finds the module of a function value
+    # here.
+    :persistent_term.put({__MODULE__, layout.module.hash}, name)
 
     layout.sources
     |> Enum.with_index()
@@ -134,8 +137,79 @@ defmodule Glebe.Compile.Beam do
         entry(source, i, %{st | ctx: ctx})
       end)
 
-    exports = for i <- 0..(length(layout.sources) - 1)//1, do: {:"x#{i}", 2}
-    [{:attribute, 0, :module, name}, {:attribute, 0, :export, exports} | Enum.reverse(st.funs)]
+    st = %{st | ctx: %{layouts: layouts, layout: layout, hash: module.hash}}
+    {dispatch, dispatch_exports} = dispatchers(layout.sources, st)
+    fuel = if mode == :reg, do: 1, else: 0
+
+    exports =
+      for {{source, _owner, _actor}, i} <- Enum.with_index(layout.sources),
+          export <- [{:"x#{i}", 2} | shared(source, i, fuel)],
+          do: export
+
+    [
+      {:attribute, 0, :module, name},
+      {:attribute, 0, :export, exports ++ dispatch_exports}
+      | Enum.reverse(st.funs) ++ dispatch
+    ]
+  end
+
+  # A top-level function is exported as `y<i>`, for calls from the modules
+  # that import it. A lambda is only called as a value.
+  defp shared(%Function{params: params}, i, fuel), do: [{:"y#{i}", length(params) + fuel}]
+  defp shared(_lambda, _i, _fuel), do: []
+
+  # Returns the functions that call an entry of this module by index, for
+  # calls of function values: `d`, which takes and returns the fuel count
+  # as the entries do, and the exported `dx/3`, which keeps it in the
+  # process dictionary. Both take the index, the argument list and the
+  # captures. An index or argument count no clause matches goes to
+  # `Glebe.Code.apply_value/2`, which raises the error.
+  defp dispatchers(sources, st) do
+    reg? = st.mode == :reg
+    fuel = if reg?, do: [var(:F)], else: []
+
+    clauses =
+      for {{source, _owner, _actor}, i} <- Enum.with_index(sources) do
+        {arity, captures} =
+          case source do
+            %Function{params: params} -> {length(params), 0}
+            {:fn, _, ids, _, captures} -> {length(ids), length(captures)}
+          end
+
+        args = for j <- 0..(arity - 1)//1, do: var(:"A#{j}")
+        caps = for j <- 0..(captures - 1)//1, do: var(:"C#{j}")
+        caps_pattern = if caps == [], do: any(), else: tuple([atom(:tup), tuple(caps), any()])
+
+        clause([int(i), list(args), caps_pattern] ++ fuel, [], [
+          local(:"e#{i}", args ++ caps ++ fuel)
+        ])
+      end
+
+    value = tuple([atom(:fn), lit(st.ctx.hash), var(:I), var(:Caps)])
+    generic = remote(Glebe.Code, :apply_value, [value, var(:Args)])
+
+    fallback =
+      if reg? do
+        [put_left(var(:F)), match(var(:R), generic), tuple([var(:R), get_left()])]
+      else
+        [generic]
+      end
+
+    d =
+      {:function, 0, :d, 3 + length(fuel),
+       clauses ++ [clause([var(:I), var(:Args), var(:Caps)] ++ fuel, [], fallback)]}
+
+    call = local(:d, [var(:I), var(:Args), var(:Caps)] ++ if(reg?, do: [get_left()], else: []))
+
+    dx_body =
+      if reg? do
+        [match(tuple([var(:R), var(:F)]), call), put_left(var(:F)), var(:R)]
+      else
+        [call]
+      end
+
+    dx = function(:dx, [var(:I), var(:Args), var(:Caps)], dx_body)
+    {[d, dx], [{:dx, 3}]}
   end
 
   # ---------------------------------------------------------------------
@@ -383,7 +457,21 @@ defmodule Glebe.Compile.Beam do
     {prologue, st} = bind_all(Enum.zip(params, args), st)
     {forms, st} = block(body, st, 1, kfun(st, fn st -> ret(st, atom(nil)) end))
     fun = function(inner, args ++ caps ++ List.wrap(fuel), prologue ++ forms)
-    %{st | funs: [fun, wrapper | st.funs]}
+
+    # Export a function under another name instead of exporting `e<i>`,
+    # because the Erlang compiler infers argument types only for functions
+    # that aren't exported.
+    shared =
+      case source do
+        %Function{} ->
+          params = args ++ if(st.mode == :reg, do: [var(:F)], else: [])
+          [function(:"y#{i}", params, [local(inner, params)])]
+
+        _ ->
+          []
+      end
+
+    %{st | funs: [fun, wrapper | shared ++ st.funs]}
   end
 
   # Puts `value` in the newly declared local `id`.
@@ -523,7 +611,9 @@ defmodule Glebe.Compile.Beam do
           {read ++ forms, new, st}
         end
 
-      {write, _, st} = callout(st, @rt, :box_set, [box, new])
+      {write, _, st} =
+        sentinel(st, remote(@rt, :fast_box_set, [box, new]), {@rt, :box_set, [box, new]})
+
       {pre ++ forms ++ write, st}
     else
       {forms, new, st} =
@@ -1111,7 +1201,24 @@ defmodule Glebe.Compile.Beam do
     # The arguments are evaluated before the function, as in closures.
     {pre, vals, st} = exprs(args, st)
     {callee_forms, f, st} = expr(callee, st)
-    {forms, v, st} = callout(st, @rt, :call_value, [f, list(vals)])
+    {i, st} = fresh(st)
+    {caps, st} = fresh(st)
+    {h, st} = fresh(st)
+
+    # Call a function of this module through `d`, which keeps the fuel
+    # count in a variable, and any other value through the runtime.
+    {forms, v, st} =
+      fastslow(st, {@rt, :call_value, [f, list(vals)]}, fn _wrap, slow ->
+        case_(f, [
+          clause(
+            [tuple([atom(:fn), h, i, caps])],
+            [[op(:"=:=", h, lit(st.ctx.hash))]],
+            [local(:d, [i, list(vals), caps] ++ fuel_arg(st))]
+          ),
+          clause([any()], [], slow.(1))
+        ])
+      end)
+
     {pre ++ callee_forms ++ forms, v, st}
   end
 
@@ -1133,18 +1240,24 @@ defmodule Glebe.Compile.Beam do
   # module, passing the fuel count, and through `Glebe.Code` otherwise.
   defp call(hash, index, vals, st) do
     cond do
-      hash != st.ctx.hash ->
-        callout(st, @rt, :call_entry, [lit(hash), int(index), list(vals)])
-
       st.mode == :reg ->
         {v, st} = fresh(st)
         {fuel, next} = fresh(st)
-        form = match(tuple([v, fuel]), local(:"e#{index}", vals ++ [st.fuel]))
+        form = match(tuple([v, fuel]), entry_call(hash, index, vals ++ [st.fuel], st))
         {[form], v, %{next | fuel: fuel}}
 
       true ->
-        bindv(st, local(:"e#{index}", vals))
+        bindv(st, entry_call(hash, index, vals, st))
     end
+  end
+
+  # Every module of one compile run uses the same back end and fuel
+  # mode, so a function of another module takes the same arguments under
+  # its exported name.
+  defp entry_call(hash, index, args, st) do
+    if hash == st.ctx.hash,
+      do: local(:"e#{index}", args),
+      else: remote(module_name(hash), :"y#{index}", args)
   end
 
   defp index(c, k, st) do
@@ -1236,6 +1349,32 @@ defmodule Glebe.Compile.Beam do
 
     fastslow(st, generic("Int", name, [a, b]), fn wrap, slow ->
       if_([guard(:is_integer, a), guard(:is_integer, b)], [wrap.(op(erl, a, b))], slow.(1))
+    end)
+  end
+
+  defp builtin("Int", "div", [a, b], st) do
+    {q, st} = fresh(st)
+
+    # A floored division: round toward negative infinity.
+    adjust =
+      case_(op(:div, a, b), [
+        clause(
+          [q],
+          [
+            [op(:"=/=", op(:rem, a, b), int(0)), op(:<, a, int(0)), op(:>, b, int(0))],
+            [op(:"=/=", op(:rem, a, b), int(0)), op(:>, a, int(0)), op(:<, b, int(0))]
+          ],
+          [op(:-, q, int(1))]
+        ),
+        clause([q], [], [q])
+      ])
+
+    fastslow(st, generic("Int", "div", [a, b]), fn wrap, slow ->
+      if_(
+        [guard(:is_integer, a), guard(:is_integer, b), op(:"=/=", b, int(0))],
+        [wrap.(adjust)],
+        slow.(1)
+      )
     end)
   end
 

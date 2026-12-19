@@ -269,7 +269,13 @@ defmodule Glebe.Code do
 
   @doc false
   # Removes the module `hash`. Only `Glebe.Collector` calls it.
-  def erase(hash), do: :persistent_term.erase({__MODULE__, hash})
+  def erase(hash) do
+    # Forget the BEAM module of the spike back end too, so a function value
+    # of the erased code can't be called through it. The BEAM module itself
+    # stays loaded (see `Glebe.Compile.Beam`).
+    :persistent_term.erase({Glebe.Compile.Beam, hash})
+    :persistent_term.erase({__MODULE__, hash})
+  end
 
   @doc """
   Erases the compiled modules nothing on this node refers to, and returns
