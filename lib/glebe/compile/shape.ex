@@ -12,7 +12,7 @@ defmodule Glebe.Compile.Shape do
   # A local's slot says where it is: `{:reg, j}` for argument `j`, counted
   # from 0, or `{:over, i}` for element `i` of the tuple, counted from 1.
 
-  @regs 6
+  @regs 8
 
   @doc "Returns how many locals a closure takes as separate arguments."
   def regs, do: @regs
