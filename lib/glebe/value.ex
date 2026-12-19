@@ -4,12 +4,25 @@ defmodule Glebe.Value do
   values describes.
 
   Both directions copy: a list or map becomes an ordinary immutable Elixir
-  term on the way out, and fresh heap objects on the way in. A symbol
-  becomes an existing atom of the same name when there is one, and a
-  `Glebe.Symbol` otherwise, so converting never creates atoms. A reference
-  becomes a `Glebe.Ref`, and bytes a `Glebe.Bytes`. Functions and actor definitions become opaque
-  `Glebe.Value.Opaque` structs that Elixir can't run. A native actor can
-  pass one back; the host can't (see `Glebe.Runtime.call/4`).
+  term on the way out, and fresh heap objects on the way in.
+
+  | Glebe        | Elixir                                          |
+  | ------------ | ----------------------------------------------- |
+  | nil, booleans, integers, floats | the same                     |
+  | string       | a UTF-8 binary                                  |
+  | bytes        | `%Glebe.Bytes{data: binary}`                    |
+  | symbol `:a`  | the atom `:a` if it exists, else `%Glebe.Value.Symbol{}` |
+  | tuple        | tuple                                           |
+  | list         | list                                            |
+  | map          | map                                             |
+  | range        | `Range` with step 1                             |
+  | reference    | `%Glebe.Ref{}`                                  |
+  | function, actor definition | `%Glebe.Value.Opaque{}`           |
+
+  Converting never creates atoms. Elixir can't run an opaque function or
+  definition. A native actor can pass one back; the host can't (see
+  `Glebe.Runtime.call/4`). A binary that isn't UTF-8 converts only inside
+  `Glebe.Bytes`.
 
   `pack/4` and `unpack/2` copy a value from one actor's heap to another's,
   for messages between actors.
