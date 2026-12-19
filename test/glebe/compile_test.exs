@@ -380,6 +380,73 @@ defmodule Glebe.CompileTest do
                [1, 2, 3]
     end
 
+    test "a for loop over a range visits each integer once" do
+      loop = fn range ->
+        "let seen = []\nfor i in #{range} { List.push(seen, i) }\nreturn seen"
+      end
+
+      assert value(loop.("2..5")) == [2, 3, 4]
+      assert value(loop.("2..=5")) == [2, 3, 4, 5]
+      assert value(loop.("-2..1")) == [-2, -1, 0]
+      assert value(loop.("5..5")) == []
+      assert value(loop.("5..=5")) == [5]
+      assert value(loop.("3..1")) == []
+      assert error(loop.(~s|0.."a"|)) == {"type", "a range's ends must be integers"}
+
+      # The range is worked out once, before the loop.
+      assert value(
+               "let n = 3\nlet seen = []\nfor i in 0..n {\nn = 10\nList.push(seen, i)\n}\nreturn seen"
+             ) ==
+               [0, 1, 2]
+
+      # A range that isn't written in the loop itself.
+      assert value("let r = 1..=3\nlet seen = []\nfor i in r { List.push(seen, i) }\nreturn seen") ==
+               [1, 2, 3]
+    end
+
+    test "each pass of a for loop gives a lambda its own variable" do
+      body = """
+      let fns = []
+      for i in 0..3 { List.push(fns, fn() { return i * 10 }) }
+      let out = []
+      for f in fns { List.push(out, f()) }
+      return out
+      """
+
+      assert value(body) == [0, 10, 20]
+    end
+
+    test "break and continue in a for loop over a range" do
+      body = """
+      let seen = []
+      for i in 0..10 {
+        if i == 1 { continue }
+        if i == 4 { break }
+        for j in 0..i {
+          if j == 1 { continue }
+          List.push(seen, (i, j))
+        }
+      }
+      return seen
+      """
+
+      assert value(body) == [{2, 0}, {3, 0}, {3, 2}]
+    end
+
+    test "an if without an else goes on to the statements after it" do
+      body = """
+      let out = []
+      for i in 0..4 {
+        if i == 1 { List.push(out, :one) } else if i == 2 { List.push(out, :two) }
+        List.push(out, i)
+        if i == 3 { List.push(out, :three) }
+      }
+      return out
+      """
+
+      assert value(body) == [0, :one, 1, :two, 2, 3, :three]
+    end
+
     test "nested for loops keep their own places" do
       body = """
       let pairs = []

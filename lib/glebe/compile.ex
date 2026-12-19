@@ -76,6 +76,77 @@ defmodule Glebe.Compile do
     end
   end
 
+  # Returns the fuel count `f` after charging `cost`. It counts down as
+  # `Turn.charge/1` does. With the count in `f`, that touches the process
+  # dictionary only when the count runs out.
+  defmacrop pay(f, cost) do
+    quote do
+      case unquote(cost) do
+        0 ->
+          unquote(f)
+
+        cost ->
+          left =
+            case unquote(f) do
+              count when is_integer(count) -> count - cost
+              _ -> :erlang.get(@left) - cost
+            end
+
+          if left < 0 do
+            :erlang.put(@left, left)
+            Turn.refill()
+            @in_dict
+          else
+            left
+          end
+      end
+    end
+  end
+
+  # Expands to a statement closure that runs `yes` when the expression
+  # node `cond` is true and `no` otherwise. In both, `f` is the fuel
+  # count to pass on.
+  defmacrop deciding(cond, ctx, do: yes, else: no) do
+    quote generated: true do
+      test = expr(unquote(cond), unquote(ctx))
+
+      case {quick(unquote(cond), unquote(ctx)), boolean?(unquote(cond))} do
+        {nil, true} ->
+          st do
+            sync(var!(f))
+            var!(f) = @in_dict
+            if ev(test), do: unquote(yes), else: unquote(no)
+          end
+
+        {nil, false} ->
+          st do
+            sync(var!(f))
+            var!(f) = @in_dict
+            if truthy?(ev(test)), do: unquote(yes), else: unquote(no)
+          end
+
+        {quick, _} ->
+          st do
+            case ev(quick) do
+              true ->
+                unquote(yes)
+
+              false ->
+                unquote(no)
+
+              @slow ->
+                sync(var!(f))
+                var!(f) = @in_dict
+                if truthy?(ev(test)), do: unquote(yes), else: unquote(no)
+
+              value ->
+                if truthy?(value), do: unquote(yes), else: unquote(no)
+            end
+          end
+      end
+    end
+  end
+
   @doc """
   Returns a map from each module's path to its `Glebe.Code.Module`, for
   the map of checked modules that `Glebe.Check.run/1` returns.
@@ -271,7 +342,7 @@ defmodule Glebe.Compile do
     do: entry("fn", ids, captures, body, ctx)
 
   defp entry(name, params, captures, body, ctx) do
-    {slots, spilled} = slots(params, captures, body)
+    {slots, spilled} = slots(params, captures, body, ctx.boxed)
     ctx = Map.merge(ctx, %{slots: slots, try?: false, loop?: false, fors: 0})
 
     # A body that ends without `return` returns nil.
@@ -281,7 +352,9 @@ defmodule Glebe.Compile do
         nil
       end
 
-    code = block(body, finish, ctx, 1)
+    code = body(body, finish, ctx)
+    # A call costs 1, and pays for the body's first run with it.
+    cost = paid(1 + first_cost(body), ctx)
 
     # Give each boxed parameter its box before the body runs, in the
     # order of the parameters.
@@ -297,15 +370,16 @@ defmodule Glebe.Compile do
       |> Enum.with_index()
       |> Enum.reduce(code, fn {id, i}, next -> load_capture(slots[id], i, next) end)
 
-    %Entry{name: name, arity: length(params), call: start(length(params), spilled, code)}
+    %Entry{name: name, arity: length(params), call: start(length(params), spilled, code, cost)}
   end
 
   defp box_param(slot, next) do
     by_slot slot do
       st do
+        sync(f)
         value = get_slot()
         put_slot(Turn.alloc(Heap.new_box(value)))
-        go(next, f)
+        go(next, @in_dict)
       end
     end
   end
@@ -321,37 +395,61 @@ defmodule Glebe.Compile do
   end
 
   # Returns the entry's `call` function (see `Glebe.Code.Entry`) for
-  # `arity` parameters and `spilled` locals kept in the tuple. Parameter
-  # `i` is in argument `i`, so the common arities spread the argument list
-  # with one match.
+  # `arity` parameters and `spilled` locals kept in the tuple. It charges
+  # `cost`, then runs `code`. Parameter `i` is in argument `i`, so the
+  # common arities spread the argument list with one match.
   for n <- 0..Shape.regs() do
     args = Macro.generate_arguments(n, __MODULE__)
     unused = List.duplicate(nil, Shape.regs() - n)
 
-    defp start(unquote(n), spilled, code) do
+    defp start(unquote(n), spilled, code, cost) do
       over = if spilled > 0, do: :erlang.make_tuple(spilled, nil)
 
       fn unquote(args), captures ->
-        code.(@in_dict, unquote_splicing(args), unquote_splicing(unused), over, captures)
+        code.(
+          enter(cost),
+          unquote_splicing(args),
+          unquote_splicing(unused),
+          over,
+          captures
+        )
       end
     end
   end
 
-  defp start(_arity, spilled, code) do
+  defp start(_arity, spilled, code, cost) do
     fn args, captures ->
       {first, rest} = Enum.split(args, Shape.regs())
       init = rest |> Enum.with_index(1) |> Enum.map(fn {value, i} -> {i, value} end)
       over = :erlang.make_tuple(spilled, nil, init)
-      apply(code, [@in_dict | first] ++ [over, captures])
+      apply(code, [enter(cost) | first] ++ [over, captures])
+    end
+  end
+
+  # Returns the fuel count for a call's first closure, after charging
+  # `cost`. When a call starts, the count is in the process dictionary.
+  @compile {:inline, enter: 1}
+  defp enter(0), do: @in_dict
+
+  defp enter(cost) do
+    left = :erlang.get(@left) - cost
+
+    if left < 0 do
+      :erlang.put(@left, left)
+      Turn.refill()
+      @in_dict
+    else
+      left
     end
   end
 
   # Returns `{slots, spilled}`: a map from each local id the entry uses to
   # its slot (see `Glebe.Compile.Shape`), and how many slots are in the
   # tuple. Each `for` also gets a slot, under `{:for, depth}`, for the
-  # elements it hasn't reached yet.
-  defp slots(params, captures, body) do
-    weights = weigh(body, 1, 0, Map.new(captures, &{&1, 1}))
+  # elements it hasn't reached yet, unless its variable does the counting
+  # (see `counts?/2`).
+  defp slots(params, captures, body, boxed) do
+    weights = weigh(body, 1, {0, boxed}, Map.new(captures, &{&1, 1}))
 
     # Parameter `i` takes argument `i`. The locals used most, counting a
     # use in a loop as 8 uses, take the arguments left over.
@@ -389,10 +487,12 @@ defmodule Glebe.Compile do
   defp weigh({:while, _, cond, body}, weight, fors, acc),
     do: weigh([cond, body], weight * 8, fors, acc)
 
-  defp weigh({:for, _, ids, iterable, body}, weight, fors, acc) when is_list(ids) do
+  defp weigh({:for, _, ids, iterable, body} = node, weight, {depth, boxed} = fors, acc)
+       when is_list(ids) do
     acc = weigh(iterable, weight, fors, acc)
-    acc = Enum.reduce([{:for, fors} | ids], acc, &used(&2, &1, weight * 8))
-    weigh(body, weight * 8, fors + 1, acc)
+    hidden = if counts?(node, boxed), do: ids, else: [{:for, depth} | ids]
+    acc = Enum.reduce(hidden, acc, &used(&2, &1, weight * 8))
+    weigh(body, weight * 8, {depth + 1, boxed}, acc)
   end
 
   defp weigh({:try, _, body, catch_id, catch_body, finally_body}, weight, fors, acc) do
@@ -448,9 +548,41 @@ defmodule Glebe.Compile do
   # it runs. A run that ends early by `return`, `break`, `continue` or an
   # error has paid for the statements it skipped, as the spec allows.
   #
-  # `entry` is a cost paid every time the block starts, such as a call's
-  # or a loop iteration's. It joins the first run's charge.
-  defp block(stmts, next, ctx, entry \\ 0) do
+  # A charge is a subtraction in the closure that goes on to the run,
+  # where that closure can do it: a call's first closure, a branch, a
+  # loop's head. Such a closure takes the run as a target,
+  # `{code, cost}`, and pays `cost` before it calls `code`. Elsewhere a
+  # closure of its own charges (see `charge/3`).
+
+  # Returns the closure for `stmts`, which charges for its first run.
+  defp block(stmts, next, ctx), do: charge(first_cost(stmts), body(stmts, next, ctx), ctx)
+
+  # Returns the target for `stmts`.
+  defp target(stmts, next, ctx), do: {body(stmts, next, ctx), paid(first_cost(stmts), ctx)}
+
+  # Returns the cost of the first run of `stmts`.
+  defp first_cost(stmts) do
+    case runs(stmts) do
+      [] -> 0
+      [first | _] -> run_cost(first)
+    end
+  end
+
+  # Returns the closure for `stmts` that leaves its first run unpaid, so
+  # the caller pays `first_cost(stmts)` before it.
+  defp body(stmts, next, ctx) do
+    {code, _cost} =
+      stmts
+      |> runs()
+      |> Enum.reverse()
+      |> Enum.reduce({next, 0}, fn run, after_run ->
+        {run(run, after_run, ctx), paid(run_cost(run), ctx)}
+      end)
+
+    code
+  end
+
+  defp runs(stmts) do
     {runs, last} =
       Enum.reduce(stmts, {[], []}, fn stmt, {runs, current} ->
         if compound?(stmt),
@@ -458,29 +590,25 @@ defmodule Glebe.Compile do
           else: {runs, [stmt | current]}
       end)
 
-    runs = Enum.reverse(if last == [], do: runs, else: [Enum.reverse(last) | runs])
-
-    case runs do
-      [] ->
-        charge(entry, next, ctx)
-
-      [first | rest] ->
-        next = rest |> Enum.reverse() |> Enum.reduce(next, &run(&1, 0, &2, ctx))
-        run(first, entry, next, ctx)
-    end
+    Enum.reverse(if last == [], do: runs, else: [Enum.reverse(last) | runs])
   end
 
-  defp run(stmts, extra, next, ctx) do
-    cost = stmts |> Enum.map(&prepaid_cost/1) |> Enum.sum()
+  defp run_cost(stmts), do: stmts |> Enum.map(&prepaid_cost/1) |> Enum.sum()
 
-    code =
-      stmts
-      |> Enum.reverse()
-      |> Enum.reduce(next, fn stmt, next ->
-        if compound?(stmt), do: compound(stmt, next, ctx), else: simple(stmt, next, ctx)
-      end)
+  # Returns the closure for the run `stmts`, unpaid. `after_run` is the
+  # target for what runs after it.
+  defp run(stmts, {code, cost} = after_run, ctx) do
+    next = charge(cost, code, ctx)
 
-    charge(cost + extra, code, ctx)
+    stmts
+    |> Enum.reverse()
+    |> Enum.reduce(next, fn stmt, next ->
+      # Only a run's last statement is compound, so what follows it is
+      # `after_run`.
+      if compound?(stmt),
+        do: compound(stmt, next, after_run, ctx),
+        else: simple(stmt, next, ctx)
+    end)
   end
 
   # Returns what a statement's run pays for it in advance.
@@ -492,26 +620,13 @@ defmodule Glebe.Compile do
 
   def compound?(stmt), do: elem(stmt, 0) in @compounds
 
-  # Returns a closure that charges `cost`, then runs `next`.
-  defp charge(cost, next, %{metered?: true}) when cost > 0 do
-    st do
-      # Count down as `Turn.charge/1` does. With the count in `f`, that
-      # touches the process dictionary only when the count runs out.
-      left =
-        case f do
-          count when is_integer(count) -> count - cost
-          _ -> :erlang.get(@left) - cost
-        end
+  # Returns `cost` as the code charges it: nothing when it isn't metered.
+  defp paid(cost, %{metered?: true}), do: cost
+  defp paid(_cost, _ctx), do: 0
 
-      if left < 0 do
-        :erlang.put(@left, left)
-        Turn.refill()
-        go(next, @in_dict)
-      else
-        go(next, left)
-      end
-    end
-  end
+  # Returns a closure that charges `cost`, then runs `next`.
+  defp charge(cost, next, %{metered?: true}) when cost > 0,
+    do: st(do: go(next, pay(f, cost)))
 
   defp charge(_cost, next, _ctx), do: next
 
@@ -866,106 +981,154 @@ defmodule Glebe.Compile do
     end
   end
 
-  defp compound({:if, _, clauses, else_body}, next, ctx) do
-    otherwise = if else_body, do: block(else_body, next, ctx), else: next
+  # `next` is the closure for what runs after the statement, and
+  # `after_run` the target for the same code, for a closure that can pay
+  # for it.
+  defp compound({:if, _, clauses, else_body}, next, after_run, ctx) do
+    otherwise = if else_body, do: target(else_body, next, ctx), else: after_run
 
-    clauses
-    |> Enum.with_index()
-    |> Enum.reverse()
-    |> Enum.reduce(otherwise, fn {{cond, body}, i}, other ->
-      branch = branch(cond, block(body, next, ctx), other, ctx)
-      # The run that ends with this if has paid for the first condition.
-      if i == 0, do: branch, else: charge(count(cond), branch, ctx)
-    end)
+    {first, 0} =
+      clauses
+      |> Enum.with_index()
+      |> Enum.reverse()
+      |> Enum.reduce(otherwise, fn {{cond, body}, i}, other ->
+        branch = branch(cond, target(body, next, ctx), other, ctx)
+        # The run that ends with this if has paid for the first condition.
+        {branch, if(i == 0, do: 0, else: paid(count(cond), ctx))}
+      end)
+
+    first
   end
 
-  # While a loop runs, `k` is `{head, after, k}`: the closure that starts
-  # the next iteration or ends the loop, the closure for what runs after
-  # the loop, and the `k` that closure takes. The body ends by calling
-  # `head`, so the loop is a chain of tail calls. `again/0` and `leave/0`
-  # return the closures for `continue` and `break`.
-  defp compound({:while, _, cond, body}, next, ctx) do
+  # While a loop runs, `k` is `{head, after, k, last, body}`: the closure
+  # that starts the next iteration or ends the loop, the closure for what
+  # runs after the loop, the `k` that closure takes, the last integer of a
+  # `for` over a range, and the closure for the loop's body. The head
+  # takes the body from `k`, so the body can be built after the head and
+  # end by calling it. A loop is then a chain of tail calls. `again/0` and
+  # `leave/0` return the closures for `continue` and `break`.
+  defp compound({:while, _, cond, body}, next, _after_run, ctx) do
     # The run that ends with this while has paid for the first check of
     # the condition. Each iteration pays for the check after it when its
     # body starts, so every check is paid without a charge of its own; one
     # that ends with `break` has paid for a check it skips.
-    body = block(body, again(), %{ctx | loop?: true}, count(cond))
-    head = branch(cond, body, leave(), ctx)
-    st(do: go(head, f, {head, next, k}))
+    cost = paid(count(cond) + first_cost(body), ctx)
+
+    head =
+      deciding cond, ctx do
+        go(elem(k, 4), pay(f, cost))
+      else
+        go(elem(k, 1), f, elem(k, 2))
+      end
+
+    body = body(body, head, %{ctx | loop?: true})
+    st(do: go(head, f, {head, next, k, nil, body}))
   end
 
-  defp compound({:for, _, ids, iterable, body}, next, ctx) do
+  defp compound({:for, _, ids, iterable, body} = node, next, _after_run, ctx) do
     # The run that ends with this for has paid for the iterable.
     items = expr(iterable, ctx)
     quick = quick(iterable, ctx) || never()
-    # The slot holds the next integer of a range, or the elements of
-    # anything else that the loop hasn't reached. The loop variable can't
-    # hold it, because the body may assign to that.
-    slot = ctx.slots[{:for, ctx.fors}]
+    inner = %{ctx | loop?: true, fors: ctx.fors + 1}
     # Charge 1 per iteration.
-    body = block(body, again(), %{ctx | loop?: true, fors: ctx.fors + 1}, 1)
+    cost = paid(1 + first_cost(body), ctx)
 
-    bind =
-      case ids do
-        [id] -> declare(id, body, ctx)
-        ids -> unpack(ids, body, ctx)
-      end
+    if counts?(node, ctx.boxed) do
+      [id] = ids
 
-    # For a range, `k` has a fourth element, the last integer.
-    range =
-      by_slot slot do
+      # The loop variable holds the integer of the iteration before.
+      step =
+        by_slot ctx.slots[id] do
+          st do
+            case get_slot() + 1 do
+              i when i <= elem(k, 3) ->
+                put_slot(i)
+                go(elem(k, 4), pay(f, cost))
+
+              _ ->
+                go(elem(k, 1), f, elem(k, 2))
+            end
+          end
+        end
+
+      body = body(body, step, inner)
+
+      by_slot ctx.slots[id] do
         st do
-          case get_slot() do
-            i when i <= elem(k, 3) ->
-              put_slot(i + 1)
-              go(bind, f, k, i)
+          case ev(quick) do
+            {:range, _, _, _} = all ->
+              {from, last} = iteration(all)
+              put_slot(from - 1)
+              go(step, f, {step, next, k, last, body})
 
             _ ->
-              go(elem(k, 1), f, elem(k, 2))
+              sync(f)
+              {from, last} = iteration(ev(items))
+              put_slot(from - 1)
+              go(step, @in_dict, {step, next, k, last, body})
           end
         end
       end
+    else
+      # The slot holds the next integer of a range, or the elements of
+      # anything else that the loop hasn't reached. In `k`, a range has a
+      # last integer and anything else has nil there, and the body's place
+      # holds the closure that takes an element and binds it.
+      slot = ctx.slots[{:for, ctx.fors}]
 
-    list =
+      step =
+        by_slot slot do
+          st do
+            case get_slot() do
+              [item | items] ->
+                put_slot(items)
+                go(elem(k, 4), pay(f, cost), k, item)
+
+              i when is_integer(i) and i <= elem(k, 3) ->
+                put_slot(i + 1)
+                go(elem(k, 4), pay(f, cost), k, i)
+
+              _ ->
+                go(elem(k, 1), f, elem(k, 2))
+            end
+          end
+        end
+
+      body = body(body, step, inner)
+
+      bind =
+        case ids do
+          [id] -> declare(id, body, ctx)
+          ids -> unpack(ids, body, ctx)
+        end
+
       by_slot slot do
         st do
-          case get_slot() do
-            [item | items] ->
-              put_slot(items)
-              go(bind, f, k, item)
+          case ev(quick) do
+            {:range, _, _, _} = all ->
+              {from, last} = iteration(all)
+              put_slot(from)
+              go(step, f, {step, next, k, last, bind})
 
-            [] ->
-              go(elem(k, 1), f, elem(k, 2))
+            _ ->
+              sync(f)
+
+              case iteration(ev(items)) do
+                {from, last} ->
+                  put_slot(from)
+                  go(step, @in_dict, {step, next, k, last, bind})
+
+                all ->
+                  put_slot(all)
+                  go(step, @in_dict, {step, next, k, nil, bind})
+              end
           end
-        end
-      end
-
-    by_slot slot do
-      st do
-        case ev(quick) do
-          {:range, _, _, _} = all ->
-            {from, last} = iteration(all)
-            put_slot(from)
-            go(range, f, {range, next, k, last})
-
-          _ ->
-            sync(f)
-
-            case iteration(ev(items)) do
-              {from, last} ->
-                put_slot(from)
-                go(range, @in_dict, {range, next, k, last})
-
-              all ->
-                put_slot(all)
-                go(list, @in_dict, {list, next, k})
-            end
         end
       end
     end
   end
 
-  defp compound({:try, _, body, catch_id, catch_body, finally_body}, next, ctx) do
+  defp compound({:try, _, body, catch_id, catch_body, finally_body}, next, _after_run, ctx) do
     # The body's closures run under this statement's closure, so they
     # return what ended the body instead of calling what runs next. A
     # loop that starts inside the body is still a chain of calls.
@@ -1021,41 +1184,27 @@ defmodule Glebe.Compile do
     end
   end
 
-  # Returns a closure that runs `yes` when `cond` is true and `no`
-  # otherwise.
-  defp branch(cond, yes, no, ctx) do
-    test = expr(cond, ctx)
+  # Returns true when the variable of the `for` loop `node` can do the
+  # loop's counting: the loop is over a range written in place, and its
+  # body can't change the variable, which no lambda captures. `boxed` is
+  # what `boxed/1` returns.
+  defp counts?({:for, _, [id], {:range, _, _, _, _}, body}, boxed),
+    do: not MapSet.member?(boxed, id) and not assigns?(body, id)
 
-    case {quick(cond, ctx), boolean?(cond)} do
-      {nil, true} ->
-        st do
-          sync(f)
-          if ev(test), do: go(yes, @in_dict), else: go(no, @in_dict)
-        end
+  defp counts?(_node, _boxed), do: false
 
-      {nil, false} ->
-        st do
-          sync(f)
-          if truthy?(ev(test)), do: go(yes, @in_dict), else: go(no, @in_dict)
-        end
+  defp assigns?({:assign, _, _, {:local, _, id}, _}, id), do: true
+  defp assigns?(tree, id) when is_tuple(tree), do: tree |> Tuple.to_list() |> assigns?(id)
+  defp assigns?(tree, id) when is_list(tree), do: Enum.any?(tree, &assigns?(&1, id))
+  defp assigns?(_leaf, _id), do: false
 
-      {quick, _} ->
-        st do
-          case ev(quick) do
-            true ->
-              go(yes, f)
-
-            false ->
-              go(no, f)
-
-            @slow ->
-              sync(f)
-              if truthy?(ev(test)), do: go(yes, @in_dict), else: go(no, @in_dict)
-
-            value ->
-              if truthy?(value), do: go(yes, f), else: go(no, f)
-          end
-        end
+  # Returns a closure that runs the target `yes` when `cond` is true and
+  # the target `no` otherwise.
+  defp branch(cond, {yes, yes_cost}, {no, no_cost}, ctx) do
+    deciding cond, ctx do
+      go(yes, pay(f, yes_cost))
+    else
+      go(no, pay(f, no_cost))
     end
   end
 
