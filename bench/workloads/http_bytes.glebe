@@ -71,3 +71,13 @@ fn form_decode(body) {
   }
   return fields
 }
+
+// Returns the fields of a form body as form_decode does, with the
+// decoding done by URL.decode_form.
+fn form_decode_url(body) {
+  let fields = {}
+  for pair in URL.decode_form(Bytes.to_string(body)) {
+    fields[pair[0]] = pair[1]
+  }
+  return fields
+}

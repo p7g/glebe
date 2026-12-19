@@ -27,8 +27,8 @@ defmodule Glebe.Cost do
   # section, and leaves the others as they were. Version 6 adds measured
   # prices for JSON.encode and JSON.decode, from the builtins section, and
   # leaves the others as they were. Version 7 adds measured prices for the
-  # Bytes functions, from the builtins section, and leaves the others as
-  # they were. Every version sets one unit
+  # Bytes and URL functions, from the builtins section, and leaves the
+  # others as they were. Every version sets one unit
   # of fuel to about 10 ns of built-in work, as measured by the builtins
   # section of bench/micro.exs on an Apple M4 Max with OTP 28. Interpreted
   # code gets 4 to 15 ns per unit of fuel there, so a unit of fuel never
@@ -99,9 +99,24 @@ defmodule Glebe.Cost do
     # Per byte of JSON text read.
     "JSON.decode" => 1430,
     # Per byte read: checking that the bytes are UTF-8.
-    "Bytes.to_string" => 290,
+    "Bytes.to_string" => 100,
+    "Bytes.is_utf8" => 100,
     # Per byte of the bytes read.
     "Bytes.to_list" => 1580,
+    "Bytes.to_hex" => 170,
+    "Bytes.to_base64" => 170,
+    "URL.encode" => 1510,
+    # Per byte of the text read.
+    "Bytes.from_hex" => 240,
+    "Bytes.from_base64" => 200,
+    "URL.decode" => 390,
+    "URL.decode_form" => 970,
+    # Per byte of the names and values read.
+    "URL.encode_form" => 2130,
+    # Per field of a form, besides its bytes. Most of decoding a form of
+    # short fields is splitting it and building each field.
+    "URL.encode_form field" => 82_540,
+    "URL.decode_form field" => 111_370,
     # Per byte of the bytes built.
     "Bytes.concat" => 320,
     "Bytes.xor" => 140,
@@ -109,6 +124,12 @@ defmodule Glebe.Cost do
     "Bytes.from" => 830,
     # Per byte searched.
     "Bytes.index_of" => 100,
+    # Per byte hashed by Bytes.hash and Bytes.hmac, key included, besides
+    # "digest".
+    "Bytes.hash" => 100,
+    # Per digest computed: one for Bytes.hash, three for Bytes.hmac. A
+    # call into :crypto costs about as much as hashing 700 bytes.
+    "digest" => 37_300,
     # Per element, entry and tuple element copied.
     "copy" => 3900,
     # Per pair of elements, entries or tuple elements compared by ==, !=,

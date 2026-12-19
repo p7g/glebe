@@ -57,10 +57,45 @@ string's UTF-8 bytes.
 | `Bytes.uint(b, from, size)` | the unsigned integer in the `size` bytes at `from`, most significant byte first. `size` is 1 to 8. |
 | `Bytes.from_uint(n, size)` | `n` as `size` bytes, most significant byte first. Raises `type` when it doesn't fit. |
 
+| `Bytes.is_utf8(b)` | whether the bytes are UTF-8 text, so `Bytes.to_string` won't raise. |
+| `Bytes.to_hex(b)` | the bytes as lowercase hexadecimal text. |
+| `Bytes.from_hex(text)` | the bytes the hexadecimal `text` spells, in either case. |
+| `Bytes.to_base64(b)` | the bytes in base64, padded with `=`. |
+| `Bytes.from_base64(text)` | the bytes the base64 `text` spells, padded or not. |
+| `Bytes.to_base64url(b)` | the bytes in the URL-safe base64 alphabet, without padding, as JWTs use. |
+| `Bytes.from_base64url(text)` | the bytes the URL-safe base64 `text` spells, padded or not. |
+| `Bytes.hash(alg, b)` | the digest of `b` as bytes. `alg` is `:sha1`, `:sha256` or `:sha512`. |
+| `Bytes.hmac(alg, key, b)` | the HMAC of `b` under `key` as bytes, with `alg` as for `hash`. |
+
+The decoding functions raise `bad_value` for text that isn't in their
+encoding. The encoding and hashing functions take bytes or a string.
+
+A WebSocket client's handshake, for example, checks the server's
+`Sec-WebSocket-Accept` header like this:
+
+```js
+let guid = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+let expected = Bytes.to_base64(Bytes.hash(:sha1, key + guid))
+```
+
 `Bytes.from(string)`, `Bytes.slice`, `Bytes.len`, `Bytes.at` and
 `Bytes.uint` take the same time whatever the size: they don't copy. A
 slice shares the bytes of the value it was cut from, so it costs no
 memory of its own while the larger value is alive.
+
+## The URL module
+
+These read and write the text of URLs and HTML forms.
+
+| Function | Returns |
+| --- | --- |
+| `URL.encode(s)` | `s` with every byte except the letters, digits, `-`, `.`, `_` and `~` written as `%` and two hexadecimal digits, so it can go in a path segment or a query value. Takes a string or bytes. |
+| `URL.decode(s)` | `s` with each `%` escape decoded. A `+` stays a `+`. |
+| `URL.encode_form(fields)` | an `application/x-www-form-urlencoded` body or query string, `name=value` pairs joined by `&`, with spaces as `+`. `fields` is a map with string keys and values, or a list of `(name, value)` tuples. |
+| `URL.decode_form(s)` | the fields of a form body or query string, as a list of `(name, value)` tuples in order. A `+` is a space, a field without `=` has the value `""`, and a name may repeat. |
+
+The decoding functions raise `bad_value` for a `%` that isn't followed
+by two hexadecimal digits, and for an escape whose bytes aren't UTF-8.
 
 ## Bitwise integer functions
 
@@ -94,6 +129,14 @@ the job, to a loop:
 - Mask or unmask a WebSocket payload with `Bytes.xor`.
 - Build a message with `Bytes.concat` of its parts, not with `+` in a
   loop, which copies the whole value each time.
+- Decode a form body with `URL.decode_form`, which costs about 1 fuel
+  per byte and 111 per field. A 16 KB form decoded by a loop in Glebe
+  costs 280,726 fuel; `URL.decode_form` costs about 16,300.
+
+Some byte work has no built-in yet: compression, constant-time
+comparison of secrets, character encodings other than UTF-8, and UTF-8
+decoding that stops before a character cut off at the end of a read
+(`Files.read` does that for files).
 
 The prices are in `Glebe.Cost`, per byte or per element, measured by
 `bench/micro.exs`.

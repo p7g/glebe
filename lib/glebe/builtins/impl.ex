@@ -6,7 +6,8 @@ defmodule Glebe.Builtins.Impl do
   from `Glebe.Cost` before doing it, or, for `inspect` and `string`, as it
   writes each piece of text. `spawn`, `call`, `send` and `exit` run in
   `Glebe.Builtins.Actors`, as do `describe` and `bindings`, and `eval`
-  runs in `Glebe.Eval`, and `JSON` in `Glebe.Builtins.JSON`.
+  runs in `Glebe.Eval`, `JSON` in `Glebe.Builtins.JSON`, `Bytes` in
+  `Glebe.Builtins.Bytes` and `URL` in `Glebe.Builtins.URL`.
   """
 
   @effects Glebe.Builtins.effects()
@@ -40,6 +41,7 @@ defmodule Glebe.Builtins.Impl do
   def call("Int", "div", [a, b]), do: int_div(a, b)
   def call("Int", name, [a, b]), do: int_bits(name, a, b)
   def call("Bytes", name, args), do: Glebe.Builtins.Bytes.call(name, args)
+  def call("URL", name, args), do: Glebe.Builtins.URL.call(name, args)
   def call("Tuple", "len", [t]), do: tuple_size(tuple!(t, "Tuple.len"))
   def call("JSON", "encode", [v]), do: Glebe.Builtins.JSON.encode(v)
   def call("JSON", "decode", [text]), do: Glebe.Builtins.JSON.decode(text)

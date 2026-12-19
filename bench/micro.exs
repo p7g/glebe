@@ -266,6 +266,19 @@ defmodule Bench.Builtins do
   fn bytes_from(xs) { return Bytes.from(xs) }
   fn bytes_index_of(b) { return Bytes.index_of(b, "zz") }
   fn bytes_plus(b) { return b + b }
+  fn is_utf8(b) { return Bytes.is_utf8(b) }
+  fn to_hex(b) { return Bytes.to_hex(b) }
+  fn from_hex(s) { return Bytes.from_hex(s) }
+  fn to_base64(b) { return Bytes.to_base64(b) }
+  fn from_base64(s) { return Bytes.from_base64(s) }
+  fn hash(b) { return Bytes.hash(:sha512, b) }
+  fn digests(n) { for i in 0..n { Bytes.hmac(:sha512, "", "") } }
+  fn url_encode(s) { return URL.encode(s) }
+  fn url_decode(s) { return URL.decode(s) }
+  fn encode_form(ps) { return URL.encode_form(ps) }
+  fn decode_form(s) { return URL.decode_form(s) }
+  fn encode_fields(ps) { return URL.encode_form(ps) }
+  fn decode_fields(s) { return URL.decode_form(s) }
   """
 
   @sizes [1_000, 4_000, 16_000, 64_000]
@@ -299,6 +312,8 @@ defmodule Bench.Builtins do
     # isn't timed on ASCII alone.
     mixed = fn n -> String.duplicate("abé日", div(n, 7)) end
     bytes = fn n -> %Glebe.Bytes{data: text.(n)} end
+    escaped = fn s -> URI.encode(s, &URI.char_unreserved?/1) end
+    form_fields = fn n -> for i <- 1..n, do: {"name#{rem(i, 10)}", "a value & more"} end
 
     %{
       "contains" => {"List.contains", ints, & &1},
@@ -359,7 +374,30 @@ defmodule Bench.Builtins do
       "bytes_xor" => {"Bytes.xor", bytes, & &1},
       "bytes_from" => {"Bytes.from", &List.duplicate(97, &1), & &1},
       "bytes_index_of" => {"Bytes.index_of", bytes, & &1},
-      "bytes_plus" => {"+", bytes, &(2 * &1)}
+      "bytes_plus" => {"+", bytes, &(2 * &1)},
+      "is_utf8" => {"Bytes.is_utf8", &%Glebe.Bytes{data: mixed.(&1)}, &byte_size(mixed.(&1))},
+      "to_hex" => {"Bytes.to_hex", bytes, & &1},
+      "from_hex" => {"Bytes.from_hex", &Base.encode16(text.(div(&1, 2))), &(div(&1, 2) * 2)},
+      "to_base64" => {"Bytes.to_base64", bytes, & &1},
+      "from_base64" => {"Bytes.from_base64", &Base.encode64(text.(&1)), &byte_size(Base.encode64(text.(&1)))},
+      "hash" => {"Bytes.hash", bytes, & &1},
+      # Three digests per HMAC of nothing, each with a loop step around
+      # it, so the per-call price errs high.
+      "digests" => {"digest", &div(&1, 16), &(3 * div(&1, 16))},
+      # Mixed text, so about half its bytes need escaping.
+      "url_encode" => {"URL.encode", mixed, &byte_size(mixed.(&1))},
+      "url_decode" => {"URL.decode", &escaped.(mixed.(&1)), &byte_size(escaped.(mixed.(&1)))},
+      # One field whose value is mixed text, for the price per byte.
+      "encode_form" => {"URL.encode_form", &[{"payload", mixed.(&1)}], &(7 + byte_size(mixed.(&1)))},
+      "decode_form" =>
+        {"URL.decode_form", &URI.encode_query([{"payload", mixed.(&1)}]),
+         &byte_size(URI.encode_query([{"payload", mixed.(&1)}]))},
+      # Many fields of a 6-byte name and a 14-byte value, as an HTML form
+      # has, for the price per field. Each field's bytes are charged at
+      # the price per byte too, so this errs high.
+      "encode_fields" => {"URL.encode_form field", &form_fields.(div(&1, 20)), &div(&1, 20)},
+      "decode_fields" =>
+        {"URL.decode_form field", &URI.encode_query(form_fields.(div(&1, 20))), &div(&1, 20)}
     }
   end
 

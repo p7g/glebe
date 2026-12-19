@@ -603,6 +603,15 @@ defmodule Work.Run do
         fn -> Plain.form_decode(form) end,
         &==/2
       )
+
+      Work.measure(
+        "form decode, #{byte_size(form)} B, URL.decode_form",
+        "http_bytes",
+        "form_decode_url",
+        [%Glebe.Bytes{data: form}],
+        fn -> Plain.form_decode(form) end,
+        &==/2
+      )
     end
   end
 

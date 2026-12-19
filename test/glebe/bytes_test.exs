@@ -131,6 +131,96 @@ defmodule Glebe.BytesTest do
     end
   end
 
+  describe "encodings and hashes" do
+    test "hex encodes lowercase and decodes either case" do
+      assert run("return Bytes.to_hex(a0)", [bytes(<<0, 171, 255>>)]) == {:ok, "00abff"}
+      assert run(~s|return Bytes.from_hex("00AbfF")|) == {:ok, bytes(<<0, 171, 255>>)}
+      assert run(~s|return Bytes.to_hex("hi")|) == {:ok, "6869"}
+      assert {:error, %{"kind" => "bad_value"}} = run(~s|return Bytes.from_hex("abc")|)
+      assert {:error, %{"kind" => "bad_value"}} = run(~s|return Bytes.from_hex("zz")|)
+      assert {:error, %{"kind" => "type"}} = run("return Bytes.from_hex(a0)", [bytes("00")])
+    end
+
+    test "base64 pads, base64url doesn't, and both decode with or without padding" do
+      data = <<251, 255, 0>> <> "ab"
+      assert run("return Bytes.to_base64(a0)", [bytes(data)]) == {:ok, Base.encode64(data)}
+
+      assert run("return Bytes.to_base64url(a0)", [bytes(data)]) ==
+               {:ok, Base.url_encode64(data, padding: false)}
+
+      for encoded <- [Base.encode64(data), Base.encode64(data, padding: false)] do
+        assert run("return Bytes.from_base64(a0)", [encoded]) == {:ok, bytes(data)}
+      end
+
+      for encoded <- [Base.url_encode64(data), Base.url_encode64(data, padding: false)] do
+        assert run("return Bytes.from_base64url(a0)", [encoded]) == {:ok, bytes(data)}
+      end
+
+      assert run(~s|return Bytes.to_base64("user:pw")|) == {:ok, "dXNlcjpwdw=="}
+      assert {:error, %{"kind" => "bad_value"}} = run(~s|return Bytes.from_base64("a b")|)
+      assert {:error, %{"kind" => "bad_value"}} = run(~s|return Bytes.from_base64url("+/")|)
+    end
+
+    test "hash and hmac match OTP's" do
+      assert run(~s|return Bytes.hash(:sha256, "abc")|) ==
+               {:ok, bytes(:crypto.hash(:sha256, "abc"))}
+
+      assert run(~s|return Bytes.hash(:sha1, a0)|, [bytes(<<0>>)]) ==
+               {:ok, bytes(:crypto.hash(:sha, <<0>>))}
+
+      assert run(~s|return Bytes.hmac(:sha512, "key", "msg")|) ==
+               {:ok, bytes(:crypto.mac(:hmac, :sha512, "key", "msg"))}
+
+      assert {:error, %{"kind" => "type"}} = run(~s|return Bytes.hash(:md5, "abc")|)
+      assert {:error, %{"kind" => "type"}} = run(~s|return Bytes.hash("sha256", "abc")|)
+    end
+
+    test "a WebSocket handshake's accept key" do
+      key = "dGhlIHNhbXBsZSBub25jZQ=="
+      guid = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+
+      assert run("return Bytes.to_base64(Bytes.hash(:sha1, a0 + a1))", [key, guid]) ==
+               {:ok, "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="}
+    end
+
+    test "is_utf8 checks without raising" do
+      assert run("return (Bytes.is_utf8(a0), Bytes.is_utf8(a1), Bytes.is_utf8(\"é\"))", [
+               bytes("é"),
+               bytes(<<0xC3>>)
+             ]) == {:ok, {true, false, true}}
+    end
+  end
+
+  describe "URL" do
+    test "encode escapes all but unreserved characters, and decode reverses it" do
+      assert run(~s|return URL.encode("a b/é~*+")|) == {:ok, "a%20b%2F%C3%A9~%2A%2B"}
+      assert run(~s|return URL.decode("a%20b%2F%C3%A9~%2A+")|) == {:ok, "a b/é~*+"}
+      assert run("return URL.encode(a0)", [bytes(<<255>>)]) == {:ok, "%FF"}
+    end
+
+    test "decode refuses a malformed escape and bytes that aren't UTF-8" do
+      for text <- ["%4", "%zz", "%FF", "a%"] do
+        assert {:error, %{"kind" => "bad_value"}} = run("return URL.decode(a0)", [text]), text
+      end
+    end
+
+    test "forms encode from a map or pairs, and decode to pairs in order" do
+      assert run(~s|return URL.encode_form({"q": "a b&c", "n": "é"})|) ==
+               {:ok, "q=a+b%26c&n=%C3%A9"}
+
+      assert run(~s|return URL.encode_form([("a", "1"), ("a", "2")])|) == {:ok, "a=1&a=2"}
+
+      assert run(~s|return URL.decode_form("q=a+b%26c&n=%C3%A9&flag&a=1=2&&")|) ==
+               {:ok, [{"q", "a b&c"}, {"n", "é"}, {"flag", ""}, {"a", "1=2"}]}
+
+      assert run(~s|return URL.decode_form("")|) == {:ok, []}
+      assert {:error, %{"kind" => "bad_value"}} = run(~s|return URL.decode_form("a=%zz")|)
+      assert {:error, %{"kind" => "type"}} = run(~s|return URL.encode_form({"a": 1})|)
+      assert {:error, %{"kind" => "type"}} = run(~s|return URL.encode_form([1])|)
+      assert {:error, %{"kind" => "type"}} = run(~s|return URL.encode_form("a=1")|)
+    end
+  end
+
   describe "bitwise Int functions" do
     test "and, or, xor, shl and shr" do
       assert run(

@@ -82,7 +82,22 @@ defmodule Glebe.Builtins do
       "index_of" => [2, 3],
       "xor" => [2],
       "uint" => [3],
-      "from_uint" => [2]
+      "from_uint" => [2],
+      "is_utf8" => [1],
+      "to_hex" => [1],
+      "from_hex" => [1],
+      "to_base64" => [1],
+      "from_base64" => [1],
+      "to_base64url" => [1],
+      "from_base64url" => [1],
+      "hash" => [2],
+      "hmac" => [3]
+    },
+    "URL" => %{
+      "encode" => [1],
+      "decode" => [1],
+      "encode_form" => [1],
+      "decode_form" => [1]
     },
     "Tuple" => %{"len" => [1]},
     "JSON" => %{"encode" => [1], "decode" => [1]}
