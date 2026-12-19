@@ -66,7 +66,7 @@ defmodule HearthBench do
       )
 
     lines =
-      for i <- 1..div(bytes, 1650) do
+      for i <- 1..div(bytes, 1650)//1 do
         role = if rem(i, 2) == 1, do: "user", else: "assistant"
 
         JSON.encode!(%{
@@ -106,17 +106,25 @@ defmodule HearthBench do
         {:owner, {:reply, _, _}} -> :ok
         {:owner, {:failed, error}} -> raise "the exchange failed: #{inspect(error)}"
       after
-        30_000 -> raise "no reply"
+        10_000 -> raise "no reply within 10 s"
       end
     end
 
-    # Warm up, then report the median exchange by time.
-    exchange.()
+    label = "conversation step, #{div(bytes, 1000)} KB log"
 
-    runs = for _ <- 1..steps, do: probed(exchange)
-    {us, turns, _} = runs |> Enum.sort_by(&elem(&1, 0)) |> Enum.at(div(steps, 2))
-    # The probe waits 200 ms after each exchange; `us` doesn't include it.
-    report("conversation step, #{div(bytes, 1000)} KB log", us, turns)
+    try do
+      # Warm up, then report the median exchange by time. Each exchange
+      # adds two short messages to the conversation, so the exchanges'
+      # fuel differs by a few hundred.
+      exchange.()
+      runs = for _ <- 1..steps, do: probed(exchange)
+      {us, turns, _} = runs |> Enum.sort_by(&elem(&1, 0)) |> Enum.at(div(steps, 2))
+      # The probe waits 200 ms after each exchange; `us` doesn't include it.
+      report(label, us, turns)
+    rescue
+      error -> IO.puts("#{label}\tfailed: #{Exception.message(error)}")
+    end
+
     Host.stop(host)
     File.rm_rf(dir)
   end
