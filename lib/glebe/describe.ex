@@ -11,7 +11,8 @@ defmodule Glebe.Describe do
     * `"doc"` - its doc comment, or nil.
     * `"handlers"` - a list with a map per handler, in source order, each
       with `"name"`, `"params"` (a list of names) and `"doc"`. Handlers
-      whose names start with an underscore are left out.
+      whose names start with an underscore are left out, and so are
+      those a narrowed reference doesn't reach.
 
   The process that starts an actor records the definition it runs in a
   node-wide table before the start returns, so a reference can be
@@ -107,7 +108,7 @@ defmodule Glebe.Describe do
           # A native actor has no control capability, so a control gate can't name it.
           control?(gates) and match?({:native, _}, definition) -> {:error, :revoked}
           control?(gates) -> {:ok, @control}
-          true -> {:ok, of(definition)}
+          true -> {:ok, definition |> of() |> narrowed(gates)}
         end
     end
   end
@@ -124,6 +125,14 @@ defmodule Glebe.Describe do
   end
 
   defp control?(gates), do: Enum.any?(gates, &match?({:control, _}, &1))
+
+  # Keep only the handlers a narrowed reference reaches.
+  defp narrowed(description, gates) do
+    case List.keyfind(gates, :only, 0) do
+      nil -> description
+      {:only, names} -> Map.update!(description, "handlers", fn hs -> Enum.filter(hs, &(&1["name"] in names)) end)
+    end
+  end
 
   defp of({:native, module}), do: Native.description(module)
   defp of({hash, name}), do: Code.fetch(hash).actors[name].description

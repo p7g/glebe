@@ -299,6 +299,64 @@ defmodule Glebe.Builtins.Actors do
     end
   end
 
+  @max_handlers 64
+
+  @doc """
+  Returns a reference to the same actor as `ref` that reaches only the
+  handlers named in `names`, a list of 1 to #{@max_handlers} symbols. A
+  message through it for any other handler raises `no_handler`, and so
+  does one through a reference made from it, by `revocable` or by a
+  native actor such as `Http.scope`. Revoking `ref` revokes it too.
+  Raises `type` when `ref` is a control capability or a revoker, when
+  `names` isn't such a list, or when `ref` is already narrowed and
+  doesn't reach one of `names`, since narrowing never widens.
+  """
+  def narrow(ref, names) do
+    gates =
+      case reference!(ref, "narrow") do
+        {_pid, {:revoker, _}} -> raise_error(:type, "narrow takes a reference to an actor, not a revoker")
+        {_pid, gates} -> gates
+      end
+
+    if List.keymember?(gates, :control, 0),
+      do: raise_error(:type, "narrow takes a reference to an actor, not a control capability")
+
+    names = handler_names!(names)
+    Cost.charge("narrow", 1)
+    {:ref, pid, _} = ref
+
+    case List.keyfind(gates, :only, 0) do
+      nil ->
+        {:ref, pid, [{:only, names} | gates]}
+
+      {:only, reached} ->
+        case names -- reached do
+          [] -> {:ref, pid, List.keyreplace(gates, :only, 0, {:only, names})}
+          [name | _] -> raise_error(:type, "this reference doesn't reach the handler #{name}, so it can't be narrowed to it")
+        end
+    end
+  end
+
+  # Returns `names`, a guest list of symbols, as a sorted list of strings
+  # without repeats. Raises `type` for anything else.
+  defp handler_names!({:obj, id} = names) do
+    items = if Heap.kind(Turn.heap(), id) == :list, do: Heap.list_items(Turn.heap(), id), else: names_error(names)
+    if items == [] or length(items) > @max_handlers, do: names_error(names)
+
+    items
+    |> Enum.map(fn
+      {:sym, name} -> name
+      _ -> names_error(names)
+    end)
+    |> Enum.uniq()
+    |> Enum.sort()
+  end
+
+  defp handler_names!(names), do: names_error(names)
+
+  defp names_error(names),
+    do: raise_error(:type, "narrow takes a list of 1 to #{@max_handlers} handler names as symbols, such as [:get], not #{describe_value(names)}")
+
   @doc """
   Returns a map that describes the definition `value`, or the definition
   of the actor the reference `value` reaches, as `Glebe.Describe` lays

@@ -79,8 +79,10 @@ defmodule Glebe.Actor do
   # them.
   #
   # `gates` is a list of tokens, or `{:revoker, token}` for a revoker. A
-  # token is a revocation token, or `{:control, token}` for a control
-  # capability, whose token the actor's context records as `control`.
+  # token is a revocation token, `{:control, token}` for a control
+  # capability, whose token the actor's context records as `control`,
+  # `{:only, names}` for a reference narrowed to the handlers `names`, or
+  # `{:facet, facet}` for a native actor's facet.
 
   @defaults %{
     fuel: 1_000_000,
@@ -957,7 +959,12 @@ defmodule Glebe.Actor do
         if token == state.context.control, do: :control, else: {:error, {:revoked, "this reference was revoked"}}
 
       true ->
-        handler(state, packed_tag(msg))
+        {name, _arity} = tag = packed_tag(msg)
+
+        case Glebe.Ref.unreached(gates, name) do
+          nil -> handler(state, tag)
+          message -> {:error, {:no_handler, message}}
+        end
     end
   end
 

@@ -109,7 +109,8 @@ defmodule Glebe.Cost do
     # list, map or box, counted as Glebe.Ops.size/1 counts: the collector
     # walks it once for each place it is stored.
     "store" => 1000,
-    # Per call, send, spawn, monitor or revocable, besides the message.
+    # Per call, send, spawn, monitor, revocable or narrow, besides the
+    # message.
     # The time of a call or send includes the turn it causes in the
     # target, less what the handler's own code costs the target, so a
     # sender pays for the work its messages make another actor do.
@@ -118,6 +119,7 @@ defmodule Glebe.Cost do
     "spawn" => 307_000,
     "monitor" => 76_000,
     "revocable" => 3600,
+    "narrow" => 3600,
     # Per value of a message, its on_error or a call's result, as
     # Glebe.Value.pack/4 counts them, including copying it into the
     # receiver's heap.

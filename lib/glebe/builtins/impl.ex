@@ -56,6 +56,7 @@ defmodule Glebe.Builtins.Impl do
   defp global("call", [ref, msg, seconds]), do: Actors.call(ref, msg, seconds)
   defp global("monitor", [ref, msg]), do: Actors.monitor(ref, msg)
   defp global("revocable", [ref]), do: Actors.revocable(ref)
+  defp global("narrow", [ref, names]), do: Actors.narrow(ref, names)
   defp global("send", [ref, msg, on_error]), do: Actors.send(ref, msg, on_error)
   defp global("exit", []), do: Actors.exit()
   defp global("describe", [v]), do: Actors.describe(v)

@@ -75,6 +75,7 @@ defmodule Glebe.Builtins do
     "send" => [3],
     "monitor" => [2],
     "revocable" => [1],
+    "narrow" => [2],
     "describe" => [1],
     "bindings" => [0],
     "eval" => [2],
@@ -91,7 +92,7 @@ defmodule Glebe.Builtins do
 
   # Global functions that act on other actors. A migration runs with no
   # references, so it can't use these.
-  @effects ~w(spawn spawn_at call send monitor revocable eval exit)
+  @effects ~w(spawn spawn_at call send monitor revocable narrow eval exit)
 
   @doc false
   # Returns the names of the global functions above.

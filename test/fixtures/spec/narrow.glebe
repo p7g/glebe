@@ -1,0 +1,3 @@
+// Proposals may only submit to the root, not approve.
+let submitter = narrow(this, [:submitted])
+call(proposals, (:initialize, submitter))

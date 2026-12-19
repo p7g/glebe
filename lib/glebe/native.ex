@@ -52,6 +52,10 @@ defmodule Glebe.Native do
   require Logger
   alias Glebe.{Actor, Heap, Ref, Value}
 
+  # Process dictionary key: the gates that references made by
+  # `facet_ref/1` keep, while a message is handled.
+  @inherited :glebe_inherited_gates
+
   @typedoc "Where a message came from, for `reply/2` and `reply_error/2`."
   @opaque from ::
             {:call, reference(), pos_integer(), term()}
@@ -182,8 +186,13 @@ defmodule Glebe.Native do
   A facet lets one actor hand out references with different authority,
   as the store's `(:scope, prefix)` does. Guest code can't make or
   change one: it can only pass on the references it was given.
+
+  Called while handling a message, the reference keeps the revocation
+  tokens and the narrowing (see the built-in `narrow`) of the reference
+  the message came through: revoking that one revokes this one too, and
+  this one reaches no handler that one couldn't.
   """
-  def facet_ref(facet), do: %Ref{pid: self(), gates: [{:facet, facet}]}
+  def facet_ref(facet), do: %Ref{pid: self(), gates: [{:facet, facet} | Process.get(@inherited, [])]}
 
   @doc """
   Returns the facet of the reference a message came through, or nil for
@@ -312,8 +321,25 @@ defmodule Glebe.Native do
       reply_error(from, error(:revoked, "this reference was revoked"))
       s
     else
-      case Value.packed_to_elixir_result(msg) do
-        {:ok, term} -> handle(s, term, msg, from)
+      {name, _arity} = tag(msg)
+
+      with nil <- Ref.unreached(gates, name),
+           {:ok, term} <- Value.packed_to_elixir_result(msg) do
+        # A reference the handler makes with `facet_ref/1` keeps the
+        # revocation tokens and narrowing of the one this message came
+        # through, so passing it on never widens what the caller holds.
+        Process.put(@inherited, Ref.inherited(gates))
+
+        try do
+          handle(s, term, msg, from)
+        after
+          Process.delete(@inherited)
+        end
+      else
+        message when is_binary(message) ->
+          reply_error(from, error(:no_handler, message))
+          s
+
         {:error, error} ->
           reply_error(from, error)
           s
