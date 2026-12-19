@@ -81,8 +81,19 @@ defmodule Glebe.Compile.Beam do
     # would kill the processes still running it.
     :global.trans({{__MODULE__, name}, self()}, fn ->
       if not :erlang.module_loaded(name) do
-        binary = compile(forms(name, layout, layouts, mode))
-        {:module, ^name} = :code.load_binary(name, ~c"glebe", binary)
+        {forms_us, forms} = :timer.tc(fn -> forms(name, layout, layouts, mode) end)
+        {compile_us, binary} = :timer.tc(fn -> compile(forms) end)
+
+        {load_us, {:module, ^name}} =
+          :timer.tc(fn -> :code.load_binary(name, ~c"glebe", binary) end)
+
+        # bench/compile_time.exs asks for the time of each step.
+        if Application.get_env(:glebe, :beam_stats) do
+          send(
+            self(),
+            {:glebe_beam_stats, name, forms_us, compile_us, load_us, byte_size(binary)}
+          )
+        end
       end
     end)
   end

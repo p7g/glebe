@@ -527,6 +527,120 @@ defmodule Ceiling.Free do
   end
 end
 
+defmodule Ceiling.Closures do
+  # The loops as closures over a frame tuple, the way the closure compiler
+  # could build them with three changes: an assignment builds the new frame
+  # from the old one's elements instead of calling `setelement/3`, a
+  # statement returns the frame itself instead of `{:ok, frame}`, and the
+  # integer and bytes cases of each operator are inline. Fuel is charged
+  # as today.
+  import Ceiling.Macros
+  alias Ceiling.Rt
+  alias Glebe.{Ops, Turn}
+
+  @left Turn.left_key()
+
+  defmacrop charge(cost) do
+    quote do
+      left = :erlang.get(@left) - unquote(cost)
+      :erlang.put(@left, left)
+      if left < 0, do: Turn.refill()
+    end
+  end
+
+  # Frame: {n, i}
+  def count do
+    body = fn {n, i} ->
+      charge(6)
+      {n, add(i, 1, Rt.add(i, 1))}
+    end
+
+    loop = fn loop, {n, i} = frame ->
+      if cmp(:<, i, n, Rt.compare(:<, i, n, [:lt])) do
+        case body.(frame) do
+          frame when is_tuple(frame) -> loop.(loop, frame)
+          other -> other
+        end
+      else
+        frame
+      end
+    end
+
+    first = fn {n, _} -> {n, 0} end
+    last = fn frame -> [:return | elem(frame, 1)] end
+
+    fn n ->
+      charge(6)
+      frame = loop.(loop, first.({n, nil}))
+      charge(2)
+      [:return | value] = last.(frame)
+      value
+    end
+  end
+
+  # Frame: {data, a, b, i}
+  def checksum do
+    index = fn frame ->
+      c = elem(frame, 0)
+      k = elem(frame, 3)
+      index(c, k, Rt.get(c, k))
+    end
+
+    plus1 = fn frame ->
+      a = elem(frame, 1)
+      b = index.(frame)
+      add(a, b, Rt.add(a, b))
+    end
+
+    mod1 = fn frame ->
+      t = plus1.(frame)
+      mod(t, 65521, Ops.binary(:%, t, 65521, nil))
+    end
+
+    stmt1 = fn {d, _, b, i} = frame -> {d, mod1.(frame), b, i} end
+
+    plus2 = fn frame ->
+      a = elem(frame, 2)
+      b = elem(frame, 1)
+      add(a, b, Rt.add(a, b))
+    end
+
+    mod2 = fn frame ->
+      t = plus2.(frame)
+      mod(t, 65521, Ops.binary(:%, t, 65521, nil))
+    end
+
+    stmt2 = fn {d, a, _, i} = frame -> {d, a, mod2.(frame), i} end
+
+    body = fn frame ->
+      charge(17)
+
+      case stmt1.(frame) do
+        frame when is_tuple(frame) -> stmt2.(frame)
+        other -> other
+      end
+    end
+
+    fn data ->
+      charge(10)
+      last = Rt.range_end(Glebe.Builtins.Bytes.len(data))
+      {_, a, b, _} = for_range(0, last, {data, 1, 0, nil}, body)
+      charge(7)
+      t = mul(b, 65536, Ops.binary(:*, b, 65536, nil))
+      add(t, a, Rt.add(t, a))
+    end
+  end
+
+  defp for_range(i, last, {d, a, b, _}, body) when i <= last do
+    case body.({d, a, b, i}) do
+      frame when is_tuple(frame) -> for_range(i + 1, last, frame, body)
+      other -> other
+    end
+  end
+
+  defp for_range(_i, _last, frame, _body), do: frame
+end
+
 defmodule Ceiling do
   alias Glebe.{Bytes, Code, Heap, Turn, Value}
 
@@ -586,13 +700,21 @@ defmodule Ceiling do
       atom = String.to_atom(name)
       call = closures.(name)
 
+      built =
+        case name do
+          "count" -> [{"closures2", Ceiling.Closures.count()}]
+          "checksum" -> [{"closures2", Ceiling.Closures.checksum()}]
+          _ -> []
+        end
+
       variants =
-        [
-          {"closures", fn a -> call.([a]) end},
-          {"pdict", &apply(Ceiling.Pdict, atom, [&1])},
-          {"reg", &apply(Ceiling.Reg, atom, [&1])},
-          {"free", &apply(Ceiling.Free, atom, [&1])}
-        ] ++ if(name == "fib", do: [{"reg_arg", &Ceiling.Reg.fib_arg/1}], else: [])
+        [{"closures", fn a -> call.([a]) end}] ++
+          built ++
+          [
+            {"pdict", &apply(Ceiling.Pdict, atom, [&1])},
+            {"reg", &apply(Ceiling.Reg, atom, [&1])},
+            {"free", &apply(Ceiling.Free, atom, [&1])}
+          ] ++ if(name == "fib", do: [{"reg_arg", &Ceiling.Reg.fib_arg/1}], else: [])
 
       {_, expected} = turn(elem(hd(variants), 1), args).()
 
