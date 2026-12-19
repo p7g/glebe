@@ -249,7 +249,8 @@ defmodule Glebe.Value do
 
   defp walk(value, state), do: {value, count(state)}
 
-  # Returns the string `s` as a binary that holds only its own bytes.
+  # Returns the binary `s`, of a string or bytes, as a binary that holds
+  # only its own bytes.
   defp own(s) do
     # A string cut from a larger one, by `String.split` or `JSON.decode`
     # say, is a view of the larger one's bytes. A process's memory limit
@@ -257,6 +258,12 @@ defmodule Glebe.Value do
     # sent, so a message of 600 lines cut from one megabyte counted as 600
     # megabytes. Copy the view's bytes instead. A string is copied at most
     # once this way, since the copy is no longer a view.
+    #
+    # Views an actor keeps in its own fields stay views. The process that
+    # made them counts the larger binary once, however many views it
+    # holds, so the limit sees memory that is really held. Copying a view
+    # as a field takes it would need a check on every write to a field,
+    # list or map, and a walk of each value stored.
     if :binary.referenced_byte_size(s) > byte_size(s), do: :binary.copy(s), else: s
   end
 
