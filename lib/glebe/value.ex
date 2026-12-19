@@ -170,10 +170,6 @@ defmodule Glebe.Value do
   # Charge for the values walked in pieces of this many.
   @charge_every 1024
 
-  # The process dictionary key of the number of values `pack/4` has walked.
-  # A count kept in the walk's state would copy the state for each value.
-  @count :glebe_pack_count
-
   @doc "Returns the default for the most values a message may hold."
   def max_message, do: 100_000
 
@@ -186,68 +182,74 @@ defmodule Glebe.Value do
   `{:map, pairs}` in insertion order, or `{:box, value}`. In `root` and in
   `objects`, each `{:obj, id}` becomes `{:obj, i}`, with `i` the object's
   position in `objects`, so objects shared within the value, and cycles,
-  stay shared.
+  stay shared. A string or bytes value that is a view of a larger binary
+  is packed as a copy of its own bytes.
 
   `count` is the number of values walked, counting a tuple's elements each
   time the tuple is walked and an object's contents once. Raises
   `bad_value` once it passes `max`. Calls `charge` with the count in
-  pieces as the walk goes, so a walk stops when it throws.
+  pieces of 1024 as the walk goes, and with the rest at the end, so a walk
+  stops when it throws.
   """
   def pack(value, heap, max, charge \\ fn _count -> :ok end) do
-    :erlang.put(@count, 0)
-
     state = %{
       heap: heap,
       charge: charge,
       max: max,
+      count: 0,
       ids: %{},
       next: 0,
       queue: [],
-      objects: %{},
       # While a collection pass runs, collect the code hashes copied, so
       # the pass keeps code that moves to an actor after it reported.
       code: if(Glebe.Collector.recording?(), do: [], else: nil)
     }
 
-    {root, state} = walk(value, state)
-    state = contents(state)
+    {root, state} = walk(value, count(state, 1))
+    {objects, state} = contents(state, [])
     if state.code, do: Glebe.Collector.note(state.code)
-    count = :erlang.erase(@count)
-    charge.(rem(count, @charge_every))
-    objects = List.to_tuple(for i <- 0..(state.next - 1)//1, do: Map.fetch!(state.objects, i))
-    {{root, objects}, count}
+    charge.(rem(state.count, @charge_every))
+    {{root, List.to_tuple(objects)}, state.count}
   end
 
+  # Returns `value` packed. The caller has already counted `value` itself,
+  # so a list, tuple or map counts its elements in one step rather than one
+  # at a time.
   defp walk({:obj, id}, state) do
-    state = count(state)
-
     case state.ids do
       %{^id => i} ->
         {{:obj, i}, state}
 
       ids ->
         i = state.next
-        state = %{state | ids: Map.put(ids, id, i), next: i + 1, queue: [{id, i} | state.queue]}
+        state = %{state | ids: Map.put(ids, id, i), next: i + 1, queue: [id | state.queue]}
         {{:obj, i}, state}
     end
   end
 
   defp walk({:tup, elements, size}, state) do
-    {items, state} = elements |> Tuple.to_list() |> Enum.map_reduce(count(state), &walk/2)
+    state = count(state, tuple_size(elements))
+    {items, state} = walk_all(Tuple.to_list(elements), state)
     {{:tup, List.to_tuple(items), size}, state}
   end
 
   defp walk({:fn, hash, index, captures}, state) do
-    {captures, state} = walk(captures, state |> count() |> code(hash))
+    {captures, state} = walk(captures, state |> count(1) |> code(hash))
     {{:fn, hash, index, captures}, state}
   end
 
-  defp walk({:def, hash, _} = value, state), do: {value, state |> count() |> code(hash)}
+  defp walk({:def, hash, _} = value, state), do: {value, code(state, hash)}
+  defp walk(value, state) when is_binary(value), do: {own(value), state}
+  defp walk({:bytes, data}, state), do: {{:bytes, own(data)}, state}
+  defp walk(value, state), do: {value, state}
 
-  defp walk(value, state) when is_binary(value), do: {own(value), count(state)}
-  defp walk({:bytes, data}, state), do: {{:bytes, own(data)}, count(state)}
+  defp walk_all([value | values], state) do
+    {value, state} = walk(value, state)
+    {values, state} = walk_all(values, state)
+    {[value | values], state}
+  end
 
-  defp walk(value, state), do: {value, count(state)}
+  defp walk_all([], state), do: {[], state}
 
   # Returns the binary `s`, of a string or bytes, as a binary that holds
   # only its own bytes.
@@ -271,46 +273,65 @@ defmodule Glebe.Value do
   defp code(%{code: code} = state, hash), do: %{state | code: [hash | code]}
 
   # Walks the contents of the objects found but not yet walked, which can
-  # find more.
-  defp contents(%{queue: []} = state), do: state
+  # find more, and returns every object's entry in order of position.
+  defp contents(%{queue: []} = state, entries), do: {:lists.reverse(entries), state}
 
-  defp contents(%{queue: [{id, i} | queue], heap: heap} = state) do
-    state = %{state | queue: queue}
+  defp contents(%{queue: queue} = state, entries) do
+    # Every object in `queue` has a lower position than any object found
+    # while walking them, so walking them oldest first keeps `entries` in
+    # order of position.
+    {entries, state} =
+      List.foldr(queue, {entries, %{state | queue: []}}, fn id, {entries, state} ->
+        {entry, state} = object(id, state)
+        {[entry | entries], state}
+      end)
 
-    {entry, state} =
-      case Heap.kind(heap, id) do
-        :list ->
-          {items, state} = Enum.map_reduce(Heap.list_items(heap, id), state, &walk/2)
-          {{:list, items}, state}
-
-        :map ->
-          {pairs, state} =
-            Enum.map_reduce(Heap.map_entries(heap, id), state, fn {k, v}, state ->
-              {k, state} = walk(k, state)
-              {v, state} = walk(v, state)
-              {{k, v}, state}
-            end)
-
-          {{:map, pairs}, state}
-
-        :box ->
-          {value, state} = walk(Heap.box_get(heap, id), state)
-          {{:box, value}, state}
-      end
-
-    contents(%{state | objects: Map.put(state.objects, i, entry)})
+    contents(state, entries)
   end
 
-  defp count(state) do
-    count = :erlang.get(@count) + 1
-    :erlang.put(@count, count)
+  defp object(id, %{heap: heap} = state) do
+    case Heap.kind(heap, id) do
+      :list ->
+        items = Heap.list_items(heap, id)
+        {items, state} = walk_all(items, count(state, length(items)))
+        {{:list, items}, state}
 
-    if count > state.max do
-      raise_error(:bad_value, "a message holds at most #{state.max} values")
+      :map ->
+        pairs = Heap.map_entries(heap, id)
+        {pairs, state} = walk_pairs(pairs, count(state, 2 * length(pairs)))
+        {{:map, pairs}, state}
+
+      :box ->
+        {value, state} = walk(Heap.box_get(heap, id), count(state, 1))
+        {{:box, value}, state}
+    end
+  end
+
+  defp walk_pairs([{k, v} | pairs], state) do
+    {k, state} = walk(k, state)
+    {v, state} = walk(v, state)
+    {pairs, state} = walk_pairs(pairs, state)
+    {[{k, v} | pairs], state}
+  end
+
+  defp walk_pairs([], state), do: {[], state}
+
+  # Adds `n` to the count of values walked.
+  defp count(%{count: old, max: max} = state, n) do
+    count = old + n
+
+    # Charge for each piece of 1024 that this step completes, up to `max`,
+    # before refusing a count past `max`, as counting one value at a time
+    # would. Charge the pieces one by one, because a price rounds up once
+    # per charge: one charge for several pieces would cost less fuel.
+    pieces = div(min(count, max), @charge_every) - div(old, @charge_every)
+    if pieces > 0, do: Enum.each(1..pieces, fn _ -> state.charge.(@charge_every) end)
+
+    if count > max do
+      raise_error(:bad_value, "a message holds at most #{max} values")
     end
 
-    if rem(count, @charge_every) == 0, do: state.charge.(@charge_every)
-    state
+    %{state | count: count}
   end
 
   @doc """

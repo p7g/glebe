@@ -424,13 +424,24 @@ defmodule Glebe.Heap do
     %{heap | allocated: heap.allocated + 1 + length(items)}
   end
 
-  @doc "Makes the reserved id `id` a map holding `pairs`, as `new_map/3` does."
+  @doc """
+  Makes the reserved id `id` a map holding `pairs`, as `new_map/3` does.
+  Assumes that no two keys in `pairs` are equal.
+  """
   def fill_map(heap, id, pairs) do
-    {entries, next} = Enum.reduce(pairs, {%{}, 0}, fn {k, v}, acc -> insert(acc, k, v, nil) end)
-    :erlang.put(id, {:map, entries, next, :erlang.get(@stamp)})
-    heap = store(heap, Enum.map(pairs, &elem(&1, 1)))
-    %{heap | allocated: heap.allocated + 1 + Kernel.map_size(entries)}
+    {entries, size, stored} = fill_entries(pairs, [], 0, 0)
+    :erlang.put(id, {:map, :maps.from_list(entries), size, :erlang.get(@stamp)})
+    %{heap | stored: heap.stored + stored, allocated: heap.allocated + 1 + size + stored}
   end
+
+  # Returns the entries of a map holding `pairs`, with their number and
+  # the size of their values.
+  defp fill_entries([{k, v} | pairs], entries, order, stored) do
+    entry = {key(k), {k, v, order}}
+    fill_entries(pairs, [entry | entries], order + 1, stored + Glebe.Ops.size(v))
+  end
+
+  defp fill_entries([], entries, size, stored), do: {entries, size, stored}
 
   @doc "Makes the reserved id `id` a box holding `value`, as `new_box/2` does."
   def fill_box(heap, id, value) do
