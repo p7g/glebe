@@ -470,6 +470,9 @@ defmodule Glebe.Heap do
   """
   def try_get(id, key, default) do
     case :erlang.get(id) do
+      {:list, array, [], _} when is_integer(key) and key >= 0 ->
+        if key < :array.size(array), do: :array.get(key, array), else: default
+
       {:list, _, _, _} when is_integer(key) and key >= 0 ->
         {:list, array, [], _} = settled(id)
         if key < :array.size(array), do: :array.get(key, array), else: default
@@ -509,6 +512,24 @@ defmodule Glebe.Heap do
   end
 
   def try_set(_id, _key, _value), do: false
+
+  @doc """
+  Returns the value at `key` of the object `id` if it is a map, `default`
+  if it is a map without the key, and `none` where `map_fetch/4` would
+  raise or charge for the key.
+  """
+  def try_map_get(id, key, default, none) do
+    case :erlang.get(id) do
+      {:map, entries, _, _} when is_integer(key) or is_binary(key) or is_atom(key) ->
+        case entries do
+          %{^key => {_key, value, _order}} -> value
+          _ -> default
+        end
+
+      _ ->
+        none
+    end
+  end
 
   @doc "Returns the number of elements of the object `id` if it is a list, or `default`."
   def try_list_size(id, default) do

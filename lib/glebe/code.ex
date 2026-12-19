@@ -354,7 +354,7 @@ defmodule Glebe.Code do
       raise_error(:type, "the function takes #{entry.arity} arguments, not #{length(args)}")
     end
 
-    invoke(entry, args, captures)
+    entry.call.(args, captures)
   end
 
   def apply_value({:builtin, module, name}, args) do

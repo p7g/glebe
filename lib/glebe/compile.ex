@@ -57,6 +57,8 @@ defmodule Glebe.Compile do
   @in_dict :in_dict
   # What a closure from `quick/2` returns in place of a value.
   @slow :"$glebe_slow"
+  # Stands for a map key that isn't there. No Glebe value is this atom.
+  @missing :"$glebe_missing"
 
   # A value `Glebe.Ops.size/1` counts as 0 whatever it holds, so storing
   # it has no cost.
@@ -1718,6 +1720,22 @@ defmodule Glebe.Compile do
     end
   end
 
+  defp quick({:call, _, {:builtin, _, "Map", "get"}, [map, key, default]}, ctx) do
+    with map when map != nil <- quick(map, ctx),
+         key when key != nil <- quick(key, ctx),
+         default when default != nil <- quick(default, ctx) do
+      ex do
+        with {:obj, id} <- ev(map),
+             key when key != @slow <- ev(key),
+             default when default != @slow <- ev(default) do
+          Heap.try_map_get(id, key, default, @slow)
+        else
+          _ -> @slow
+        end
+      end
+    end
+  end
+
   defp quick(_node, _ctx), do: nil
 
   # Returns a closure that always gives `@slow`, to stand in where an
@@ -1845,6 +1863,27 @@ defmodule Glebe.Compile do
     fn
       {:obj, id} -> Heap.try_list_size(id, @slow)
       _ -> @slow
+    end
+  end
+
+  defp quick_builtin("Map", "get", 2) do
+    fn
+      {:obj, id}, key when key != @slow -> Heap.try_map_get(id, key, nil, @slow)
+      _, _ -> @slow
+    end
+  end
+
+  defp quick_builtin("Map", "has", 2) do
+    fn
+      {:obj, id}, key when key != @slow ->
+        case Heap.try_map_get(id, key, @missing, @slow) do
+          @slow -> @slow
+          @missing -> false
+          _ -> true
+        end
+
+      _, _ ->
+        @slow
     end
   end
 

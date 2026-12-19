@@ -324,6 +324,191 @@ defmodule Glebe.CompileTest do
     end
   end
 
+  describe "locals" do
+    test "a function can have more locals than a closure takes as arguments" do
+      source = """
+      fn sum(a, b, c, d, e, g, h, i, j, k) {
+        let m = a + b
+        let n = c + d
+        let o = e + g
+        let p = h + i
+        let q = j + k
+        for x in 0..3 {
+          q += x
+          m += q
+        }
+        return (m, n, o, p, q, a, k)
+      }
+
+      fn main() { return sum(1, 2, 3, 4, 5, 6, 7, 8, 9, 10) }
+      """
+
+      assert {:ok, {64, 7, 11, 15, 22, 1, 10}} = TestRun.call(source, "main")
+    end
+
+    test "a lambda with many parameters captures a local kept outside the arguments" do
+      source = """
+      fn main() {
+        let a = 1
+        let b = 2
+        let c = 3
+        let d = 4
+        let e = 5
+        let g = 6
+        let h = 7
+        let i = 8
+        let total = 0
+        let add = fn(p, q, r, s, t, u, v, w, x) { total += p + x + i }
+        add(a, b, c, d, e, g, h, i, 10)
+        add(20, 0, 0, 0, 0, 0, 0, 0, 30)
+        return total
+      }
+      """
+
+      assert {:ok, 77} = TestRun.call(source, "main")
+    end
+
+    test "assigning to a for loop's variable doesn't change what the loop visits" do
+      assert value(
+               "let seen = []\nfor i in 0..4 {\nList.push(seen, i)\ni = i + 10\n}\nreturn seen"
+             ) ==
+               [0, 1, 2, 3]
+
+      assert value(
+               "let seen = []\nfor x in [1, 2, 3] {\nList.push(seen, x)\nx = nil\n}\nreturn seen"
+             ) ==
+               [1, 2, 3]
+    end
+
+    test "nested for loops keep their own places" do
+      body = """
+      let pairs = []
+      for i in 0..3 {
+        for j in [10, 20] {
+          for k, v in [(i, j)] { List.push(pairs, k + v) }
+        }
+      }
+      return pairs
+      """
+
+      assert value(body) == [10, 20, 11, 21, 12, 22]
+    end
+
+    test "a long loop doesn't grow the stack" do
+      sources = [
+        "fn main() { let i = 0\nwhile i < 2000000 { i += 1 }\nreturn i }",
+        "fn main() { let s = 0\nfor i in 0..2000000 { if i % 2 == 0 { continue }\ns += 1 }\nreturn s }",
+        "fn main() { let s = 0\nwhile true { s += 1\nif s == 2000000 { break } }\nreturn s }"
+      ]
+
+      for source <- sources do
+        task =
+          Task.async(fn ->
+            # A frame left on the stack for each pass would need several
+            # times this much.
+            Process.flag(:max_heap_size, %{size: 1_000_000, kill: true, error_logger: false})
+            TestRun.call(source, "main", [], 1_000_000_000)
+          end)
+
+        assert {:ok, n} = Task.await(task, 60_000)
+        assert n in [1_000_000, 2_000_000]
+      end
+    end
+
+    test "break, continue and return leave a try inside a loop through finally" do
+      body = """
+      let log = []
+      for i in 0..10 {
+        try {
+          if i == 1 { continue }
+          if i == 3 { break }
+          List.push(log, i)
+        } finally {
+          List.push(log, -i)
+        }
+      }
+      while true {
+        try { return log } finally { List.push(log, 99) }
+      }
+      """
+
+      assert value(body) == [0, 0, -1, 2, -2, -3, 99]
+    end
+  end
+
+  describe "operators on values other than small integers" do
+    # A statement first tries a closure that only handles the cases with
+    # no cost, and runs the general one when that gives up. These cases
+    # make it give up part of the way through a loop.
+    test "give the same results" do
+      assert value(~s|let s = ""\nfor i in 0..3 { s += "ab" }\nreturn s|) == "ababab"
+
+      assert value("let x = 1\nfor i in 0..70 { x = x * 2 }\nreturn x") ==
+               1_180_591_620_717_411_303_424
+
+      assert value("let x = 0\nfor i in 0..4 { x += 0.5 }\nreturn x") == 2.0
+      assert value("let xs = [1, 2, 3]\nlet s = 0\nfor i in 1..4 { s += xs[-i] }\nreturn s") == 6
+
+      assert value(
+               ~s|let m = {"a": 1}\nlet n = 0\nfor k in ["a", "a"] { m[k] += 1\nn += m[k] }\nreturn n|
+             ) == 5
+
+      assert value("let xs = [1]\nfor i in 0..3 { xs[0] += (i,)[0] }\nreturn xs") == [4]
+
+      body = """
+      let m = {1: "one", "k": nil}
+      let out = []
+      for key in [1, 1.0, "k", "none", (1,)] {
+        let a = Map.get(m, key)
+        let b = Map.get(m, key, 0)
+        let c = Map.has(m, key)
+        List.push(out, (a, b, c))
+      }
+      return out
+      """
+
+      assert value(body) == [
+               {"one", "one", true},
+               {"one", "one", true},
+               {nil, nil, true},
+               {nil, 0, false},
+               {nil, 0, false}
+             ]
+    end
+
+    test "raise where the general code raises" do
+      assert {"index", _} =
+               error("let xs = [1, 2]\nlet s = 0\nfor i in 0..3 { s += xs[i] }\nreturn s")
+
+      assert {"type", _} = error("let s = 0\nfor x in [1, nil] { s += x }\nreturn s")
+      assert {"arithmetic", _} = error("let s = 0\nfor x in [1, 0] { s = 10 % x }\nreturn s")
+
+      body = """
+      let xs = [1, 2]
+      let s = 0
+      for i in 0..4 {
+        try { s += xs[i] } catch e { s += 100 }
+      }
+      return s
+      """
+
+      assert value(body) == 203
+    end
+
+    test "charge the same fuel as small integers where the price is the same" do
+      loop = fn first, step ->
+        source =
+          "fn main() { let s = #{first}\nfor i in 0..100 { s = s + #{step}\nif s < 0 { break } }\nreturn s }"
+
+        {:ok, _, fuel} = TestRun.fuel(source, "main")
+        fuel
+      end
+
+      assert loop.("0", "1") == loop.("0.5", "1.5")
+      assert loop.("0", "1") == loop.("1152921504606846976", "1152921504606846976")
+    end
+  end
+
   describe "built-ins" do
     test "lists" do
       assert value("let xs = [3, 1, 2]\nreturn (List.sort(xs), xs)") == {[1, 2, 3], [3, 1, 2]}
