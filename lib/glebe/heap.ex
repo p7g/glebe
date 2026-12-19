@@ -319,10 +319,8 @@ defmodule Glebe.Heap do
 
   @doc "Returns the entries of the map `id` as `{key, value}` pairs in insertion order."
   def map_entries(heap, id) do
-    entries(heap, id)
-    |> Map.values()
-    |> Enum.sort_by(fn {_key, _value, order} -> order end)
-    |> Enum.map(fn {key, value, _order} -> {key, value} end)
+    for {key, value, _order} <- :lists.keysort(3, Map.values(entries(heap, id))),
+        do: {key, value}
   end
 
   @doc """
@@ -403,6 +401,42 @@ defmodule Glebe.Heap do
     {:box, _, s} = old = :erlang.get(id)
     put(id, s, old, {:box, value, s})
     store_one(heap, value)
+  end
+
+  # ---------------------------------------------------------------------
+  # Objects built at ids reserved in advance, for `Glebe.Value.unpack/2`
+
+  @doc """
+  Reserves `n` object ids and returns the first. Each must be given an
+  object by `fill_list/3`, `fill_map/3` or `fill_box/3` before anything
+  reads it.
+  """
+  def reserve(n) do
+    id = next_id()
+    :erlang.put(@next, id + n)
+    id
+  end
+
+  @doc "Makes the reserved id `id` a list holding `items`, as `new_list/2` does."
+  def fill_list(heap, id, items) do
+    :erlang.put(id, {:list, :array.from_list(items, nil), [], :erlang.get(@stamp)})
+    heap = store(heap, items)
+    %{heap | allocated: heap.allocated + 1 + length(items)}
+  end
+
+  @doc "Makes the reserved id `id` a map holding `pairs`, as `new_map/3` does."
+  def fill_map(heap, id, pairs) do
+    {entries, next} = Enum.reduce(pairs, {%{}, 0}, fn {k, v}, acc -> insert(acc, k, v, nil) end)
+    :erlang.put(id, {:map, entries, next, :erlang.get(@stamp)})
+    heap = store(heap, Enum.map(pairs, &elem(&1, 1)))
+    %{heap | allocated: heap.allocated + 1 + Kernel.map_size(entries)}
+  end
+
+  @doc "Makes the reserved id `id` a box holding `value`, as `new_box/2` does."
+  def fill_box(heap, id, value) do
+    :erlang.put(id, {:box, value, :erlang.get(@stamp)})
+    heap = store_one(heap, value)
+    %{heap | allocated: heap.allocated + 1}
   end
 
   # ---------------------------------------------------------------------

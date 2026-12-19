@@ -157,6 +157,10 @@ defmodule Glebe.Value do
   # Charge for the values walked in pieces of this many.
   @charge_every 1024
 
+  # The process dictionary key of the number of values `pack/4` has walked.
+  # A count kept in the walk's state would copy the state for each value.
+  @count :glebe_pack_count
+
   @doc "Returns the default for the most values a message may hold."
   def max_message, do: 100_000
 
@@ -177,11 +181,12 @@ defmodule Glebe.Value do
   pieces as the walk goes, so a walk stops when it throws.
   """
   def pack(value, heap, max, charge \\ fn _count -> :ok end) do
+    :erlang.put(@count, 0)
+
     state = %{
       heap: heap,
       charge: charge,
       max: max,
-      count: 0,
       ids: %{},
       next: 0,
       queue: [],
@@ -194,9 +199,10 @@ defmodule Glebe.Value do
     {root, state} = walk(value, state)
     state = contents(state)
     if state.code, do: Glebe.Collector.note(state.code)
-    charge.(rem(state.count, @charge_every))
+    count = :erlang.erase(@count)
+    charge.(rem(count, @charge_every))
     objects = List.to_tuple(for i <- 0..(state.next - 1)//1, do: Map.fetch!(state.objects, i))
-    {{root, objects}, state.count}
+    {{root, objects}, count}
   end
 
   defp walk({:obj, id}, state) do
@@ -275,15 +281,16 @@ defmodule Glebe.Value do
     contents(%{state | objects: Map.put(state.objects, i, entry)})
   end
 
-  defp count(%{count: count} = state) do
-    count = count + 1
+  defp count(state) do
+    count = :erlang.get(@count) + 1
+    :erlang.put(@count, count)
 
     if count > state.max do
       raise_error(:bad_value, "a message holds at most #{state.max} values")
     end
 
     if rem(count, @charge_every) == 0, do: state.charge.(@charge_every)
-    %{state | count: count}
+    state
   end
 
   @doc """
@@ -329,45 +336,36 @@ defmodule Glebe.Value do
   def unpack({root, {}}, heap), do: {root, heap}
 
   def unpack({root, objects}, heap) do
-    entries = Tuple.to_list(objects)
-
-    # Allocate every object empty first, so that objects can refer to each
-    # other and to themselves when they are filled.
-    {ids, heap} =
-      Enum.map_reduce(entries, heap, fn
-        {:list, _}, heap -> Heap.new_list(heap, [])
-        {:map, _}, heap -> Heap.new_map(heap, [])
-        {:box, _}, heap -> Heap.new_box(heap, nil)
-      end)
-
-    ids = List.to_tuple(ids)
-
-    heap =
-      entries
-      |> Enum.with_index()
-      |> Enum.reduce(heap, fn {entry, i}, heap -> fill(entry, elem(ids, i), ids, heap) end)
-
-    {relink(root, ids), heap}
+    # Reserve an id for every object first, so that objects can refer to
+    # each other and to themselves, then build each object once. Object i
+    # gets the id `base + i`.
+    base = Heap.reserve(tuple_size(objects))
+    heap = fill(Tuple.to_list(objects), base, base, heap)
+    {relink(root, base), heap}
   end
 
-  defp fill({:list, items}, {:obj, id}, ids, heap),
-    do: Heap.list_replace(heap, id, Enum.map(items, &relink(&1, ids)))
+  defp fill([{:list, items} | rest], id, base, heap),
+    do: fill(rest, id + 1, base, Heap.fill_list(heap, id, relink_all(items, base)))
 
-  defp fill({:map, pairs}, {:obj, id}, ids, heap) do
-    Enum.reduce(pairs, heap, fn {k, v}, heap ->
-      Heap.map_put(heap, id, relink(k, ids), relink(v, ids))
-    end)
+  defp fill([{:map, pairs} | rest], id, base, heap) do
+    pairs = for {k, v} <- pairs, do: {relink(k, base), relink(v, base)}
+    fill(rest, id + 1, base, Heap.fill_map(heap, id, pairs))
   end
 
-  defp fill({:box, value}, {:obj, id}, ids, heap), do: Heap.box_set(heap, id, relink(value, ids))
+  defp fill([{:box, value} | rest], id, base, heap),
+    do: fill(rest, id + 1, base, Heap.fill_box(heap, id, relink(value, base)))
 
-  defp relink({:obj, i}, ids), do: elem(ids, i)
+  defp fill([], _id, _base, heap), do: heap
 
-  defp relink({:tup, elements, size}, ids) do
-    items = elements |> Tuple.to_list() |> Enum.map(&relink(&1, ids))
-    {:tup, List.to_tuple(items), size}
+  defp relink_all([item | items], base), do: [relink(item, base) | relink_all(items, base)]
+  defp relink_all([], _base), do: []
+
+  defp relink({:obj, i}, base), do: {:obj, base + i}
+
+  defp relink({:tup, elements, size}, base) do
+    {:tup, List.to_tuple(relink_all(Tuple.to_list(elements), base)), size}
   end
 
-  defp relink({:fn, hash, index, captures}, ids), do: {:fn, hash, index, relink(captures, ids)}
-  defp relink(value, _ids), do: value
+  defp relink({:fn, hash, index, captures}, base), do: {:fn, hash, index, relink(captures, base)}
+  defp relink(value, _base), do: value
 end
