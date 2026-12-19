@@ -21,11 +21,12 @@ defmodule Glebe.Ops do
       for a revoker;
     * or any other term, which is equal only to itself and counts as true.
 
-  Functions that read lists or maps take the heap that holds them. Errors
-  are thrown with `Glebe.Error.raise_error/2`: `arithmetic` for division by
+  Functions that read lists or maps read them from the calling process's
+  heap (see `Glebe.Heap`). Errors are thrown with
+  `Glebe.Error.raise_error/2`: `arithmetic` for division by
   zero or a float too large to represent, and `type` for an operand of the
   wrong kind. `&&` and `||` are not here, because they return one of their
-  operands; `short_circuits?/3` returns which one.
+  operands; `short_circuits?/2` returns which one.
   """
 
   import Glebe.Error, only: [raise_error: 2]
@@ -107,81 +108,81 @@ defmodule Glebe.Ops do
   Arithmetic takes numbers, and `+` also joins two strings. An integer
   result larger than 1,024 bits raises `arithmetic`. An integer and
   a float give a float, and `/` always gives a float. `%` rounds toward
-  negative infinity. `==` and `!=` never raise; see `equal?/4`. Ordering
-  takes two numbers, two strings or two tuples; see `compare/3`.
+  negative infinity. `==` and `!=` never raise; see `equal?/3`. Ordering
+  takes two numbers, two strings or two tuples; see `compare/4`.
   """
-  def binary(:+, a, b, _heap) when is_integer(a) and is_integer(b), do: int(a + b)
-  def binary(:-, a, b, _heap) when is_integer(a) and is_integer(b), do: int(a - b)
-  def binary(:*, a, b, _heap) when is_integer(a) and is_integer(b), do: int(a * b)
-  def binary(:+, a, b, _heap) when is_number(a) and is_number(b), do: arithmetic(fn -> a + b end)
-  def binary(:+, a, b, _heap) when is_binary(a) and is_binary(b), do: a <> b
-  def binary(:+, a, b, heap), do: type_error(:+, "two numbers or two strings", [a, b], heap)
+  def binary(:+, a, b) when is_integer(a) and is_integer(b), do: int(a + b)
+  def binary(:-, a, b) when is_integer(a) and is_integer(b), do: int(a - b)
+  def binary(:*, a, b) when is_integer(a) and is_integer(b), do: int(a * b)
+  def binary(:+, a, b) when is_number(a) and is_number(b), do: arithmetic(fn -> a + b end)
+  def binary(:+, a, b) when is_binary(a) and is_binary(b), do: a <> b
+  def binary(:+, a, b), do: type_error(:+, "two numbers or two strings", [a, b])
 
-  def binary(:-, a, b, heap) do
-    numbers!(:-, a, b, heap)
+  def binary(:-, a, b) do
+    numbers!(:-, a, b)
     arithmetic(fn -> a - b end)
   end
 
-  def binary(:*, a, b, heap) do
-    numbers!(:*, a, b, heap)
+  def binary(:*, a, b) do
+    numbers!(:*, a, b)
     arithmetic(fn -> a * b end)
   end
 
-  def binary(:/, a, b, heap) do
-    numbers!(:/, a, b, heap)
+  def binary(:/, a, b) do
+    numbers!(:/, a, b)
     nonzero!(b)
     arithmetic(fn -> a / b end)
   end
 
-  def binary(:%, a, b, heap) do
-    numbers!(:%, a, b, heap)
+  def binary(:%, a, b) do
+    numbers!(:%, a, b)
     nonzero!(b)
     arithmetic(fn -> modulo(a, b) end)
   end
 
-  def binary(:==, a, b, heap), do: equal?(a, b, heap)
-  def binary(:!=, a, b, heap), do: not equal?(a, b, heap)
-  def binary(:<, a, b, heap), do: compare(:<, a, b, heap) == :lt
-  def binary(:<=, a, b, heap), do: compare(:<=, a, b, heap) != :gt
-  def binary(:>, a, b, heap), do: compare(:>, a, b, heap) == :gt
-  def binary(:>=, a, b, heap), do: compare(:>=, a, b, heap) != :lt
+  def binary(:==, a, b), do: equal?(a, b)
+  def binary(:!=, a, b), do: not equal?(a, b)
+  def binary(:<, a, b), do: compare(:<, a, b) == :lt
+  def binary(:<=, a, b), do: compare(:<=, a, b) != :gt
+  def binary(:>, a, b), do: compare(:>, a, b) == :gt
+  def binary(:>=, a, b), do: compare(:>=, a, b) != :lt
 
   @doc """
   Returns the result of the unary operator `op` on `a`. `:-` takes a
   number. `:!` takes any value and returns whether it counts as false.
   """
-  def unary(:-, a, _heap) when is_number(a), do: -a
-  def unary(:-, a, heap), do: type_error(:-, "a number", [a], heap)
-  def unary(:!, a, heap), do: not truthy?(a, heap)
+  def unary(:-, a) when is_number(a), do: -a
+  def unary(:-, a), do: type_error(:-, "a number", [a])
+  def unary(:!, a), do: not truthy?(a)
 
   @doc """
   Returns whether `value` counts as true in a condition. `false`, `nil`,
   zero, the empty string, and empty tuples, lists, maps and ranges count as
   false; everything else counts as true.
   """
-  def truthy?(value, _heap) when value in [false, nil, ""], do: false
-  def truthy?(value, _heap) when is_number(value), do: value != 0
-  def truthy?({:tup, elements, _}, _heap), do: tuple_size(elements) > 0
-  def truthy?({:bytes, data}, _heap), do: data != ""
-  def truthy?({:range, from, to, true}, _heap), do: from <= to
-  def truthy?({:range, from, to, false}, _heap), do: from < to
+  def truthy?(value) when value in [false, nil, ""], do: false
+  def truthy?(value) when is_number(value), do: value != 0
+  def truthy?({:tup, elements, _}), do: tuple_size(elements) > 0
+  def truthy?({:bytes, data}), do: data != ""
+  def truthy?({:range, from, to, true}), do: from <= to
+  def truthy?({:range, from, to, false}), do: from < to
 
-  def truthy?({:obj, id}, heap) do
-    case Heap.kind(heap, id) do
-      :list -> Heap.list_size(heap, id) > 0
-      :map -> Heap.map_size(heap, id) > 0
+  def truthy?({:obj, id}) do
+    case Heap.kind(id) do
+      :list -> Heap.list_size(id) > 0
+      :map -> Heap.map_size(id) > 0
     end
   end
 
-  def truthy?(_value, _heap), do: true
+  def truthy?(_value), do: true
 
   @doc """
   Returns true when `&&` or `||` returns its left operand `a` without
   evaluating its right one. Otherwise the operator returns its right
   operand.
   """
-  def short_circuits?(:&&, a, heap), do: not truthy?(a, heap)
-  def short_circuits?(:||, a, heap), do: truthy?(a, heap)
+  def short_circuits?(:&&, a), do: not truthy?(a)
+  def short_circuits?(:||, a), do: truthy?(a)
 
   @doc """
   Returns whether `a == b`. Numbers compare by value, so `1 == 1.0`.
@@ -197,29 +198,29 @@ defmodule Glebe.Ops do
   pair of strings of equal length. Comparing numbers, symbols or short
   strings calls it no times.
   """
-  def equal?(a, b, heap, charge \\ nil), do: eq(a, b, heap, nil, charge)
+  def equal?(a, b, charge \\ nil), do: eq(a, b, nil, charge)
 
-  defp eq(a, b, _heap, _seen, _charge) when is_number(a) and is_number(b), do: a == b
+  defp eq(a, b, _seen, _charge) when is_number(a) and is_number(b), do: a == b
 
-  defp eq(a, b, _heap, _seen, charge) when is_binary(a) and is_binary(b) do
+  defp eq(a, b, _seen, charge) when is_binary(a) and is_binary(b) do
     # Erlang compares the sizes first, and only equal sizes compare bytes.
     if byte_size(a) == byte_size(b), do: pay_bytes(charge, byte_size(a))
     a == b
   end
 
-  defp eq({:bytes, a}, {:bytes, b}, _heap, _seen, charge) do
+  defp eq({:bytes, a}, {:bytes, b}, _seen, charge) do
     if byte_size(a) == byte_size(b), do: pay_bytes(charge, byte_size(a))
     a == b
   end
 
-  defp eq({:tup, xs, _}, {:tup, ys, _}, heap, seen, charge) do
+  defp eq({:tup, xs, _}, {:tup, ys, _}, seen, charge) do
     tuple_size(xs) == tuple_size(ys) and
-      all_eq?(Tuple.to_list(xs), Tuple.to_list(ys), heap, seen, charge)
+      all_eq?(Tuple.to_list(xs), Tuple.to_list(ys), seen, charge)
   end
 
-  defp eq({:obj, id}, {:obj, id}, _heap, _seen, _charge), do: true
+  defp eq({:obj, id}, {:obj, id}, _seen, _charge), do: true
 
-  defp eq({:obj, a}, {:obj, b}, heap, seen, charge) do
+  defp eq({:obj, a}, {:obj, b}, seen, charge) do
     # Assume a pair already being compared further up is equal. A
     # difference anywhere else still makes the whole comparison false, and
     # the assumption makes comparing cyclic structures terminate.
@@ -232,19 +233,19 @@ defmodule Glebe.Ops do
     else
       seen = MapSet.put(seen, {a, b})
 
-      case {Heap.kind(heap, a), Heap.kind(heap, b)} do
+      case {Heap.kind(a), Heap.kind(b)} do
         {:list, :list} ->
-          Heap.list_size(heap, a) == Heap.list_size(heap, b) and
-            all_eq?(Heap.list_items(heap, a), Heap.list_items(heap, b), heap, seen, charge)
+          Heap.list_size(a) == Heap.list_size(b) and
+            all_eq?(Heap.list_items(a), Heap.list_items(b), seen, charge)
 
         {:map, :map} ->
-          Heap.map_size(heap, a) == Heap.map_size(heap, b) and
-            Enum.all?(Heap.map_normalized_keys(heap, a), fn norm ->
+          Heap.map_size(a) == Heap.map_size(b) and
+            Enum.all?(Heap.map_normalized_keys(a), fn norm ->
               pay(charge)
-              {:ok, {_, x}} = Heap.map_fetch_normalized(heap, a, norm)
+              {:ok, {_, x}} = Heap.map_fetch_normalized(a, norm)
 
-              case Heap.map_fetch_normalized(heap, b, norm) do
-                {:ok, {_, y}} -> eq(x, y, heap, seen, charge)
+              case Heap.map_fetch_normalized(b, norm) do
+                {:ok, {_, y}} -> eq(x, y, seen, charge)
                 :error -> false
               end
             end)
@@ -255,19 +256,19 @@ defmodule Glebe.Ops do
     end
   end
 
-  defp eq({:fn, _, _, _} = a, {:fn, _, _, _} = b, _heap, _seen, charge), do: same?(a, b, charge)
-  defp eq(a, b, _heap, _seen, _charge), do: a === b
+  defp eq({:fn, _, _, _} = a, {:fn, _, _, _} = b, _seen, charge), do: same?(a, b, charge)
+  defp eq(a, b, _seen, _charge), do: a === b
 
-  defp all_eq?([x | xs], [y | ys], heap, seen, charge) do
+  defp all_eq?([x | xs], [y | ys], seen, charge) do
     pay(charge)
-    eq(x, y, heap, seen, charge) and all_eq?(xs, ys, heap, seen, charge)
+    eq(x, y, seen, charge) and all_eq?(xs, ys, seen, charge)
   end
 
-  defp all_eq?([], [], _heap, _seen, _charge), do: true
+  defp all_eq?([], [], _seen, _charge), do: true
 
   @doc """
   Returns whether `a` and `b` are the same value, as `===` does: `is` for
-  values other than lists and maps. Calls `charge` as `equal?/4` does, for
+  values other than lists and maps. Calls `charge` as `equal?/3` does, for
   each pair of tuple elements and captured values, and for strings.
   """
   def same?(a, b, charge \\ nil)
@@ -311,45 +312,45 @@ defmodule Glebe.Ops do
 
   @doc """
   Returns `:lt`, `:eq` or `:gt`. Raises `type` naming the operator `op`
-  when the values can't be ordered. Calls `charge` as `equal?/4` does.
+  when the values can't be ordered. Calls `charge` as `equal?/3` does.
 
   Numbers order by value. Strings order by code point. Tuples order by
   their first pair of elements that aren't `==`, and a tuple that matches
   the start of a longer one comes first; only that pair needs to be
   orderable. Nothing else can be ordered.
   """
-  def compare(op, a, b, heap, charge \\ nil)
+  def compare(op, a, b, charge \\ nil)
 
-  def compare(op, a, b, heap, _charge) when is_number(a) and is_number(b),
-    do: order(a, b, op, heap)
+  def compare(op, a, b, _charge) when is_number(a) and is_number(b),
+    do: order(a, b, op)
 
   # Erlang compares binaries byte by byte, and UTF-8 byte order is code
   # point order.
-  def compare(op, a, b, heap, charge) when is_binary(a) and is_binary(b) do
+  def compare(op, a, b, charge) when is_binary(a) and is_binary(b) do
     pay_bytes(charge, min(byte_size(a), byte_size(b)))
-    order(a, b, op, heap)
+    order(a, b, op)
   end
 
-  def compare(op, {:tup, xs, _}, {:tup, ys, _}, heap, charge),
-    do: compare_items(op, Tuple.to_list(xs), Tuple.to_list(ys), heap, charge)
+  def compare(op, {:tup, xs, _}, {:tup, ys, _}, charge),
+    do: compare_items(op, Tuple.to_list(xs), Tuple.to_list(ys), charge)
 
-  def compare(op, a, b, heap, _charge) do
-    raise_error(:type, "`#{op}` can't order #{describe(a, heap)} and #{describe(b, heap)}")
+  def compare(op, a, b, _charge) do
+    raise_error(:type, "`#{op}` can't order #{describe(a)} and #{describe(b)}")
   end
 
-  defp compare_items(_op, [], [], _heap, _charge), do: :eq
-  defp compare_items(_op, [], _, _heap, _charge), do: :lt
-  defp compare_items(_op, _, [], _heap, _charge), do: :gt
+  defp compare_items(_op, [], [], _charge), do: :eq
+  defp compare_items(_op, [], _, _charge), do: :lt
+  defp compare_items(_op, _, [], _charge), do: :gt
 
-  defp compare_items(op, [x | xs], [y | ys], heap, charge) do
+  defp compare_items(op, [x | xs], [y | ys], charge) do
     pay(charge)
 
-    if equal?(x, y, heap, charge),
-      do: compare_items(op, xs, ys, heap, charge),
-      else: compare(op, x, y, heap, charge)
+    if equal?(x, y, charge),
+      do: compare_items(op, xs, ys, charge),
+      else: compare(op, x, y, charge)
   end
 
-  defp order(a, b, _op, _heap) do
+  defp order(a, b, _op) do
     cond do
       a < b -> :lt
       a > b -> :gt
@@ -369,48 +370,48 @@ defmodule Glebe.Ops do
     * `:charge` - a function called with the size of each piece of text
       as it is written, before the next piece. Default: none.
   """
-  def show(value, heap, opts \\ []) do
+  def show(value, opts \\ []) do
     state = {0, Keyword.get(opts, :limit, :infinity), Keyword.get(opts, :charge)}
-    {text, _state} = show(value, heap, MapSet.new(), state)
+    {text, _state} = show(value, MapSet.new(), state)
     IO.iodata_to_binary(text)
   end
 
-  defp show(nil, _heap, _seen, state), do: emit("nil", state)
+  defp show(nil, _seen, state), do: emit("nil", state)
 
-  defp show(value, _heap, _seen, state) when is_boolean(value) or is_integer(value),
+  defp show(value, _seen, state) when is_boolean(value) or is_integer(value),
     do: emit(to_string(value), state)
 
-  defp show(value, _heap, _seen, state) when is_float(value),
+  defp show(value, _seen, state) when is_float(value),
     do: emit(Float.to_string(value), state)
 
-  defp show(value, _heap, _seen, state) when is_binary(value),
+  defp show(value, _seen, state) when is_binary(value),
     do: emit(Kernel.inspect(value), state)
 
-  defp show({:sym, name}, _heap, _seen, state), do: emit(":" <> name, state)
+  defp show({:sym, name}, _seen, state), do: emit(":" <> name, state)
 
   # Show at most the first 32 bytes, in hexadecimal.
-  defp show({:bytes, data}, _heap, _seen, state) do
+  defp show({:bytes, data}, _seen, state) do
     shown = binary_part(data, 0, min(byte_size(data), 32))
     more = if byte_size(data) > 32, do: "...", else: ""
     emit("<bytes #{byte_size(data)}: #{Base.encode16(shown, case: :lower)}#{more}>", state)
   end
 
-  defp show({:range, a, b, true}, _heap, _seen, state), do: emit("#{a}..=#{b}", state)
-  defp show({:range, a, b, false}, _heap, _seen, state), do: emit("#{a}..#{b}", state)
+  defp show({:range, a, b, true}, _seen, state), do: emit("#{a}..=#{b}", state)
+  defp show({:range, a, b, false}, _seen, state), do: emit("#{a}..#{b}", state)
 
-  defp show({:tup, {one}, _}, heap, seen, state) do
+  defp show({:tup, {one}, _}, seen, state) do
     {open, state} = emit("(", state)
-    {inner, state} = show(one, heap, seen, state)
+    {inner, state} = show(one, seen, state)
     {close, state} = emit(",)", state)
     {[open, inner, close], state}
   end
 
-  defp show({:tup, elements, _}, heap, seen, state) do
-    show_all(Tuple.to_list(elements), "(", ")", state, &show(&1, heap, seen, &2))
+  defp show({:tup, elements, _}, seen, state) do
+    show_all(Tuple.to_list(elements), "(", ")", state, &show(&1, seen, &2))
   end
 
-  defp show({:obj, id}, heap, seen, state) do
-    kind = Heap.kind(heap, id)
+  defp show({:obj, id}, seen, state) do
+    kind = Heap.kind(id)
 
     cond do
       MapSet.member?(seen, id) and kind == :list ->
@@ -421,23 +422,23 @@ defmodule Glebe.Ops do
 
       kind == :list ->
         seen = MapSet.put(seen, id)
-        show_all(Heap.list_items(heap, id), "[", "]", state, &show(&1, heap, seen, &2))
+        show_all(Heap.list_items(id), "[", "]", state, &show(&1, seen, &2))
 
       true ->
         seen = MapSet.put(seen, id)
 
-        show_all(Heap.map_entries(heap, id), "{", "}", state, fn {k, v}, state ->
-          {key, state} = show(k, heap, seen, state)
+        show_all(Heap.map_entries(id), "{", "}", state, fn {k, v}, state ->
+          {key, state} = show(k, seen, state)
           {colon, state} = emit(": ", state)
-          {value, state} = show(v, heap, seen, state)
+          {value, state} = show(v, seen, state)
           {[key, colon, value], state}
         end)
     end
   end
 
-  defp show({:ref, _, _}, _heap, _seen, state), do: emit("<reference>", state)
-  defp show({:def, _, _}, _heap, _seen, state), do: emit("<actor definition>", state)
-  defp show(_value, _heap, _seen, state), do: emit("<function>", state)
+  defp show({:ref, _, _}, _seen, state), do: emit("<reference>", state)
+  defp show({:def, _, _}, _seen, state), do: emit("<actor definition>", state)
+  defp show(_value, _seen, state), do: emit("<function>", state)
 
   # Writes `items` with `show_item`, between `open` and `close` and
   # separated by commas. Stops visiting items once the limit is reached.
@@ -494,23 +495,23 @@ defmodule Glebe.Ops do
   Returns a short description of the kind of `value`, such as "a number"
   or "a list", for error messages.
   """
-  def describe(value, _heap) when is_number(value), do: "a number"
-  def describe(value, _heap) when is_binary(value), do: "a string"
-  def describe(value, _heap) when is_boolean(value), do: "a boolean"
-  def describe(nil, _heap), do: "nil"
-  def describe({:sym, _}, _heap), do: "a symbol"
-  def describe({:bytes, _}, _heap), do: "bytes"
-  def describe({:tup, _, _}, _heap), do: "a tuple"
-  def describe({:range, _, _, _}, _heap), do: "a range"
-  def describe({:obj, id}, heap), do: "a #{Heap.kind(heap, id)}"
-  def describe({:def, _, _}, _heap), do: "an actor definition"
-  def describe({:ref, _, _}, _heap), do: "a reference"
-  def describe(_value, _heap), do: "a function"
+  def describe(value) when is_number(value), do: "a number"
+  def describe(value) when is_binary(value), do: "a string"
+  def describe(value) when is_boolean(value), do: "a boolean"
+  def describe(nil), do: "nil"
+  def describe({:sym, _}), do: "a symbol"
+  def describe({:bytes, _}), do: "bytes"
+  def describe({:tup, _, _}), do: "a tuple"
+  def describe({:range, _, _, _}), do: "a range"
+  def describe({:obj, id}), do: "a #{Heap.kind(id)}"
+  def describe({:def, _, _}), do: "an actor definition"
+  def describe({:ref, _, _}), do: "a reference"
+  def describe(_value), do: "a function"
 
   # ---------------------------------------------------------------------
 
-  defp numbers!(_op, a, b, _heap) when is_number(a) and is_number(b), do: :ok
-  defp numbers!(op, a, b, heap), do: type_error(op, "numbers", [a, b], heap)
+  defp numbers!(_op, a, b) when is_number(a) and is_number(b), do: :ok
+  defp numbers!(op, a, b), do: type_error(op, "numbers", [a, b])
 
   defp nonzero!(b) when b == 0, do: raise_error(:arithmetic, "division by zero")
   defp nonzero!(_), do: :ok
@@ -542,8 +543,8 @@ defmodule Glebe.Ops do
     ArithmeticError -> raise_error(:arithmetic, "the result is too large to represent")
   end
 
-  defp type_error(op, takes, operands, heap) do
-    got = Enum.map_join(operands, " and ", &describe(&1, heap))
+  defp type_error(op, takes, operands) do
+    got = Enum.map_join(operands, " and ", &describe(&1))
     raise_error(:type, "`#{op}` takes #{takes}, not #{got}")
   end
 end

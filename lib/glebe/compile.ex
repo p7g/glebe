@@ -304,7 +304,7 @@ defmodule Glebe.Compile do
     by_slot slot do
       st do
         value = get_slot()
-        put_slot(Turn.alloc(&Heap.new_box(&1, value)))
+        put_slot(Turn.alloc(Heap.new_box(value)))
         go(next, f)
       end
     end
@@ -773,7 +773,7 @@ defmodule Glebe.Compile do
           st do
             sync(f)
             new = ev(value)
-            put_slot(Turn.alloc(&Heap.new_box(&1, new)))
+            put_slot(Turn.alloc(Heap.new_box(new)))
             go(next, @in_dict)
           end
         end
@@ -812,7 +812,7 @@ defmodule Glebe.Compile do
       by_slot ctx.slots[id] do
         st value do
           sync(f)
-          put_slot(Turn.alloc(&Heap.new_box(&1, value)))
+          put_slot(Turn.alloc(Heap.new_box(value)))
           go(next, @in_dict)
         end
       end
@@ -840,7 +840,7 @@ defmodule Glebe.Compile do
         if boxed?(id, ctx) do
           by_slot ctx.slots[id] do
             st [value | values] do
-              put_slot(Turn.alloc(&Heap.new_box(&1, value)))
+              put_slot(Turn.alloc(Heap.new_box(value)))
               go(then, f, k, values)
             end
           end
@@ -1078,15 +1078,13 @@ defmodule Glebe.Compile do
   def error_value({:glebe_raise, value}), do: value
 
   def error_value({:glebe_error, kind, message}),
-    do: Turn.alloc(&Heap.new_map(&1, [{"kind", Atom.to_string(kind)}, {"message", message}]))
+    do: Turn.alloc(Heap.new_map([{"kind", Atom.to_string(kind)}, {"message", message}]))
 
   def check_error!({:obj, id} = error) do
-    heap = Turn.heap()
-
-    if Heap.kind(heap, id) != :map or not is_binary(fetch(heap, id, "kind")) do
+    if Heap.kind(id) != :map or not is_binary(fetch(id, "kind")) do
       raise_error(
         :type,
-        ~s(raise takes a map with a "kind" string, not #{Ops.show(error, heap, limit: 200)})
+        ~s(raise takes a map with a "kind" string, not #{Ops.show(error, limit: 200)})
       )
     end
   end
@@ -1094,12 +1092,12 @@ defmodule Glebe.Compile do
   def check_error!(error) do
     raise_error(
       :type,
-      ~s(raise takes a map with a "kind" string, not #{Ops.describe(error, Turn.heap())})
+      ~s(raise takes a map with a "kind" string, not #{Ops.describe(error)})
     )
   end
 
-  defp fetch(heap, id, key) do
-    case Heap.map_fetch(heap, id, key) do
+  defp fetch(id, key) do
+    case Heap.map_fetch(id, key) do
       {:ok, value} -> value
       :error -> nil
     end
@@ -1109,11 +1107,9 @@ defmodule Glebe.Compile do
   # keys as they were when the loop started, a tuple's elements, or
   # `{from, last}` for a range's integers.
   def iteration({:obj, id}) do
-    heap = Turn.heap()
-
-    case Heap.kind(heap, id) do
-      :list -> Heap.list_items(heap, id)
-      :map -> heap |> Heap.map_entries(id) |> Enum.map(&elem(&1, 0))
+    case Heap.kind(id) do
+      :list -> Heap.list_items(id)
+      :map -> id |> Heap.map_entries() |> Enum.map(&elem(&1, 0))
     end
   end
 
@@ -1124,21 +1120,19 @@ defmodule Glebe.Compile do
   def iteration(value) do
     raise_error(
       :type,
-      "for takes a list, map, tuple or range, not #{Ops.describe(value, Turn.heap())}"
+      "for takes a list, map, tuple or range, not #{Ops.describe(value)}"
     )
   end
 
   def elements({:tup, elements, _}), do: Tuple.to_list(elements)
 
   def elements({:obj, id} = value) do
-    heap = Turn.heap()
-
-    if Heap.kind(heap, id) == :list,
-      do: Heap.list_items(heap, id),
-      else: raise_error(:type, "can't unpack #{Ops.describe(value, heap)}")
+    if Heap.kind(id) == :list,
+      do: Heap.list_items(id),
+      else: raise_error(:type, "can't unpack #{Ops.describe(value)}")
   end
 
-  def elements(value), do: raise_error(:type, "can't unpack #{Ops.describe(value, Turn.heap())}")
+  def elements(value), do: raise_error(:type, "can't unpack #{Ops.describe(value)}")
 
   # ---------------------------------------------------------------------
   # Assignment
@@ -1155,9 +1149,9 @@ defmodule Glebe.Compile do
   # Returns the function that an assignment operator other than `=`
   # applies to the current value and the assigned one.
   defp combine(:"+="), do: &add/2
-  defp combine(:"-="), do: fn a, b -> Ops.binary(:-, a, b, Turn.heap()) end
-  defp combine(:"*="), do: fn a, b -> Ops.binary(:*, a, b, Turn.heap()) end
-  defp combine(:"/="), do: fn a, b -> Ops.binary(:/, a, b, Turn.heap()) end
+  defp combine(:"-="), do: fn a, b -> Ops.binary(:-, a, b) end
+  defp combine(:"*="), do: fn a, b -> Ops.binary(:*, a, b) end
+  defp combine(:"/="), do: fn a, b -> Ops.binary(:/, a, b) end
 
   # Returns the binary operator an assignment operator applies.
   defp operator(:"+="), do: :+
@@ -1174,7 +1168,7 @@ defmodule Glebe.Compile do
     a <> b
   end
 
-  def add(a, b), do: Ops.binary(:+, a, b, Turn.heap())
+  def add(a, b), do: Ops.binary(:+, a, b)
 
   # Returns whether `a is b`: the same object for lists and maps, and the
   # same value for anything else.
@@ -1199,7 +1193,7 @@ defmodule Glebe.Compile do
   def set(container, _key, _value), do: not_indexable(container)
 
   defp not_indexable(value),
-    do: raise_error(:type, "#{Ops.describe(value, Turn.heap())} can't be indexed")
+    do: raise_error(:type, "#{Ops.describe(value)} can't be indexed")
 
   # ---------------------------------------------------------------------
   # Expressions
@@ -1280,7 +1274,7 @@ defmodule Glebe.Compile do
 
     ex do
       values = ev_all(items)
-      Turn.alloc(&Heap.new_list(&1, values))
+      Turn.alloc(Heap.new_list(values))
     end
   end
 
@@ -1290,7 +1284,7 @@ defmodule Glebe.Compile do
 
     ex do
       values = parts |> ev_all() |> Enum.chunk_every(2) |> Enum.map(&List.to_tuple/1)
-      Turn.alloc(fn heap -> Heap.new_map(heap, values, &Cost.charge_key/1) end)
+      Turn.alloc(Heap.new_map(values, &Cost.charge_key/1))
     end
   end
 
@@ -1357,8 +1351,7 @@ defmodule Glebe.Compile do
       binary operand(left, ctx), operand(right, ctx) do
         if is_number(a) and is_number(b),
           do: unquote(op)(a, b),
-          else:
-            Ops.compare(unquote(op), a, b, Turn.heap(), &Cost.charge_compare/1) in unquote(accept)
+          else: Ops.compare(unquote(op), a, b, &Cost.charge_compare/1) in unquote(accept)
       end
     end
   end
@@ -1373,7 +1366,7 @@ defmodule Glebe.Compile do
     binary operand(left, ctx), operand(right, ctx) do
       if is_integer(a) and is_integer(b),
         do: small(a - b),
-        else: Ops.binary(:-, a, b, Turn.heap())
+        else: Ops.binary(:-, a, b)
     end
   end
 
@@ -1381,7 +1374,7 @@ defmodule Glebe.Compile do
     binary operand(left, ctx), operand(right, ctx) do
       if is_integer(a) and is_integer(b),
         do: small(a * b),
-        else: Ops.binary(:*, a, b, Turn.heap())
+        else: Ops.binary(:*, a, b)
     end
   end
 
@@ -1391,19 +1384,19 @@ defmodule Glebe.Compile do
     binary operand(left, ctx), operand(right, ctx) do
       if is_integer(a) and is_integer(b) and b != 0,
         do: Integer.mod(a, b),
-        else: Ops.binary(:%, a, b, Turn.heap())
+        else: Ops.binary(:%, a, b)
     end
   end
 
   defp expr({:binop, _, op, left, right}, ctx) do
     binary operand(left, ctx), operand(right, ctx) do
-      Ops.binary(op, a, b, Turn.heap())
+      Ops.binary(op, a, b)
     end
   end
 
   defp expr({:unop, _, op, operand}, ctx) do
     unary operand(operand, ctx) do
-      Ops.unary(op, a, Turn.heap())
+      Ops.unary(op, a)
     end
   end
 
@@ -1516,7 +1509,7 @@ defmodule Glebe.Compile do
   defp small(n), do: n
 
   def equal?(a, b) when is_number(a) and is_number(b), do: a == b
-  def equal?(a, b), do: Ops.equal?(a, b, Turn.heap(), &Cost.charge_compare/1)
+  def equal?(a, b), do: Ops.equal?(a, b, &Cost.charge_compare/1)
 
   # Returns the value of `node` when it is a literal or symbol that is `==`
   # only to the same Erlang term, or a number, which is `==` to the numbers
@@ -1566,7 +1559,7 @@ defmodule Glebe.Compile do
   def truthy?(true), do: true
   def truthy?(false), do: false
   def truthy?(nil), do: false
-  def truthy?(value), do: Ops.truthy?(value, Turn.heap())
+  def truthy?(value), do: Ops.truthy?(value)
 
   # ---------------------------------------------------------------------
   # Expressions without a cost
@@ -1832,7 +1825,7 @@ defmodule Glebe.Compile do
   defp quick_set(_container, _key, _value), do: @slow
 
   defp quick_push({:obj, id}, value) when is_leaf(value) and value != @slow do
-    case Heap.push(id, value) do
+    case Heap.list_push(id, value) do
       :error -> @slow
       _ -> :ok
     end

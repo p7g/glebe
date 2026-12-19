@@ -85,7 +85,7 @@ defmodule Glebe.ErrorsTest do
     {:ok, nil} = Runtime.call(rt, sender, {:send_and_exit, target})
     assert ended?(sender.pid)
 
-    {nil_packed, _} = Value.pack(nil, Glebe.Heap.new(), 10)
+    {nil_packed, _} = Value.pack(nil, 10)
     send(reply_to, {:glebe_reply, reply_to, {:ok, nil_packed}})
 
     assert_receive {:glebe_event, %{reason: :sender_ended, actor: ^target, message: {:fail, 1}}}

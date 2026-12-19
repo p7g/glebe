@@ -31,9 +31,9 @@ defmodule Glebe.Compile.Rt do
     :erlang.get(@left)
   end
 
-  def truthy(value), do: Ops.truthy?(value, nil)
-  def binary(op, a, b), do: Ops.binary(op, a, b, Turn.heap())
-  def unary(op, a), do: Ops.unary(op, a, Turn.heap())
+  def truthy(value), do: Ops.truthy?(value)
+  def binary(op, a, b), do: Ops.binary(op, a, b)
+  def unary(op, a), do: Ops.unary(op, a)
 
   def equal(a, b), do: Compile.equal?(a, b)
   def not_equal(a, b), do: not Compile.equal?(a, b)
@@ -42,25 +42,24 @@ defmodule Glebe.Compile.Rt do
     def compare(unquote(op), a, b) do
       if is_number(a) and is_number(b),
         do: unquote(op)(a, b),
-        else:
-          Ops.compare(unquote(op), a, b, Turn.heap(), &Cost.charge_compare/1) in unquote(accept)
+        else: Ops.compare(unquote(op), a, b, &Cost.charge_compare/1) in unquote(accept)
     end
   end
 
-  def sub(a, b), do: Ops.binary(:-, a, b, Turn.heap())
-  def mul(a, b), do: Ops.binary(:*, a, b, Turn.heap())
-  def mod(a, b), do: Ops.binary(:%, a, b, Turn.heap())
+  def sub(a, b), do: Ops.binary(:-, a, b)
+  def mul(a, b), do: Ops.binary(:*, a, b)
+  def mod(a, b), do: Ops.binary(:%, a, b)
 
-  def new_box(value), do: Turn.alloc(&Heap.new_box(&1, value))
-  def box_get({:obj, id}), do: Heap.box_get(nil, id)
+  def new_box(value), do: Turn.alloc(Heap.new_box(value))
+  def box_get({:obj, id}), do: Heap.box_get(id)
 
   def box_set({:obj, id}, value) do
-    Turn.put_heap(Heap.box_set(Turn.heap(), id, value))
+    if Heap.box_set(id, value), do: Turn.charge_stored()
     value
   end
 
-  def new_list(items), do: Turn.alloc(&Heap.new_list(&1, items))
-  def new_map(pairs), do: Turn.alloc(&Heap.new_map(&1, pairs, fn n -> Cost.charge_key(n) end))
+  def new_list(items), do: Turn.alloc(Heap.new_list(items))
+  def new_map(pairs), do: Turn.alloc(Heap.new_map(pairs, fn n -> Cost.charge_key(n) end))
 
   def range(a, b, inclusive?) when is_integer(a) and is_integer(b), do: {:range, a, b, inclusive?}
   def range(_a, _b, _inclusive?), do: raise_error(:type, "a range's ends must be integers")
@@ -161,7 +160,7 @@ defmodule Glebe.Compile.Rt do
 
   @doc "Appends `value` to `list` and returns nil, or returns the slow atom."
   def fast_push({:obj, id}, value) when is_leaf(value) do
-    case Heap.push(id, value) do
+    case Heap.list_push(id, value) do
       :error -> @slow
       _ -> nil
     end

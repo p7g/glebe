@@ -11,7 +11,7 @@ defmodule Glebe.Code do
   """
 
   import Glebe.Error, only: [raise_error: 2]
-  alias Glebe.{Ops, Syntax, Turn}
+  alias Glebe.{Ops, Syntax}
 
   defmodule Entry do
     @moduledoc """
@@ -370,7 +370,7 @@ defmodule Glebe.Code do
   end
 
   def apply_value(value, _args),
-    do: raise_error(:type, "#{Ops.describe(value, Turn.heap())} can't be called")
+    do: raise_error(:type, "#{Ops.describe(value)} can't be called")
 
   @doc """
   Returns a function from an argument list of `arity` values to the result

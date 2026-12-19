@@ -47,17 +47,17 @@ form = URI.encode_www_form(binary_part(text, 0, 8000)) |> binary_part(0, 8192)
 source = File.read!(Path.join(__DIR__, "core.glebe"))
 {:ok, %{"main" => module}} = Glebe.load(%{"main" => source}, opts)
 index = Map.fetch!(module.functions, name)
-{args, heap} = Enum.map_reduce(args, Heap.new(), &Value.from_elixir/2)
+args = Enum.map(args, &Value.from_elixir/1)
 
 run = fn ->
   Heap.scratch(fn ->
-    Turn.run(heap, {}, 1_000_000_000_000, fn -> Code.call(module.hash, index, args) end)
+    Turn.run({}, 1_000_000_000_000, fn -> Code.call(module.hash, index, args) end)
   end)
 end
 
 run.()
 {:reductions, before} = Process.info(self(), :reductions)
-{us, {:ok, _, _, _, fuel}} = :timer.tc(run)
+{us, {:ok, _, _, fuel}} = :timer.tc(run)
 {:reductions, later} = Process.info(self(), :reductions)
 
 Mix.ensure_application!(:tools)

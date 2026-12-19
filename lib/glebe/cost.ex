@@ -133,7 +133,7 @@ defmodule Glebe.Cost do
     "revocable" => 3600,
     "narrow" => 3600,
     # Per value of a message, its on_error or a call's result, as
-    # Glebe.Value.pack/4 counts them, including copying it into the
+    # Glebe.Value.pack/3 counts them, including copying it into the
     # receiver's heap.
     "message" => 4700,
     # Per byte of the source: parsing, checking and compiling it, without
@@ -169,7 +169,7 @@ defmodule Glebe.Cost do
 
   @doc """
   Charges the running turn for comparing `units` pairs. Pass it as the
-  `charge` of `Glebe.Ops.equal?/4`, `Glebe.Ops.compare/5` and
+  `charge` of `Glebe.Ops.equal?/3`, `Glebe.Ops.compare/4` and
   `Glebe.Ops.same?/3`.
   """
   def charge_compare(units), do: Turn.charge(units * @compare_fuel)

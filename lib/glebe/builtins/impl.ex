@@ -76,7 +76,7 @@ defmodule Glebe.Builtins.Impl do
 
   @doc false
   def list_push({:obj, id} = l, v) do
-    case Heap.push(id, v) do
+    case Heap.list_push(id, v) do
       false ->
         nil
 
@@ -92,14 +92,14 @@ defmodule Glebe.Builtins.Impl do
   def list_push(l, _v), do: type_error("List.push", "a list", l)
 
   @doc false
-  def list_len(l), do: Heap.list_size(Turn.heap(), list!(l, "List.len"))
+  def list_len(l), do: Heap.list_size(list!(l, "List.len"))
 
   @doc false
   def list_pop(l), do: list("pop", [l])
 
   @doc false
   def map_get(m, k, default) do
-    case Heap.map_fetch(Turn.heap(), map!(m, "Map.get"), k, &Cost.charge_key/1) do
+    case Heap.map_fetch(map!(m, "Map.get"), k, &Cost.charge_key/1) do
       {:ok, v} -> v
       :error -> default
     end
@@ -107,7 +107,7 @@ defmodule Glebe.Builtins.Impl do
 
   @doc false
   def map_has(m, k),
-    do: Heap.map_fetch(Turn.heap(), map!(m, "Map.has"), k, &Cost.charge_key/1) != :error
+    do: Heap.map_fetch(map!(m, "Map.has"), k, &Cost.charge_key/1) != :error
 
   @doc false
   def string_len(s), do: String.length(str(s, "String.len"))
@@ -150,9 +150,9 @@ defmodule Glebe.Builtins.Impl do
     do: raise_error(:type, "bindings must be called by name, not through a variable")
 
   defp global("type", [v]), do: type(v)
-  defp global("inspect", [v]), do: Ops.show(v, Turn.heap(), charge: &Cost.charge("inspect", &1))
+  defp global("inspect", [v]), do: Ops.show(v, charge: &Cost.charge("inspect", &1))
   defp global("string", [v]) when is_binary(v), do: v
-  defp global("string", [v]), do: Ops.show(v, Turn.heap(), charge: &Cost.charge("string", &1))
+  defp global("string", [v]), do: Ops.show(v, charge: &Cost.charge("string", &1))
   defp global("copy", [v]), do: copy(v)
   defp global("min", [a, b]), do: if(compare(:min, b, a) == :lt, do: b, else: a)
   defp global("max", [a, b]), do: if(compare(:max, b, a) == :gt, do: b, else: a)
@@ -173,7 +173,7 @@ defmodule Glebe.Builtins.Impl do
 
     case Integer.parse(v) do
       {n, ""} -> if Ops.int_fits?(n), do: n, else: too_large()
-      _ -> raise_error(:type, "#{Ops.show(v, Turn.heap(), limit: 200)} isn't an integer")
+      _ -> raise_error(:type, "#{Ops.show(v, limit: 200)} isn't an integer")
     end
   end
 
@@ -203,7 +203,7 @@ defmodule Glebe.Builtins.Impl do
   defp type({:tup, _, _}), do: "tuple"
   defp type({:bytes, _}), do: "bytes"
   defp type({:range, _, _, _}), do: "range"
-  defp type({:obj, id}), do: Atom.to_string(Heap.kind(Turn.heap(), id))
+  defp type({:obj, id}), do: Atom.to_string(Heap.kind(id))
   defp type({:def, _, _}), do: "definition"
   defp type({:ref, _, _}), do: "reference"
   defp type(_), do: "function"
@@ -217,28 +217,26 @@ defmodule Glebe.Builtins.Impl do
   defp copy({:obj, id}, seen) when is_map_key(seen, id), do: {seen[id], seen}
 
   defp copy({:obj, id}, seen) do
-    heap = Turn.heap()
-
     # Allocate the copy before copying the elements, so a cycle back to
     # this object finds it in `seen`.
-    case Heap.kind(heap, id) do
+    case Heap.kind(id) do
       :list ->
-        items = Heap.list_items(heap, id)
+        items = Heap.list_items(id)
         Cost.charge("copy", length(items))
-        {:obj, new} = list = Turn.alloc(&Heap.new_list(&1, []))
+        {:obj, new} = list = Turn.alloc(Heap.new_list([]))
         {items, seen} = Enum.map_reduce(items, Map.put(seen, id, list), &copy/2)
         replace(new, items)
         {list, seen}
 
       :map ->
-        entries = Heap.map_entries(heap, id)
+        entries = Heap.map_entries(id)
         Cost.charge("copy", length(entries))
-        {:obj, new} = map = Turn.alloc(&Heap.new_map(&1, []))
+        {:obj, new} = map = Turn.alloc(Heap.new_map([]))
 
         seen =
           Enum.reduce(entries, Map.put(seen, id, map), fn {k, v}, seen ->
             {v, seen} = copy(v, seen)
-            Turn.put_heap(Heap.map_put(Turn.heap(), new, k, v, &Cost.charge_key/1))
+            if Heap.map_put(new, k, v, &Cost.charge_key/1), do: Turn.charge_stored()
             seen
           end)
 
@@ -258,22 +256,19 @@ defmodule Glebe.Builtins.Impl do
   # List
 
   defp list("push", [l, v]) do
-    id = list!(l, "List.push")
-    Turn.put_heap(Heap.list_push(Turn.heap(), id, v))
+    if Heap.list_push(list!(l, "List.push"), v), do: Turn.charge_stored()
     nil
   end
 
   defp list("pop", [l]) do
     id = list!(l, "List.pop")
-    if Heap.list_size(Turn.heap(), id) == 0, do: raise_error(:index, "List.pop on an empty list")
-    {last, heap} = Heap.list_pop(Turn.heap(), id)
-    Turn.put_heap(heap)
-    last
+    if Heap.list_size(id) == 0, do: raise_error(:index, "List.pop on an empty list")
+    Heap.list_pop(id)
   end
 
   defp list("insert", [l, i, v]) do
     id = list!(l, "List.insert")
-    items = Heap.list_items(Turn.heap(), id)
+    items = Heap.list_items(id)
     Cost.charge("List.insert", length(items))
     n = length(items)
 
@@ -285,7 +280,7 @@ defmodule Glebe.Builtins.Impl do
 
   defp list("remove_at", [l, i]) do
     id = list!(l, "List.remove_at")
-    items = Heap.list_items(Turn.heap(), id)
+    items = Heap.list_items(id)
     Cost.charge("List.remove_at", length(items))
     pos = Heap.index!(i, length(items), "list")
     {removed, rest} = List.pop_at(items, pos)
@@ -293,17 +288,17 @@ defmodule Glebe.Builtins.Impl do
     removed
   end
 
-  defp list("len", [l]), do: Heap.list_size(Turn.heap(), list!(l, "List.len"))
-  defp list("is_empty", [l]), do: Heap.list_size(Turn.heap(), list!(l, "List.is_empty")) == 0
+  defp list("len", [l]), do: Heap.list_size(list!(l, "List.len"))
+  defp list("is_empty", [l]), do: Heap.list_size(list!(l, "List.is_empty")) == 0
 
   defp list("first", [l]) do
     id = list!(l, "List.first")
-    if Heap.list_size(Turn.heap(), id) == 0, do: nil, else: Heap.list_get(Turn.heap(), id, 0)
+    if Heap.list_size(id) == 0, do: nil, else: Heap.list_get(id, 0)
   end
 
   defp list("last", [l]) do
     id = list!(l, "List.last")
-    if Heap.list_size(Turn.heap(), id) == 0, do: nil, else: Heap.list_get(Turn.heap(), id, -1)
+    if Heap.list_size(id) == 0, do: nil, else: Heap.list_get(id, -1)
   end
 
   defp list("contains", [l, v]), do: Enum.any?(charged_items(l, "List.contains"), &equal?(&1, v))
@@ -314,9 +309,8 @@ defmodule Glebe.Builtins.Impl do
   defp list("sort", [l]) do
     items = items(l, "List.sort")
     Cost.charge("List.sort", comparisons(items))
-    heap = Turn.heap()
     charge = &Cost.charge_compare/1
-    new_list(Enum.sort(items, fn a, b -> Ops.compare(:sort, a, b, heap, charge) != :gt end))
+    new_list(Enum.sort(items, fn a, b -> Ops.compare(:sort, a, b, charge) != :gt end))
   end
 
   defp list("sort", [l, key]) do
@@ -324,11 +318,10 @@ defmodule Glebe.Builtins.Impl do
     Cost.charge("List.sort", comparisons(items))
     key = Code.callable(key, 1)
     keyed = Enum.map(items, fn item -> {key.([item]), item} end)
-    heap = Turn.heap()
     charge = &Cost.charge_compare/1
 
     keyed
-    |> Enum.sort(fn {a, _}, {b, _} -> Ops.compare(:sort, a, b, heap, charge) != :gt end)
+    |> Enum.sort(fn {a, _}, {b, _} -> Ops.compare(:sort, a, b, charge) != :gt end)
     |> Enum.map(&elem(&1, 1))
     |> new_list()
   end
@@ -422,8 +415,7 @@ defmodule Glebe.Builtins.Impl do
   end
 
   defp list("sum", [l]) do
-    heap = Turn.heap()
-    Enum.reduce(charged_items(l, "List.sum"), 0, &Ops.binary(:+, &2, &1, heap))
+    Enum.reduce(charged_items(l, "List.sum"), 0, &Ops.binary(:+, &2, &1))
   end
 
   defp list("enumerate", [l]) do
@@ -441,17 +433,17 @@ defmodule Glebe.Builtins.Impl do
   defp map("get", [m, k]), do: map("get", [m, k, nil])
 
   defp map("get", [m, k, default]) do
-    case Heap.map_fetch(Turn.heap(), map!(m, "Map.get"), k, &Cost.charge_key/1) do
+    case Heap.map_fetch(map!(m, "Map.get"), k, &Cost.charge_key/1) do
       {:ok, v} -> v
       :error -> default
     end
   end
 
   defp map("has", [m, k]),
-    do: Heap.map_fetch(Turn.heap(), map!(m, "Map.has"), k, &Cost.charge_key/1) != :error
+    do: Heap.map_fetch(map!(m, "Map.has"), k, &Cost.charge_key/1) != :error
 
   defp map("delete", [m, k]) do
-    Turn.put_heap(Heap.map_delete(Turn.heap(), map!(m, "Map.delete"), k, &Cost.charge_key/1))
+    Heap.map_delete(map!(m, "Map.delete"), k, &Cost.charge_key/1)
     nil
   end
 
@@ -461,12 +453,12 @@ defmodule Glebe.Builtins.Impl do
   defp map("items", [m]),
     do: new_list(Enum.map(entries(m, "Map.items"), fn {k, v} -> Ops.tuple_of({k, v}) end))
 
-  defp map("len", [m]), do: Heap.map_size(Turn.heap(), map!(m, "Map.len"))
-  defp map("is_empty", [m]), do: Heap.map_size(Turn.heap(), map!(m, "Map.is_empty")) == 0
+  defp map("len", [m]), do: Heap.map_size(map!(m, "Map.len"))
+  defp map("is_empty", [m]), do: Heap.map_size(map!(m, "Map.is_empty")) == 0
 
   defp map("merge", [a, b]) do
     pairs = entries(a, "Map.merge") ++ entries(b, "Map.merge")
-    Turn.alloc(fn heap -> Heap.new_map(heap, pairs, &Cost.charge_key/1) end)
+    Turn.alloc(Heap.new_map(pairs, &Cost.charge_key/1))
   end
 
   defp map("from_items", [items]) do
@@ -484,7 +476,7 @@ defmodule Glebe.Builtins.Impl do
         _ -> raise_error(:type, "Map.from_items takes a list or tuple of (key, value) pairs")
       end)
 
-    Turn.alloc(fn heap -> Heap.new_map(heap, pairs, &Cost.charge_key/1) end)
+    Turn.alloc(Heap.new_map(pairs, &Cost.charge_key/1))
   end
 
   # ---------------------------------------------------------------------
@@ -608,16 +600,19 @@ defmodule Glebe.Builtins.Impl do
     type_error("slice", "integer positions", bad)
   end
 
-  defp replace(id, items), do: Turn.put_heap(Heap.list_replace(Turn.heap(), id, items))
+  defp replace(id, items) do
+    if Heap.list_replace(id, items), do: Turn.charge_stored()
+    :ok
+  end
 
-  defp truthy?(v), do: Ops.truthy?(v, Turn.heap())
-  defp equal?(a, b), do: Ops.equal?(a, b, Turn.heap(), &Cost.charge_compare/1)
-  defp compare(op, a, b), do: Ops.compare(op, a, b, Turn.heap(), &Cost.charge_compare/1)
+  defp truthy?(v), do: Ops.truthy?(v)
+  defp equal?(a, b), do: Ops.equal?(a, b, &Cost.charge_compare/1)
+  defp compare(op, a, b), do: Ops.compare(op, a, b, &Cost.charge_compare/1)
 
-  defp new_list(items), do: Turn.alloc(&Heap.new_list(&1, items))
+  defp new_list(items), do: Turn.alloc(Heap.new_list(items))
 
   # Returns the elements of the list `l`, without charging.
-  defp items(l, name), do: Heap.list_items(Turn.heap(), list!(l, name))
+  defp items(l, name), do: Heap.list_items(list!(l, name))
 
   # Returns the elements of the list `l`, and charges `name`'s price for
   # each.
@@ -630,7 +625,7 @@ defmodule Glebe.Builtins.Impl do
   # Returns the entries of the map `m`, and charges `name`'s price for
   # each.
   defp entries(m, name) do
-    entries = Heap.map_entries(Turn.heap(), map!(m, name))
+    entries = Heap.map_entries(map!(m, name))
     Cost.charge(name, length(entries))
     entries
   end
@@ -650,13 +645,13 @@ defmodule Glebe.Builtins.Impl do
   end
 
   defp list!({:obj, id} = v, name) do
-    if Heap.kind(Turn.heap(), id) == :list, do: id, else: type_error(name, "a list", v)
+    if Heap.kind(id) == :list, do: id, else: type_error(name, "a list", v)
   end
 
   defp list!(v, name), do: type_error(name, "a list", v)
 
   defp map!({:obj, id} = v, name) do
-    if Heap.kind(Turn.heap(), id) == :map, do: id, else: type_error(name, "a map", v)
+    if Heap.kind(id) == :map, do: id, else: type_error(name, "a map", v)
   end
 
   defp map!(v, name), do: type_error(name, "a map", v)
@@ -668,5 +663,5 @@ defmodule Glebe.Builtins.Impl do
   defp string!(v, name), do: type_error(name, "a string", v)
 
   defp type_error(name, takes, got),
-    do: raise_error(:type, "#{name} takes #{takes}, not #{Ops.describe(got, Turn.heap())}")
+    do: raise_error(:type, "#{name} takes #{takes}, not #{Ops.describe(got)}")
 end

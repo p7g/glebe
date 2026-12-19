@@ -27,7 +27,7 @@ defmodule HeapPaths do
       {:list, array, pushed, s} ->
         case :erlang.get(@stamp) do
           ^s -> :erlang.put(id, {:list, array, [i | pushed], s})
-          _ -> Turn.put_heap(Heap.list_push(Turn.heap(), id, i))
+          _ -> Heap.list_push(id, i)
         end
     end
 
@@ -52,7 +52,7 @@ defmodule HeapPaths do
       {:list, array, [], s} ->
         case :erlang.get(@stamp) do
           ^s -> :erlang.put(id, {:list, :array.set(i, i, array), [], s})
-          _ -> Turn.put_heap(Heap.list_set(Turn.heap(), id, i, i))
+          _ -> Heap.list_set(id, i, i)
         end
     end
 
@@ -104,11 +104,11 @@ defmodule HeapPaths do
                 :erlang.put(id, {:map, %{entries | key => {first, i, order}}, next, s})
 
               _ ->
-                Turn.put_heap(Heap.map_put(Turn.heap(), id, key, i, nil))
+                Heap.map_put(id, key, i, nil)
             end
 
           _ ->
-            Turn.put_heap(Heap.map_put(Turn.heap(), id, key, i, nil))
+            Heap.map_put(id, key, i, nil)
         end
     end
 
@@ -129,8 +129,8 @@ defmodule HeapPaths do
       best =
         Enum.min(
           for _ <- 1..5 do
-            {:ok, us, _heap, _fields, _used} =
-              Turn.run(Heap.new(), {}, 1_000_000_000, fn ->
+            {:ok, us, _fields, _used} =
+              Turn.run({}, 1_000_000_000, fn ->
                 :erlang.put(@count, 0)
                 :erlang.put(:glebe_bench_log, [])
                 state = setup.()
@@ -150,8 +150,8 @@ defmodule HeapPaths do
     end
   end
 
-  def new_list(items), do: Turn.alloc(&Heap.new_list(&1, items))
-  def new_map(pairs), do: Turn.alloc(&Heap.new_map(&1, pairs))
+  def new_list(items), do: Turn.alloc(Heap.new_list(items))
+  def new_map(pairs), do: Turn.alloc(Heap.new_map(pairs))
 end
 
 rows = [

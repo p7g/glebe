@@ -155,8 +155,7 @@ defmodule Glebe.CallTest do
   defp kind({:error, %{"kind" => kind}}), do: kind
 
   defp packed(term) do
-    {value, heap} = Glebe.Value.from_elixir(term, Glebe.Heap.new())
-    {packed, _count} = Glebe.Value.pack(value, heap, 100_000)
+    {packed, _count} = term |> Glebe.Value.from_elixir() |> Glebe.Value.pack(100_000)
     packed
   end
 
@@ -215,7 +214,7 @@ defmodule Glebe.CallTest do
           receive do
             {:glebe_call, reply_to, _msg, _deadline, _gates} ->
               Process.sleep(300)
-              {packed, _} = Glebe.Value.pack("late", Glebe.Heap.new(), 100_000)
+              {packed, _} = Glebe.Value.pack("late", 100_000)
               send(reply_to, {:glebe_reply, reply_to, {:ok, packed}})
               send(test, :replied)
           end

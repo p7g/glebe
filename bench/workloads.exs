@@ -42,17 +42,17 @@ defmodule Work do
   # term when `result?` is true.
   def runner(module, name, args, result? \\ false) do
     index = Map.fetch!(module.functions, name)
-    {args, heap} = Enum.map_reduce(args, Heap.new(), &Value.from_elixir/2)
+    args = Enum.map(args, &Value.from_elixir/1)
 
     fn ->
       Heap.scratch(fn ->
         {:reductions, before} = Process.info(self(), :reductions)
 
-        {:ok, value, heap, _, fuel} =
-          Turn.run(heap, {}, 1_000_000_000_000, fn -> Code.call(module.hash, index, args) end)
+        {:ok, value, _, fuel} =
+          Turn.run({}, 1_000_000_000_000, fn -> Code.call(module.hash, index, args) end)
 
         {:reductions, later} = Process.info(self(), :reductions)
-        {fuel, later - before, if(result?, do: Value.to_elixir(value, heap))}
+        {fuel, later - before, if(result?, do: Value.to_elixir(value))}
       end)
     end
   end

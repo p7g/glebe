@@ -1,7 +1,7 @@
 defmodule Glebe.DeadlineTest do
   use ExUnit.Case, async: true
 
-  alias Glebe.{Actor, Heap, Value}
+  alias Glebe.{Actor, Value}
 
   @source """
   actor Node {
@@ -92,7 +92,7 @@ defmodule Glebe.DeadlineTest do
 
             if delay != :never do
               Process.sleep(delay)
-              {packed, _} = Value.pack("late", Heap.new(), 100_000)
+              {packed, _} = Value.pack("late", 100_000)
               send(reply_to, {:glebe_reply, reply_to, {:ok, packed}})
             end
 

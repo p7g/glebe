@@ -33,9 +33,9 @@ defmodule Bench do
     # process's heap and the next run would trace or copy them.
     fn ->
       Heap.scratch(fn ->
-        {:ok, _, _, _, fuel} =
-          Turn.run(Heap.new(), {}, 1_000_000_000_000, fn ->
-            args = Enum.map(args, fn a -> Turn.alloc(&Glebe.Value.from_elixir(a, &1)) end)
+        {:ok, _, _, fuel} =
+          Turn.run({}, 1_000_000_000_000, fn ->
+            args = Enum.map(args, fn a -> Turn.alloc(Glebe.Value.from_elixir(a)) end)
             Code.call(module.hash, index, args)
           end)
 
@@ -44,15 +44,15 @@ defmodule Bench do
     end
   end
 
-  # Returns a function like `runner/3`'s, but converts `args` into a heap
-  # before it's called, so their conversion isn't timed.
+  # Returns a function like `runner/3`'s, but converts `args` to Glebe
+  # values before it's called, so their conversion isn't timed.
   def prepared(module, name, args) do
     index = Map.fetch!(module.functions, name)
-    {args, heap} = Enum.map_reduce(args, Heap.new(), &Glebe.Value.from_elixir/2)
+    args = Enum.map(args, &Glebe.Value.from_elixir/1)
 
     fn ->
-      {:ok, _, _, _, fuel} =
-        Turn.run(heap, {}, 1_000_000_000_000, fn -> Code.call(module.hash, index, args) end)
+      {:ok, _, _, fuel} =
+        Turn.run({}, 1_000_000_000_000, fn -> Code.call(module.hash, index, args) end)
 
       fuel
     end
@@ -184,7 +184,7 @@ defmodule Bench.Turns do
     Bench.row(["genserver set", per_call.(fn i -> GenServer.call(server, {:set, i}) end)])
 
     # Parts of a turn, run in this process.
-    Bench.row(["Turn.run, empty", per_call.(fn _ -> Turn.run(Heap.new(), {0}, 1000, fn -> nil end) end)])
+    Bench.row(["Turn.run, empty", per_call.(fn _ -> Turn.run({0}, 1000, fn -> nil end) end)])
 
     Bench.row([
       ":timer.exit_after and cancel",
@@ -381,24 +381,24 @@ defmodule Bench.Collect do
     Bench.row(~w(live_objects collect_us ns_per_object))
 
     for live <- [1_000, 10_000, 100_000, 500_000] do
-      {root, heap} =
-        Enum.reduce(1..live, {[], Heap.new()}, fn i, {items, heap} ->
-          {v, heap} = Heap.new_list(heap, [i, i])
-          {_garbage, heap} = Heap.new_list(heap, [i])
-          {[v | items], heap}
+      root =
+        Enum.reduce(1..live, [], fn i, items ->
+          v = Heap.new_list([i, i])
+          _garbage = Heap.new_list([i])
+          [v | items]
         end)
-        |> then(fn {items, heap} -> Heap.new_list(heap, items) end)
+        |> Heap.new_list()
 
       # Collection erases the garbage in place, so allocate it again before
       # each timed run.
       refill = fn ->
-        Enum.reduce(1..live, heap, fn i, heap -> elem(Heap.new_list(heap, [i]), 1) end)
+        Enum.each(1..live, fn i -> Heap.new_list([i]) end)
       end
 
       us =
         Enum.map(1..6, fn _ ->
-          heap = refill.()
-          elem(:timer.tc(fn -> Heap.collect(heap, [root]) end), 0)
+          refill.()
+          elem(:timer.tc(fn -> Heap.collect([root]) end), 0)
         end)
         |> tl()
         |> Enum.sort()

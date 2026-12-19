@@ -17,7 +17,7 @@ defmodule Ceiling.Rt do
   # What the generated code calls for anything but the fast paths.
   alias Glebe.{Cost, Heap, Ops, Turn}
 
-  def get({:obj, id}, key), do: Heap.get(Turn.heap(), id, key, &Cost.charge_key/1)
+  def get({:obj, id}, key), do: Heap.get(id, key, &Cost.charge_key/1)
 
   def get({:tup, elements, _}, key),
     do: elem(elements, Heap.index!(key, tuple_size(elements), "tuple"))
@@ -29,10 +29,10 @@ defmodule Ceiling.Rt do
     a <> b
   end
 
-  def add(a, b), do: Ops.binary(:+, a, b, Turn.heap())
+  def add(a, b), do: Ops.binary(:+, a, b)
 
   def compare(op, a, b, accept),
-    do: Ops.compare(op, a, b, Turn.heap(), &Cost.charge_compare/1) in accept
+    do: Ops.compare(op, a, b, &Cost.charge_compare/1) in accept
 
   def range_end(n) when is_integer(n), do: n - 1
 end
@@ -151,15 +151,15 @@ defmodule Ceiling.Pdict do
     charge(17)
     x = index(data, i, Rt.get(data, i))
     t = add(a, x, Rt.add(a, x))
-    a = mod(t, 65521, Ops.binary(:%, t, 65521, nil))
+    a = mod(t, 65521, Ops.binary(:%, t, 65521))
     t = add(b, a, Rt.add(b, a))
-    b = mod(t, 65521, Ops.binary(:%, t, 65521, nil))
+    b = mod(t, 65521, Ops.binary(:%, t, 65521))
     checksum_loop(i + 1, last, data, a, b)
   end
 
   defp checksum_loop(_i, _last, _data, a, b) do
     charge(7)
-    t = mul(b, 65536, Ops.binary(:*, b, 65536, nil))
+    t = mul(b, 65536, Ops.binary(:*, b, 65536))
     add(t, a, Rt.add(t, a))
   end
 
@@ -171,8 +171,8 @@ defmodule Ceiling.Pdict do
       n
     else
       charge(12)
-      a = fib(sub(n, 1, Ops.binary(:-, n, 1, nil)))
-      b = fib(sub(n, 2, Ops.binary(:-, n, 2, nil)))
+      a = fib(sub(n, 1, Ops.binary(:-, n, 1)))
+      b = fib(sub(n, 2, Ops.binary(:-, n, 2)))
       add(a, b, Rt.add(a, b))
     end
   end
@@ -183,21 +183,21 @@ defmodule Ceiling.Pdict do
     if cmp(:>=, c, 48, Rt.compare(:>=, c, 48, [:gt, :eq])) and
          cmp(:<=, c, 57, Rt.compare(:<=, c, 57, [:lt, :eq])) do
       charge(4)
-      sub(c, 48, Ops.binary(:-, c, 48, nil))
+      sub(c, 48, Ops.binary(:-, c, 48))
     else
       charge(7)
 
       if cmp(:>=, c, 65, Rt.compare(:>=, c, 65, [:gt, :eq])) and
            cmp(:<=, c, 70, Rt.compare(:<=, c, 70, [:lt, :eq])) do
         charge(4)
-        sub(c, 55, Ops.binary(:-, c, 55, nil))
+        sub(c, 55, Ops.binary(:-, c, 55))
       else
         charge(7)
 
         if cmp(:>=, c, 97, Rt.compare(:>=, c, 97, [:gt, :eq])) and
              cmp(:<=, c, 102, Rt.compare(:<=, c, 102, [:lt, :eq])) do
           charge(4)
-          sub(c, 87, Ops.binary(:-, c, 87, nil))
+          sub(c, 87, Ops.binary(:-, c, 87))
         else
           throw({:glebe_error, :http, "a percent escape isn't hexadecimal"})
         end
@@ -208,7 +208,7 @@ defmodule Ceiling.Pdict do
   def decode(data) do
     charge(13)
     n = Glebe.Builtins.Bytes.len(data)
-    out = Turn.alloc(&Glebe.Heap.new_list(&1, []))
+    out = Turn.alloc(Glebe.Heap.new_list([]))
     decode_loop(0, n, data, out)
   end
 
@@ -224,7 +224,7 @@ defmodule Ceiling.Pdict do
         h = hex(index(data, j, Rt.get(data, j)))
         k = add(i, 2, Rt.add(i, 2))
         l = hex(index(data, k, Rt.get(data, k)))
-        m = mul(h, 16, Ops.binary(:*, h, 16, nil))
+        m = mul(h, 16, Ops.binary(:*, h, 16))
         Impl.list_push(out, add(m, l, Rt.add(m, l)))
         decode_loop(add(i, 3, Rt.add(i, 3)), n, data, out)
       else
@@ -319,7 +319,7 @@ defmodule Ceiling.Reg do
     {a, f} =
       if is_integer(t),
         do: {mod(t, 65521, nil), f},
-        else: synced(f, Ops.binary(:%, t, 65521, nil))
+        else: synced(f, Ops.binary(:%, t, 65521))
 
     {t, f} =
       if is_integer(b) and is_integer(a), do: {small(b + a), f}, else: synced(f, Rt.add(b, a))
@@ -327,14 +327,14 @@ defmodule Ceiling.Reg do
     {b, f} =
       if is_integer(t),
         do: {mod(t, 65521, nil), f},
-        else: synced(f, Ops.binary(:%, t, 65521, nil))
+        else: synced(f, Ops.binary(:%, t, 65521))
 
     checksum_loop(i + 1, last, data, a, b, f)
   end
 
   defp checksum_loop(_i, _last, _data, a, b, f) do
     :erlang.put(@left, charge(f, 7))
-    t = mul(b, 65536, Ops.binary(:*, b, 65536, nil))
+    t = mul(b, 65536, Ops.binary(:*, b, 65536))
     add(t, a, Rt.add(t, a))
   end
 
@@ -348,8 +348,8 @@ defmodule Ceiling.Reg do
       n
     else
       :erlang.put(@left, charge(f, 12))
-      a = fib(sub(n, 1, Ops.binary(:-, n, 1, nil)))
-      b = fib(sub(n, 2, Ops.binary(:-, n, 2, nil)))
+      a = fib(sub(n, 1, Ops.binary(:-, n, 1)))
+      b = fib(sub(n, 2, Ops.binary(:-, n, 2)))
       add(a, b, Rt.add(a, b))
     end
   end
@@ -369,8 +369,8 @@ defmodule Ceiling.Reg do
       n
     else
       f = charge(f, 12)
-      a = fib_arg(sub(n, 1, Ops.binary(:-, n, 1, nil)), f)
-      b = fib_arg(sub(n, 2, Ops.binary(:-, n, 2, nil)), :erlang.get(@left))
+      a = fib_arg(sub(n, 1, Ops.binary(:-, n, 1)), f)
+      b = fib_arg(sub(n, 2, Ops.binary(:-, n, 2)), :erlang.get(@left))
       add(a, b, Rt.add(a, b))
     end
   end
@@ -414,7 +414,7 @@ defmodule Ceiling.Reg do
   def decode(data) do
     :erlang.put(@left, charge(:erlang.get(@left), 13))
     n = Glebe.Builtins.Bytes.len(data)
-    out = Turn.alloc(&Glebe.Heap.new_list(&1, []))
+    out = Turn.alloc(Glebe.Heap.new_list([]))
     decode_loop(0, n, data, out, :erlang.get(@left))
   end
 
@@ -468,14 +468,14 @@ defmodule Ceiling.Free do
   defp checksum_loop(i, last, data, a, b) when i <= last do
     x = index(data, i, Rt.get(data, i))
     t = add(a, x, Rt.add(a, x))
-    a = mod(t, 65521, Ops.binary(:%, t, 65521, nil))
+    a = mod(t, 65521, Ops.binary(:%, t, 65521))
     t = add(b, a, Rt.add(b, a))
-    b = mod(t, 65521, Ops.binary(:%, t, 65521, nil))
+    b = mod(t, 65521, Ops.binary(:%, t, 65521))
     checksum_loop(i + 1, last, data, a, b)
   end
 
   defp checksum_loop(_i, _last, _data, a, b) do
-    t = mul(b, 65536, Ops.binary(:*, b, 65536, nil))
+    t = mul(b, 65536, Ops.binary(:*, b, 65536))
     add(t, a, Rt.add(t, a))
   end
 
@@ -483,8 +483,8 @@ defmodule Ceiling.Free do
     if cmp(:<, n, 2, Rt.compare(:<, n, 2, [:lt])) do
       n
     else
-      a = fib(sub(n, 1, Ops.binary(:-, n, 1, nil)))
-      b = fib(sub(n, 2, Ops.binary(:-, n, 2, nil)))
+      a = fib(sub(n, 1, Ops.binary(:-, n, 1)))
+      b = fib(sub(n, 2, Ops.binary(:-, n, 2)))
       add(a, b, Rt.add(a, b))
     end
   end
@@ -499,7 +499,7 @@ defmodule Ceiling.Free do
 
   def decode(data) do
     n = Glebe.Builtins.Bytes.len(data)
-    out = Turn.alloc(&Glebe.Heap.new_list(&1, []))
+    out = Turn.alloc(Glebe.Heap.new_list([]))
     decode_loop(0, n, data, out)
   end
 
@@ -513,7 +513,7 @@ defmodule Ceiling.Free do
         h = hex(index(data, j, Rt.get(data, j)))
         k = add(i, 2, Rt.add(i, 2))
         l = hex(index(data, k, Rt.get(data, k)))
-        m = mul(h, 16, Ops.binary(:*, h, 16, nil))
+        m = mul(h, 16, Ops.binary(:*, h, 16))
         Impl.list_push(out, add(m, l, Rt.add(m, l)))
         decode_loop(add(i, 3, Rt.add(i, 3)), n, data, out)
       else
@@ -594,7 +594,7 @@ defmodule Ceiling.Closures do
 
     mod1 = fn frame ->
       t = plus1.(frame)
-      mod(t, 65521, Ops.binary(:%, t, 65521, nil))
+      mod(t, 65521, Ops.binary(:%, t, 65521))
     end
 
     stmt1 = fn {d, _, b, i} = frame -> {d, mod1.(frame), b, i} end
@@ -607,7 +607,7 @@ defmodule Ceiling.Closures do
 
     mod2 = fn frame ->
       t = plus2.(frame)
-      mod(t, 65521, Ops.binary(:%, t, 65521, nil))
+      mod(t, 65521, Ops.binary(:%, t, 65521))
     end
 
     stmt2 = fn {d, a, _, i} = frame -> {d, a, mod2.(frame), i} end
@@ -626,7 +626,7 @@ defmodule Ceiling.Closures do
       last = Rt.range_end(Glebe.Builtins.Bytes.len(data))
       {_, a, b, _} = for_range(0, last, {data, 1, 0, nil}, body)
       charge(7)
-      t = mul(b, 65536, Ops.binary(:*, b, 65536, nil))
+      t = mul(b, 65536, Ops.binary(:*, b, 65536))
       add(t, a, Rt.add(t, a))
     end
   end
@@ -787,7 +787,7 @@ defmodule Ceiling.Chained do
     stmt2 = fn f, d, a, b, i, k ->
       case mod2.(d, a, b, i) do
         @slow ->
-          {v, f} = synced(f, Ops.binary(:%, Rt.add(b, a), 65521, nil))
+          {v, f} = synced(f, Ops.binary(:%, Rt.add(b, a), 65521))
           resume4(k, f, d, a, v, i)
 
         v ->
@@ -798,7 +798,7 @@ defmodule Ceiling.Chained do
     stmt1 = fn f, d, a, b, i, k ->
       case mod1.(d, a, b, i) do
         @slow ->
-          {v, f} = synced(f, Ops.binary(:%, Rt.add(a, Rt.get(d, i)), 65521, nil))
+          {v, f} = synced(f, Ops.binary(:%, Rt.add(a, Rt.get(d, i)), 65521))
           stmt2.(f, d, v, b, i, k)
 
         v ->
@@ -813,7 +813,7 @@ defmodule Ceiling.Chained do
 
     done = fn f, _d, a, b, _i ->
       :erlang.put(@left, charge(f, 7))
-      t = Ops.binary(:*, b, 65536, nil)
+      t = Ops.binary(:*, b, 65536)
       Rt.add(t, a)
     end
 
@@ -848,14 +848,14 @@ defmodule Ceiling do
   # Returns a function that runs `fun` on `args` in a turn and returns
   # `{fuel, result}`.
   def turn(fun, args) do
-    {args, heap} = Enum.map_reduce(args, Heap.new(), &Value.from_elixir/2)
+    args = Enum.map(args, &Value.from_elixir/1)
 
     fn ->
       Heap.scratch(fn ->
-        {:ok, value, heap, _, fuel} =
-          Turn.run(heap, {}, 1_000_000_000_000, fn -> apply(fun, args) end)
+        {:ok, value, _, fuel} =
+          Turn.run({}, 1_000_000_000_000, fn -> apply(fun, args) end)
 
-        {fuel, Value.to_elixir(value, heap)}
+        {fuel, Value.to_elixir(value)}
       end)
     end
   end
