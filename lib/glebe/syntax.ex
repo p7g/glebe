@@ -87,6 +87,41 @@ defmodule Glebe.Syntax do
       else: error(invalid_position(source), "the source is not valid UTF-8")
   end
 
+  @doc """
+  Returns `source` without its plain comments. Each `//` comment that
+  isn't a `///` doc comment is removed with the spaces before it. Lines
+  keep their numbers, text before a comment keeps its columns, and text
+  inside strings is kept, so `source` parses to the same statements.
+  """
+  def strip_comments(source) when is_binary(source) do
+    source |> String.split("\n") |> Enum.map_join("\n", &strip_line/1)
+  end
+
+  defp strip_line(line) do
+    case comment_start(line, 0, false) do
+      nil -> line
+      at -> line |> binary_part(0, at) |> String.trim_trailing()
+    end
+  end
+
+  # Returns the byte offset where a plain comment starts in `line`, or
+  # nil. A string never spans lines, so one line holds all a scan needs.
+  # A doc comment runs to the end of the line, so a line with one keeps
+  # the rest.
+  defp comment_start(<<"\\", _, rest::binary>>, at, true), do: comment_start(rest, at + 2, true)
+  defp comment_start(<<"\"", rest::binary>>, at, in_string?), do: comment_start(rest, at + 1, not in_string?)
+
+  defp comment_start(<<"//", rest::binary>>, at, false) do
+    case rest do
+      "/" -> nil
+      <<"/", next, _::binary>> when next != ?/ -> nil
+      _ -> at
+    end
+  end
+
+  defp comment_start(<<_, rest::binary>>, at, in_string?), do: comment_start(rest, at + 1, in_string?)
+  defp comment_start(<<>>, _at, _in_string?), do: nil
+
   defp parse_valid(source) do
     {:ok, tokens, end_pos} = source |> String.to_charlist() |> :glebe_lexer.string()
     columns = character_columns(source)

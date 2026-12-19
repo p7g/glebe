@@ -316,4 +316,35 @@ defmodule Glebe.SyntaxTest do
       assert error(~S(let s = "a\qb")) == {1, ~S(unexpected character \q)}
     end
   end
+
+  describe "strip_comments/1" do
+    test "removes plain comments and keeps doc comments, strings and lines" do
+      source = """
+      // A plain comment.
+      /// Says hi.
+      fn hi() {
+        let a = "// not a comment" // a trailing one
+        let b = "a \\" quote" //// four slashes
+        return a + b
+      }
+      """
+
+      assert Syntax.strip_comments(source) == """
+
+             /// Says hi.
+             fn hi() {
+               let a = "// not a comment"
+               let b = "a \\" quote"
+               return a + b
+             }
+             """
+    end
+
+    test "keeps what every library module parses to" do
+      for path <- Path.wildcard(Application.app_dir(:glebe, "priv/library/*.glebe")) do
+        source = File.read!(path)
+        assert Syntax.parse_documented(Syntax.strip_comments(source)) == Syntax.parse_documented(source), path
+      end
+    end
+  end
 end
