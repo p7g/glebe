@@ -1,0 +1,142 @@
+// Loops written in Glebe itself, for bench/core.exs. Each does a small,
+// fixed amount of work per pass and calls at most one cheap built-in, so
+// its time is the interpreter's own.
+
+// Arithmetic in a for loop over a range.
+fn sum(n) {
+  let s = 0
+  for i in 0..n { s += i * 2 }
+  return s
+}
+
+// A while loop that only counts.
+fn count(n) {
+  let i = 0
+  while i < n { i += 1 }
+  return i
+}
+
+// Calls and returns.
+fn fib(n) {
+  if n < 2 { return n }
+  return fib(n - 1) + fib(n - 2)
+}
+
+// Arithmetic with branches, in nested while loops.
+fn collatz(n) {
+  let longest = 0
+  let i = 1
+  while i < n {
+    let x = i
+    let steps = 0
+    while x != 1 {
+      if x % 2 == 0 {
+        x = Int.div(x, 2)
+      } else {
+        x = 3 * x + 1
+      }
+      steps += 1
+    }
+    if steps > longest { longest = steps }
+    i += 1
+  }
+  return longest
+}
+
+// Reads every byte and keeps a running sum.
+fn checksum(data) {
+  let a = 1
+  let b = 0
+  for i in 0..Bytes.len(data) {
+    a = (a + data[i]) % 65521
+    b = (b + a) % 65521
+  }
+  return b * 65536 + a
+}
+
+// Reads every byte and builds a list of the same length.
+fn mask(payload, key) {
+  let out = []
+  for i in 0..Bytes.len(payload) {
+    List.push(out, Int.xor(payload[i], key[i % 4]))
+  }
+  return Bytes.from(out)
+}
+
+fn hex(c) {
+  if c >= 48 && c <= 57 { return c - 48 }
+  if c >= 65 && c <= 70 { return c - 55 }
+  if c >= 97 && c <= 102 { return c - 87 }
+  raise {"kind": "http", "message": "a percent escape isn't hexadecimal"}
+}
+
+// Percent-decodes a form body one byte at a time.
+fn decode(data) {
+  let n = Bytes.len(data)
+  let out = []
+  let i = 0
+  while i < n {
+    let c = data[i]
+    if c == 37 && i + 2 < n {
+      List.push(out, hex(data[i + 1]) * 16 + hex(data[i + 2]))
+      i += 3
+    } else {
+      if c == 43 { c = 32 }
+      List.push(out, c)
+      i += 1
+    }
+  }
+  return Bytes.from(out)
+}
+
+// Counts the words in `data`: a small state machine over the bytes.
+fn words(data) {
+  let count = 0
+  let inside = false
+  for i in 0..Bytes.len(data) {
+    let c = data[i]
+    if c == 32 || c == 10 || c == 9 {
+      inside = false
+    } else if !inside {
+      inside = true
+      count += 1
+    }
+  }
+  return count
+}
+
+// Reads and writes list elements by index.
+fn sieve(n) {
+  let flags = []
+  for i in 0..n { List.push(flags, true) }
+  let count = 0
+  for i in 2..n {
+    if flags[i] {
+      count += 1
+      let j = i * 2
+      while j < n {
+        flags[j] = false
+        j += i
+      }
+    }
+  }
+  return count
+}
+
+// Reads and writes map entries.
+fn histogram(data) {
+  let m = {}
+  for i in 0..Bytes.len(data) {
+    let c = data[i]
+    m[c] = Map.get(m, c, 0) + 1
+  }
+  return Map.len(m)
+}
+
+// Calls a lambda that changes a captured local.
+fn closures(n) {
+  let c = 0
+  let f = fn(x) { c += x }
+  for i in 0..n { f(i) }
+  return c
+}
