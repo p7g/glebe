@@ -223,7 +223,20 @@ defmodule Glebe.Value do
 
   defp walk({:def, hash, _} = value, state), do: {value, state |> count() |> code(hash)}
 
+  defp walk(value, state) when is_binary(value), do: {own(value), count(state)}
+
   defp walk(value, state), do: {value, count(state)}
+
+  # Returns the string `s` as a binary that holds only its own bytes.
+  defp own(s) do
+    # A string cut from a larger one, by `String.split` or `JSON.decode`
+    # say, is a view of the larger one's bytes. A process's memory limit
+    # counts the whole of those bytes once for each view the process is
+    # sent, so a message of 600 lines cut from one megabyte counted as 600
+    # megabytes. Copy the view's bytes instead. A string is copied at most
+    # once this way, since the copy is no longer a view.
+    if :binary.referenced_byte_size(s) > byte_size(s), do: :binary.copy(s), else: s
+  end
 
   defp code(%{code: nil} = state, _hash), do: state
   defp code(%{code: code} = state, hash), do: %{state | code: [hash | code]}

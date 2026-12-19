@@ -18,6 +18,18 @@ defmodule Glebe.ValueTest do
     {:glebe_error, kind, message} -> {:error, kind, message}
   end
 
+  test "a string cut from a larger one packs as a copy of its own bytes" do
+    whole = String.duplicate(String.duplicate("line of text ", 10) <> "\n", 1000)
+    [first | _] = String.split(whole, "\n")
+    assert :binary.referenced_byte_size(first) > byte_size(first)
+
+    {list, heap} = Heap.new_list(Heap.new(), [first, whole])
+    {{_root, {{:list, [cut, kept]}}}, _count} = Value.pack(list, heap, Value.max_message())
+    assert cut == first
+    assert :binary.referenced_byte_size(cut) == byte_size(cut)
+    assert :binary.referenced_byte_size(kept) == byte_size(whole)
+  end
+
   test "values without lists, maps or boxes pack to themselves" do
     ref = {:ref, self(), []}
     tuple = Ops.tuple([1, {:sym, "a"}, "s", ref, {:range, 1, 3, true}, nil])
