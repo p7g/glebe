@@ -19,14 +19,11 @@ defmodule Glebe.Code do
 
       * `:name` - its name, for messages.
       * `:arity` - the number of parameters.
-      * `:start` - a function from the argument list and a lambda's
-        captures, a tuple value, to the frame the body starts with: the
-        arguments and captured boxes in their slots, with a new box for
-        each boxed parameter.
-      * `:body` - the compiled body, which charges for the call itself, a
-        function from a frame to a result (see `Glebe.Compile`).
+      * `:call` - a function from the argument list and a lambda's
+        captures, a tuple value, to the result, which is nil when the
+        body ends without `return`. It charges for the call itself.
     """
-    defstruct [:name, :arity, :start, :body]
+    defstruct [:name, :arity, :call]
   end
 
   defmodule Module do
@@ -345,10 +342,5 @@ defmodule Glebe.Code do
   Runs `entry` with `args` and a lambda's `captures`, a tuple value, and
   returns its result, or nil when its body ends without `return`.
   """
-  def invoke(%Entry{start: start, body: body}, args, captures) do
-    case body.(start.(args, captures)) do
-      {:return, value} -> value
-      _ -> nil
-    end
-  end
+  def invoke(%Entry{call: call}, args, captures), do: call.(args, captures)
 end

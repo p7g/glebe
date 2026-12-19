@@ -67,8 +67,7 @@ defmodule Glebe.Compile.Beam do
       %Entry{
         name: entry_name,
         arity: arity,
-        start: fn args, captures -> {args, captures} end,
-        body: fn {args, captures} -> {:return, run.(args, captures)} end
+        call: run
       }
     end)
   end

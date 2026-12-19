@@ -462,6 +462,63 @@ defmodule Glebe.Heap do
   end
 
   # ---------------------------------------------------------------------
+  # Reads and writes that can't raise or charge
+
+  @doc """
+  Returns the element or entry `key` of the list or map `id`, or `default`
+  where `get/3` would raise or charge for the key.
+  """
+  def try_get(id, key, default) do
+    case :erlang.get(id) do
+      {:list, _, _, _} when is_integer(key) and key >= 0 ->
+        {:list, array, [], _} = settled(id)
+        if key < :array.size(array), do: :array.get(key, array), else: default
+
+      {:map, entries, _, _} when is_integer(key) or is_binary(key) or is_atom(key) ->
+        case entries do
+          %{^key => {_key, value, _order}} -> value
+          _ -> default
+        end
+
+      _ ->
+        default
+    end
+  end
+
+  @doc """
+  Does what `set/4` does and returns true, where that neither raises nor
+  has a cost. Otherwise changes nothing and returns false.
+  """
+  def try_set(id, key, value) when is_leaf(value) do
+    case :erlang.get(id) do
+      {:list, array, [], s} = old when is_integer(key) and key >= 0 ->
+        if key < :array.size(array) do
+          put(id, s, old, {:list, :array.set(key, value, array), [], s})
+          true
+        else
+          false
+        end
+
+      {:map, _, _, _} = old when is_integer(key) or is_binary(key) or is_atom(key) ->
+        put_entry(old, id, key, value, nil)
+        true
+
+      _ ->
+        false
+    end
+  end
+
+  def try_set(_id, _key, _value), do: false
+
+  @doc "Returns the number of elements of the object `id` if it is a list, or `default`."
+  def try_list_size(id, default) do
+    case :erlang.get(id) do
+      {:list, array, pushed, _} -> :array.size(array) + length(pushed)
+      _ -> default
+    end
+  end
+
+  # ---------------------------------------------------------------------
   # Boxes
 
   @doc "Allocates a box holding `value`, and returns its value."
