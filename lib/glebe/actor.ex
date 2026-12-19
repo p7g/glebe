@@ -54,6 +54,27 @@ defmodule Glebe.Actor do
   With the option `errors: pid`, the actor sends each event to `pid` as
   `{:glebe_event, event}`, and actors it spawns inherit the option.
   Without it, events are logged.
+
+  With the option `turns:`, the actor reports each turn it runs once the
+  turn ends, and actors it spawns inherit the option. Its value is a pid,
+  which gets `{:glebe_turn, report}`, or a function of one argument,
+  which the actor calls with `report` in its own process before it takes
+  the next message. An exception the function raises is logged. A report
+  is a map with:
+
+    * `:actor`, `:definition` and `:version` - a `Glebe.Ref` to the
+      actor, the name of its definition, and the version hash of its
+      module, as in an event.
+    * `:handler` - the name of the handler the turn ran, or nil for a
+      migration.
+    * `:fuel` - the fuel the turn used.
+    * `:time` - the turn's wall time in microseconds, including time
+      spent waiting for the calls it made.
+    * `:result` - `:ok`, or `{:error, kind}` with the error's kind.
+
+  A message the actor has no handler for runs no turn, so it isn't
+  reported. Control messages run no turn either, except `(:upgrade,
+  params)`, which reports its migration.
   """
 
   require Logger
@@ -107,21 +128,9 @@ defmodule Glebe.Actor do
   @inputs :glebe_turn_inputs
   @turn_code :glebe_turn_code
   @migrating :glebe_migrating
-  # The persistent term that holds the pid of the turn probe, when a
-  # benchmark has set one (see `probe/1`), and the process dictionary key
-  # of the handler the next turn runs.
-  @probe :glebe_turn_probe
 
   @doc "Returns the default limits, as a map."
   def defaults, do: @defaults
-
-  @doc false
-  # Sends `pid` a `{:glebe_turn, actor, handler, fuel, microseconds}`
-  # message after every turn of every actor on the node, or stops when
-  # `pid` is nil. `handler` is :undefined for a turn that runs no handler.
-  # The time includes waiting on calls the turn makes. For benchmarks.
-  def probe(nil), do: :persistent_term.erase(@probe)
-  def probe(pid) when is_pid(pid), do: :persistent_term.put(@probe, pid)
 
   @doc """
   Starts an actor from the definition `name` in the loaded `module`, with
@@ -131,6 +140,7 @@ defmodule Glebe.Actor do
   Options:
 
     * `:errors` - where unhandled errors go (see above).
+    * `:turns` - where reports of turns go (see above). Default: none.
     * `:owner` - a pid. The actor ends when it ends. Default: none.
     * `:runtime` - the pid of the runtime whose registry `eval` and
       upgrades read. The actor's children inherit it. Default: none, so
@@ -149,6 +159,7 @@ defmodule Glebe.Actor do
       limits: limits,
       counters: [Census.new_counter(actors)],
       errors: Keyword.get(opts, :errors),
+      turns: Keyword.get(opts, :turns),
       control: Keyword.get_lazy(opts, :control, &make_ref/0),
       ceiling: nil,
       runtime: Keyword.get(opts, :runtime)
@@ -555,7 +566,7 @@ defmodule Glebe.Actor do
       {:glebe_call, reply_to, msg, deadline, gates} ->
         {result, state} =
           case dispatch(state, msg, gates) do
-            {:ok, index} -> turn(state, call_run(state, index, msg), :packed, deadline)
+            {:ok, index} -> turn(state, tag(msg), call_run(state, index, msg), :packed, deadline)
             :control -> control(state, msg)
             :revoked -> {{:ok, {nil, {}}}, state}
             {:error, error} -> {{:error, packed(error)}, state}
@@ -568,7 +579,7 @@ defmodule Glebe.Actor do
         state =
           case dispatch(state, msg, gates) do
             {:ok, index} ->
-              case turn(state, send_run(state, index, msg), :packed, :infinity) do
+              case turn(state, tag(msg), send_run(state, index, msg), :packed, :infinity) do
                 {{:ok, _}, state} -> state
                 {{:error, error}, state} -> bounced(state, from, on_error, error, msg)
               end
@@ -594,7 +605,13 @@ defmodule Glebe.Actor do
         state =
           case handler(state, {name, arity + 1}) do
             {:ok, index} ->
-              case turn(state, failed_run(state, index, on_error, error), :packed, :infinity) do
+              case turn(
+                     state,
+                     name,
+                     failed_run(state, index, on_error, error),
+                     :packed,
+                     :infinity
+                   ) do
                 {{:ok, _}, state} -> state
                 {{:error, error}, state} -> unhandled_in(state, error, on_error, :on_error_failed)
               end
@@ -640,7 +657,7 @@ defmodule Glebe.Actor do
         state =
           case handler(state, packed_tag(msg)) do
             {:ok, index} ->
-              case turn(state, send_run(state, index, msg), :packed, :infinity) do
+              case turn(state, tag(msg), send_run(state, index, msg), :packed, :infinity) do
                 {{:ok, _}, state} -> state
                 {{:error, error}, state} -> unhandled_in(state, error, msg, :no_on_error)
               end
@@ -748,7 +765,7 @@ defmodule Glebe.Actor do
       if hash == state.hash do
         {{:ok, {nil, {}}}, state}
       else
-        case turn(state, migrate_run(state, hash, definition, msg), :elixir, :infinity) do
+        case turn(state, nil, migrate_run(state, hash, definition, msg), :elixir, :infinity) do
           {{:ok, nil}, state} ->
             context = %{state.context | version: hash}
             :erlang.put(@context, context)
@@ -951,6 +968,8 @@ defmodule Glebe.Actor do
 
   # Returns the handler name and the number of arguments of a packed
   # message, which its sender checked is a tuple starting with a symbol.
+  defp tag(msg), do: elem(packed_tag(msg), 0)
+
   defp packed_tag({{:tup, elements, _}, _objects}) do
     {:sym, name} = elem(elements, 0)
     {name, tuple_size(elements) - 1}
@@ -1001,7 +1020,6 @@ defmodule Glebe.Actor do
   # takes `arity` arguments, or `{:error, {kind, message}}`.
   defp handler(state, {name, arity}) do
     actor = state.context.name
-    if :persistent_term.get(@probe, nil), do: :erlang.put(@probe, name)
 
     case Map.fetch(state.definition.handlers, name) do
       :error ->
@@ -1057,10 +1075,12 @@ defmodule Glebe.Actor do
     args
   end
 
-  # Runs `run` as a turn, and returns `{{:ok, value} | {:error, error},
-  # state}`. `errors` is the form of the error, as `Glebe.Turn.run/5`
-  # takes it, and `deadline` the milliseconds the caller waits.
-  defp turn(state, run, errors, deadline) do
+  # Runs `run` as a turn of the handler named `handler`, or of a
+  # migration when it is nil, and returns `{{:ok, value} | {:error,
+  # error}, state}`. `errors` is the form of the error, as
+  # `Glebe.Turn.run/5` takes it, and `deadline` the milliseconds the
+  # caller waits.
+  defp turn(state, handler, run, errors, deadline) do
     limits = state.context.limits
     turns = state.turns + 1
     Watchdog.start_turn(state.watched, turns, limits.watchdog)
@@ -1074,8 +1094,7 @@ defmodule Glebe.Actor do
       if(deadline == :infinity, do: :infinity, else: now() + deadline)
     )
 
-    probe = :persistent_term.get(@probe, nil)
-    started = probe && System.monotonic_time(:microsecond)
+    started = state.context.turns && System.monotonic_time(:microsecond)
 
     result =
       Turn.run(state.heap, state.fields, limits.fuel, run,
@@ -1084,11 +1103,7 @@ defmodule Glebe.Actor do
         errors: if(errors == :packed, do: {:packed, limits.message}, else: errors)
       )
 
-    if probe do
-      micros = System.monotonic_time(:microsecond) - started
-      fuel = elem(result, tuple_size(result) - 1)
-      send(probe, {:glebe_turn, state.context.name, :erlang.erase(@probe), fuel, micros})
-    end
+    if started, do: report(state, handler, result, started)
 
     Watchdog.end_turn()
     :erlang.erase(@inputs)
@@ -1117,6 +1132,44 @@ defmodule Glebe.Actor do
         Enum.each(added, fn {ref, _} -> Process.demonitor(ref, [:flush]) end)
         {{:error, error}, %{state | last_fuel: fuel}}
     end
+  end
+
+  # Gives the context's `turns` target the report of a turn that ran
+  # `handler`, started at `started` and ended with `result`.
+  defp report(state, handler, result, started) do
+    report = %{
+      actor: %Glebe.Ref{pid: self(), gates: []},
+      definition: state.context.name,
+      version: state.hash,
+      handler: handler,
+      fuel: elem(result, tuple_size(result) - 1),
+      time: System.monotonic_time(:microsecond) - started,
+      result: outcome(result)
+    }
+
+    case state.context.turns do
+      pid when is_pid(pid) ->
+        send(pid, {:glebe_turn, report})
+
+      fun ->
+        try do
+          fun.(report)
+        rescue
+          exception ->
+            Logger.warning("Glebe: the turns function raised: " <> Exception.message(exception))
+        end
+    end
+  end
+
+  defp outcome({:ok, _, _, _, _}), do: :ok
+  defp outcome({:error, %{"kind" => kind}, _}), do: {:error, kind}
+
+  # Read the kind from a packed error without unpacking it. An error is
+  # always a map with a "kind" string (see `Glebe.Compile`).
+  defp outcome({:error, {{:obj, i}, objects}, _}) do
+    {:map, pairs} = elem(objects, i)
+    {"kind", kind} = List.keyfind(pairs, "kind", 0)
+    {:error, kind}
   end
 
   defp now, do: System.monotonic_time(:millisecond)

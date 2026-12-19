@@ -176,4 +176,60 @@ defmodule Glebe.RuntimeTest do
     rt = start!()
     assert_raise ArgumentError, fn -> Runtime.spawn_root(rt, "app.App", limits: [fuel: 0]) end
   end
+
+  describe "turn reports" do
+    test "go to a pid, for every actor in the runtime, children included" do
+      rt = start!(turns: self())
+      {:ok, app, _} = Runtime.spawn_root(rt, "app.App")
+      {:ok, %Ref{pid: worker}} = Runtime.call(rt, app, {:initialize, nil})
+      {:ok, 3} = Runtime.call(rt, app, {:forward, 3})
+      {:error, _} = Runtime.call(rt, app, {:fail})
+      {:error, %{"kind" => "fuel"}} = Runtime.call(rt, app, {:spin, 10_000_000})
+
+      app_pid = app.pid
+
+      assert_receive {:glebe_turn,
+                      %{actor: %Ref{pid: ^app_pid}, definition: "App", handler: "initialize"} =
+                        first}
+
+      assert first.result == :ok and first.fuel > 0 and is_integer(first.time)
+      assert is_binary(first.version)
+
+      assert_receive {:glebe_turn,
+                      %{actor: %Ref{pid: ^worker}, definition: "Worker", handler: "take"}}
+
+      assert_receive {:glebe_turn, %{handler: "forward", result: :ok}}
+      assert_receive {:glebe_turn, %{handler: "fail", result: {:error, "app_failed"}}}
+
+      assert_receive {:glebe_turn, %{handler: "spin", result: {:error, "fuel"}, fuel: fuel}}
+      assert fuel >= Actor.defaults().fuel
+    end
+
+    test "go to a function, called in the actor's process" do
+      test = self()
+      rt = start!(turns: fn report -> send(test, {:report, self(), report.handler}) end)
+      {:ok, app, _} = Runtime.spawn_root(rt, "app.App")
+      {:ok, 45} = Runtime.call(rt, app, {:spin, 10})
+      app_pid = app.pid
+      assert_receive {:report, ^app_pid, "spin"}
+    end
+
+    test "a function that raises is logged, and the actor goes on" do
+      rt = start!(turns: fn _ -> raise "broken reporter" end)
+      {:ok, app, _} = Runtime.spawn_root(rt, "app.App")
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert {:ok, 45} = Runtime.call(rt, app, {:spin, 10})
+          assert {:ok, 3} = Runtime.call(rt, app, {:spin, 3})
+        end)
+
+      assert log =~ "broken reporter"
+    end
+
+    test "start_link refuses anything else" do
+      assert_raise ArgumentError, fn -> Runtime.start_link(turns: :nope) end
+      assert_raise ArgumentError, fn -> Runtime.start_link(turns: fn -> :ok end) end
+    end
+  end
 end

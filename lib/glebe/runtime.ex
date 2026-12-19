@@ -57,21 +57,33 @@ defmodule Glebe.Runtime do
     * `:on_error` - a function of one argument that receives each error
       event (see Errors). It runs in the dispatcher process. Default:
       `Glebe.Actor.log_event/1`, which logs a warning.
+    * `:turns` - a pid or a function of one argument that receives a
+      report of each turn every actor in the runtime runs: the actor,
+      its handler, the fuel used and the time taken. See `Glebe.Actor`
+      for the report and for where the function runs. Default: none.
 
   Raises `ArgumentError` for a limit that isn't one of these keys with a
-  positive integer value.
+  positive integer value, and for an `:on_error` or `:turns` of the
+  wrong kind.
   """
   def start_link(opts \\ []) do
     limits = limits!(Keyword.get(opts, :limits, []))
     on_error = Keyword.get(opts, :on_error, &Actor.log_event/1)
+    turns = Keyword.get(opts, :turns)
 
     unless is_function(on_error, 1) do
       raise ArgumentError, "on_error must be a function of one argument, not #{inspect(on_error)}"
     end
 
+    unless turns == nil or is_pid(turns) or is_function(turns, 1) do
+      raise ArgumentError,
+            "turns must be a pid or a function of one argument, not #{inspect(turns)}"
+    end
+
     config = %{
       limits: Map.merge(Actor.defaults(), limits),
       on_error: on_error,
+      turns: turns,
       # Let tests fill the backlog with a few events.
       backlog: Keyword.get(opts, :backlog, @backlog)
     }
@@ -298,6 +310,7 @@ defmodule Glebe.Runtime do
         {:ok, pid} =
           Actor.start(module, actor, limits,
             errors: state.errors,
+            turns: state.turns,
             owner: self(),
             control: control,
             runtime: self()
