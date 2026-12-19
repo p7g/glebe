@@ -108,6 +108,30 @@ defmodule Glebe.FilesTest do
     assert {:ok, {"kept!", 5}} = call(c, {:read, "log", 0, 10})
   end
 
+  test "a one-file reference reaches only its file, and keeps its mode", c do
+    assert {:ok, _} = call(c, {:append, "other", "secret"})
+    assert {:ok, log} = call(c, {:only, "log"})
+    assert {:ok, 0} = call(c, log, {:append, "log", "a"})
+    assert {:ok, nil} = call(c, log, {:write, "log", "ab"})
+    assert {:ok, {"ab", 2}} = call(c, log, {:read, "log", 0, 10})
+
+    for message <- [{:read, "other", 0, 10}, {:size, "other"}, {:delete, "other"}, {:only, "other"}] do
+      assert {:error, %{"kind" => "file_failed", "message" => message}} = call(c, log, message)
+      assert message =~ "reaches only the file"
+    end
+
+    # Narrowing composes either way round, and nothing widens it.
+    assert {:ok, appends} = call(c, log, {:append_only})
+    assert {:ok, same} = call(c, appends, {:only, "log"})
+    assert {:ok, 2} = call(c, same, {:append, "log", "c"})
+    assert {:error, %{"kind" => "no_handler"}} = call(c, same, {:write, "log", ""})
+    assert {:error, %{"kind" => "file_failed"}} = call(c, same, {:append, "other", "x"})
+    assert {:ok, also} = call(c, {:append_only})
+    assert {:ok, one} = call(c, also, {:only, "log"})
+    assert {:error, %{"kind" => "no_handler"}} = call(c, one, {:delete, "log"})
+    assert {:ok, {"secret", 6}} = call(c, {:read, "other", 0, 10})
+  end
+
   test "guest code uses the library module", c do
     {:ok, _} = Code.load(c.rt, %{"agent" => @agent})
     {:ok, agent, _} = Runtime.spawn_root(c.rt, "agent.Agent")

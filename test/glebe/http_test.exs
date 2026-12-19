@@ -163,6 +163,38 @@ defmodule Glebe.HTTPTest do
     end
   end
 
+  describe "budgets" do
+    test "a budgeted reference sends at most its count, and keeps its scope", %{rt: rt} do
+      a = HTTPServer.start(ok("a"))
+      b = HTTPServer.start(ok("b"))
+      http = start(rt, addresses: @loopback)
+      {:ok, scoped} = Runtime.call(rt, http, {:scope, a.origin})
+      {:ok, budgeted} = Runtime.call(rt, scoped, {:budget, 2, 60})
+
+      assert {:ok, {200, _, "a"}} = request(rt, budgeted, %{"url" => a.url, "limit" => 10})
+      assert {:ok, {200, _, "a"}} = request(rt, budgeted, %{"url" => a.url, "limit" => 10})
+      assert_refused(request(rt, budgeted, %{"url" => a.url, "limit" => 10}), "not_sent", "budget")
+      assert_refused(request(rt, budgeted, %{"url" => b.url, "limit" => 10}), "not_sent", "forbidden")
+
+      # A narrower budget made from it spends both, and scoping keeps them.
+      assert {:ok, again} = Runtime.call(rt, budgeted, {:scope, a.origin})
+      assert_refused(request(rt, again, %{"url" => a.url, "limit" => 10}), "not_sent", "budget")
+      assert {:ok, {200, _, "a"}} = request(rt, scoped, %{"url" => a.url, "limit" => 10})
+
+      assert {:error, %{"kind" => "type"}} = Runtime.call(rt, http, {:budget, 0, 60})
+      assert {:error, %{"kind" => "type"}} = Runtime.call(rt, http, {:budget, 1, 1.5})
+    end
+
+    test "a budget frees as its window passes", %{rt: rt} do
+      a = HTTPServer.start(ok("a"))
+      {:ok, budgeted} = Runtime.call(rt, start(rt, addresses: @loopback), {:budget, 1, 1})
+      assert {:ok, {200, _, "a"}} = request(rt, budgeted, %{"url" => a.url, "limit" => 10})
+      assert_refused(request(rt, budgeted, %{"url" => a.url, "limit" => 10}), "not_sent", "budget")
+      Process.sleep(1_050)
+      assert {:ok, {200, _, "a"}} = request(rt, budgeted, %{"url" => a.url, "limit" => 10})
+    end
+  end
+
   describe "redirects" do
     test "are followed only as far as asked", %{rt: rt} do
       target = HTTPServer.start(ok("there"))

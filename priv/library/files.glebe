@@ -38,3 +38,9 @@ fn delete(files, name) {
 fn append_only(files) {
   return call(files, (:append_only,))
 }
+
+/// Returns a reference to the same directory that reaches only the file
+/// `name`, with the same messages as `files`.
+fn only(files, name) {
+  return call(files, (:only, name))
+}

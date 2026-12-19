@@ -20,8 +20,12 @@ defmodule Glebe.Files do
       atomically: a reader sees the old contents or the new. Returns nil.
     * `(:delete, name)` - removes the file. Returns nil.
     * `(:append_only,)` - returns a reference to the same directory that
-      takes only `:append`, `:read`, `:size` and `:append_only`, so it
-      can't change what is already written.
+      takes only `:append`, `:read`, `:size`, `:append_only` and
+      `:only`, so it can't change what is already written.
+    * `(:only, name)` - returns a reference to the same directory that
+      reaches only the file `name`, with the same messages as the
+      reference it came from. A reference that reaches one file can
+      only make another to that same file.
 
   A file that doesn't exist has size 0 and reads as `""`. Deleting one
   does nothing.
@@ -37,9 +41,9 @@ defmodule Glebe.Files do
   bytes aren't text. Offsets from `:append` and from a read's `next`
   never do.
 
-  Errors: a malformed argument raises `type`; a refused name, or a
-  failure of the file system, raises `file_failed` with the name and the
-  system's reason.
+  Errors: a malformed argument raises `type`; a refused name, a name a
+  reference doesn't reach, or a failure of the file system, raises
+  `file_failed` with the name and the system's reason.
 
   `:append` and `:write` wait until the data is on disk (`fsync`)
   before they reply, unless the host passes `sync: false`.
@@ -108,6 +112,11 @@ defmodule Glebe.Files do
           "name" => "append_only",
           "params" => [],
           "doc" => "Returns a reference to this directory that only appends, reads and sizes."
+        },
+        %{
+          "name" => "only",
+          "params" => ["name"],
+          "doc" => "Returns a reference to this directory that reaches only the file `name`."
         }
       ]
     }
@@ -115,24 +124,30 @@ defmodule Glebe.Files do
 
   @impl Native
   def handle_message(message, from, state) do
-    append_only? = Native.facet(from) == :append_only
+    # A reference's facet is `{append_only?, only}`, where `only` is the
+    # one name it reaches, or nil. One from `start/2` has none.
+    {append_only?, only} = Native.facet(from) || {false, nil}
+    reach = fn name, fun -> reach(state, only, name, fun) end
 
     result =
       case message do
         {:append, name, text} when is_binary(name) and is_binary(text) ->
-          with_path(state, name, &append(&1, text, state))
+          reach.(name, &append(&1, text, state))
 
         {:read, name, offset, count}
         when is_binary(name) and is_integer(offset) and offset >= 0 and is_integer(count) ->
           if count >= 4 and count <= state.max_read,
-            do: with_path(state, name, &read(&1, name, offset, count)),
+            do: reach.(name, &read(&1, name, offset, count)),
             else: {:error, type("a read's count is an integer from 4 to #{state.max_read}")}
 
         {:size, name} when is_binary(name) ->
-          with_path(state, name, &size/1)
+          reach.(name, &size/1)
 
         {:append_only} ->
-          {:ok, Native.facet_ref(:append_only)}
+          {:ok, Native.facet_ref({true, only})}
+
+        {:only, name} when is_binary(name) ->
+          reach.(name, fn _path -> {:ok, Native.facet_ref({append_only?, name})} end)
 
         {:write, _, _} when append_only? ->
           {:error, no_handler(append_only?)}
@@ -141,10 +156,10 @@ defmodule Glebe.Files do
           {:error, no_handler(append_only?)}
 
         {:write, name, text} when is_binary(name) and is_binary(text) ->
-          with_path(state, name, &write(&1, text, state))
+          reach.(name, &write(&1, text, state))
 
         {:delete, name} when is_binary(name) ->
-          with_path(state, name, &delete/1)
+          reach.(name, &delete/1)
 
         {op, _, _} when op in [:append, :write] ->
           {:error, type("(:#{op}, name, text) takes two strings")}
@@ -152,7 +167,7 @@ defmodule Glebe.Files do
         {:read, _, _, _} ->
           {:error, type("(:read, name, offset, count) takes a name and two integers, offset at least 0")}
 
-        {op, _} when op in [:size, :delete] ->
+        {op, _} when op in [:size, :delete, :only] ->
           {:error, type("a file name is a string")}
 
         _ ->
@@ -170,7 +185,7 @@ defmodule Glebe.Files do
       "kind" => "no_handler",
       "message" =>
         "an append-only files reference takes (:append, name, text), (:read, name, offset, count), " <>
-          "(:size, name) and (:append_only,)"
+          "(:size, name), (:append_only,) and (:only, name)"
     }
   end
 
@@ -179,8 +194,16 @@ defmodule Glebe.Files do
       "kind" => "no_handler",
       "message" =>
         "a files reference takes (:append, name, text), (:read, name, offset, count), (:size, name), " <>
-          "(:write, name, text), (:delete, name) and (:append_only,)"
+          "(:write, name, text), (:delete, name), (:append_only,) and (:only, name)"
     }
+  end
+
+  # Calls `fun` as `with_path/3` does, once `name` is checked against
+  # `only`, the one name a reference reaches, or nil.
+  defp reach(state, only, name, fun) do
+    if only == nil or only == name,
+      do: with_path(state, name, fun),
+      else: {:error, failed("this reference reaches only the file #{inspect(only)}, not #{inspect(name)}")}
   end
 
   # Calls `fun` with the path of `name` in the directory once the name

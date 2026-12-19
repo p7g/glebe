@@ -19,6 +19,13 @@ defmodule Glebe.HTTP do
       reaches only `origin`, such as `"https://api.example.com"`. A
       reference already scoped can only be scoped to its own origin.
       Nothing widens a scope.
+    * `(:budget, count, seconds)` - returns a reference to the same actor
+      that sends at most `count` requests in any `seconds`, counted from
+      when each was sent, besides the limits of the reference it came
+      from. A request past it raises `http` with `"sent"` `"not_sent"`
+      and `"reason"` `"budget"`. `count` is from 1 to 100,000 and
+      `seconds` from 1 to 2,678,400 (31 days). One actor keeps at most
+      64 budgets.
 
   ## Requests
 
@@ -136,6 +143,8 @@ defmodule Glebe.HTTP do
     end
   end
 
+  @max_budgets 64
+
   @defaults [
     addresses: [:public],
     credentials: %{},
@@ -187,7 +196,10 @@ defmodule Glebe.HTTP do
          max_stall: round(opts[:max_stall] * 1000),
          max_requests: opts[:max_requests],
          cacerts: Keyword.get_lazy(opts, :cacerts, &:public_key.cacerts_get/0),
-         pending: %{}
+         pending: %{},
+         # Each budget's count, window in milliseconds, and the times of
+         # the requests sent within it, newest first.
+         budgets: %{}
        }}
     end
   end
@@ -253,6 +265,11 @@ defmodule Glebe.HTTP do
           "name" => "scope",
           "params" => ["origin"],
           "doc" => "Returns a reference to this client that reaches only `origin`, such as \"https://api.example.com\"."
+        },
+        %{
+          "name" => "budget",
+          "params" => ["count", "seconds"],
+          "doc" => "Returns a reference to this client that sends at most `count` requests in any `seconds`."
         }
       ]
     }
@@ -260,11 +277,17 @@ defmodule Glebe.HTTP do
 
   @impl Native
   def handle_message({:request, req}, from, state) do
+    {origins, budgets} = facet(Native.facet(from))
+
+    # Check the first URL's scope here too, so a request the scope refuses
+    # spends no budget. The client checks each redirect's.
     with {:ok, request} <- Request.new(req, state),
-         :ok <- room(state) do
+         :ok <- room(state),
+         :ok <- in_scope(request, origins),
+         {:ok, state} <- spend(state, budgets) do
       ctx = %{
         policy: state.policy,
-        origins: origins(Native.facet(from)),
+        origins: origins,
         credentials: state.credentials.by_origin,
         stall: request.stall,
         cacerts: state.cacerts
@@ -279,14 +302,16 @@ defmodule Glebe.HTTP do
   end
 
   def handle_message({:scope, origin}, from, state) do
+    {origins, budgets} = facet(Native.facet(from))
+
     with {:ok, origin} <- Request.origin(origin) do
-      case origins(Native.facet(from)) do
+      case origins do
         nil ->
-          {:reply, Native.facet_ref({:origins, MapSet.new([origin])}), state}
+          {:reply, facet_ref(MapSet.new([origin]), budgets), state}
 
         origins ->
           if MapSet.member?(origins, origin),
-            do: {:reply, Native.facet_ref({:origins, MapSet.new([origin])}), state},
+            do: {:reply, facet_ref(MapSet.new([origin]), budgets), state},
             else:
               {:error,
                http("not_sent", "forbidden", "#{Request.origin_text(origin)} is outside this reference's scope"),
@@ -297,9 +322,30 @@ defmodule Glebe.HTTP do
     end
   end
 
+  def handle_message({:budget, count, seconds}, from, state) do
+    {origins, budgets} = facet(Native.facet(from))
+
+    cond do
+      not (is_integer(count) and count in 1..100_000 and is_integer(seconds) and seconds in 1..2_678_400) ->
+        {:error, type("(:budget, count, seconds) takes a count from 1 to 100000 and seconds from 1 to 2678400"),
+         state}
+
+      map_size(state.budgets) >= @max_budgets ->
+        {:error, type("this client already keeps #{@max_budgets} budgets"), state}
+
+      true ->
+        id = map_size(state.budgets)
+        budget = %{count: count, window: seconds * 1000, sent: []}
+        {:reply, facet_ref(origins, [id | budgets]), put_in(state.budgets[id], budget)}
+    end
+  end
+
   def handle_message(_message, _from, state) do
-    {:error, %{"kind" => "no_handler", "message" => "an HTTP client takes (:request, req) and (:scope, origin)"},
-     state}
+    {:error,
+     %{
+       "kind" => "no_handler",
+       "message" => "an HTTP client takes (:request, req), (:scope, origin) and (:budget, count, seconds)"
+     }, state}
   end
 
   @impl Native
@@ -325,8 +371,53 @@ defmodule Glebe.HTTP do
       else: {:error, http("not_sent", "busy", "#{state.max_requests} requests are already in flight")}
   end
 
-  defp origins(nil), do: nil
-  defp origins({:origins, origins}), do: origins
+  defp in_scope(_request, nil), do: :ok
+
+  defp in_scope(request, origins) do
+    if MapSet.member?(origins, request.url.origin),
+      do: :ok,
+      else:
+        {:error,
+         http("not_sent", "forbidden", "#{Request.origin_text(request.url.origin)} is outside this reference's scope")}
+  end
+
+  # A reference's facet is `{:origins, origins, budgets}`: the origins it
+  # reaches, or nil for every one, and the ids of the budgets it spends.
+  defp facet(nil), do: {nil, []}
+  defp facet({:origins, origins, budgets}), do: {origins, budgets}
+
+  defp facet_ref(origins, budgets), do: Native.facet_ref({:origins, origins, budgets})
+
+  # Records a request against each of `budgets`, or returns an error
+  # when one is spent, recording nothing.
+  defp spend(state, []), do: {:ok, state}
+
+  defp spend(state, budgets) do
+    now = System.monotonic_time(:millisecond)
+
+    current =
+      Map.new(budgets, fn id ->
+        budget = state.budgets[id]
+        {id, %{budget | sent: Enum.take_while(budget.sent, &(&1 > now - budget.window))}}
+      end)
+
+    case Enum.find(Map.values(current), &(length(&1.sent) >= &1.count)) do
+      nil ->
+        sent = Map.new(current, fn {id, budget} -> {id, %{budget | sent: [now | budget.sent]}} end)
+        {:ok, %{state | budgets: Map.merge(state.budgets, sent)}}
+
+      spent ->
+        wait = div(List.last(spent.sent) + spent.window - now, 1000) + 1
+
+        {:error,
+         http(
+           "not_sent",
+           "budget",
+           "this reference's budget of #{spent.count} requests per #{div(spent.window, 1000)} seconds is spent; " <>
+             "the next frees in #{wait} seconds"
+         )}
+    end
+  end
 
   # Runs in a process of its own. Catch everything, so that no crash
   # report can print the request's bound fields, and answer the caller.

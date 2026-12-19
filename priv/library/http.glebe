@@ -34,6 +34,13 @@ fn scope(http, origin) {
   return call(http, (:scope, origin))
 }
 
+/// Returns a reference to the same client that sends at most `count`
+/// requests in any `seconds`, besides the limits `http` already has. A
+/// request past the budget raises `http` with reason "budget".
+fn budget(http, count, seconds) {
+  return call(http, (:budget, count, seconds))
+}
+
 /// Returns the first value of the header `name`, lowercase, in the
 /// `headers` of a response, or nil.
 fn header(headers, name) {
