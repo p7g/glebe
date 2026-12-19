@@ -641,6 +641,198 @@ defmodule Ceiling.Closures do
   defp for_range(_i, _last, frame, _body), do: frame
 end
 
+defmodule Ceiling.Chained do
+  # The loops as closures that take the locals and the fuel count as
+  # separate arguments. A statement doesn't return: it calls the next
+  # statement with the locals as they now are, so the locals stay in
+  # variables and no tuple is built. The closures are split as in
+  # `Ceiling.Closures`.
+  #
+  # An expression closure takes the locals and returns a value. It can't
+  # return a new fuel count as well, so it does only the work that charges
+  # nothing and raises nothing, and returns `@slow` for the rest. The
+  # statement then writes the count to the process dictionary, runs the
+  # general code, and reads the count back.
+  #
+  # What runs after a block is a value passed along as `k`: a closure, or
+  # a loop's `{test, body, k}`, which `while2/4` and `range4/8` run again.
+  alias Ceiling.Rt
+  alias Glebe.{Ops, Turn}
+
+  @left Turn.left_key()
+  @slow :"$glebe_slow"
+  @small_max Bitwise.bsl(1, 59) - 1
+
+  defmacrop charge(f, cost) do
+    quote do
+      case unquote(f) - unquote(cost) do
+        left when left < 0 ->
+          :erlang.put(@left, left)
+          Turn.refill()
+          :erlang.get(@left)
+
+        left ->
+          left
+      end
+    end
+  end
+
+  defmacrop add(a, b) do
+    quote do
+      if is_integer(unquote(a)) and is_integer(unquote(b)) do
+        case unquote(a) + unquote(b) do
+          n when n > @small_max or n < -@small_max -> @slow
+          n -> n
+        end
+      else
+        @slow
+      end
+    end
+  end
+
+  defmacrop mod(a, c) do
+    quote do
+      if is_integer(unquote(a)) do
+        case rem(unquote(a), unquote(c)) do
+          r when r < 0 -> r + unquote(c)
+          r -> r
+        end
+      else
+        @slow
+      end
+    end
+  end
+
+  # Runs `call`, which can charge or raise, with the process dictionary
+  # holding the fuel count `f`. Returns `{result, fuel}`.
+  defmacrop synced(f, call) do
+    quote do
+      :erlang.put(@left, unquote(f))
+      result = unquote(call)
+      {result, :erlang.get(@left)}
+    end
+  end
+
+  # Locals: n, i
+  def count do
+    test = fn n, i -> if is_number(i) and is_number(n), do: i < n, else: @slow end
+
+    body = fn f, n, i, k ->
+      f = charge(f, 6)
+
+      case add(i, 1) do
+        @slow ->
+          {v, f} = synced(f, Rt.add(i, 1))
+          resume2(k, f, n, v)
+
+        v ->
+          resume2(k, f, n, v)
+      end
+    end
+
+    done = fn f, _n, i ->
+      :erlang.put(@left, charge(f, 2))
+      i
+    end
+
+    fn n ->
+      f = charge(:erlang.get(@left), 6)
+      while2({test, body, done}, f, n, 0)
+    end
+  end
+
+  defp while2({test, body, k} = loop, f, n, i) do
+    case test.(n, i) do
+      true ->
+        body.(f, n, i, loop)
+
+      false ->
+        k.(f, n, i)
+
+      @slow ->
+        {more?, f} = synced(f, Rt.compare(:<, i, n, [:lt]))
+        if more?, do: body.(f, n, i, loop), else: k.(f, n, i)
+    end
+  end
+
+  defp resume2({_test, _body, _k} = loop, f, n, i), do: while2(loop, f, n, i)
+  defp resume2(k, f, n, i), do: k.(f, n, i)
+
+  # Locals: data, a, b, i
+  def checksum do
+    index = fn d, _a, _b, i ->
+      case d do
+        {:bytes, bin} when is_integer(i) and i >= 0 and i < byte_size(bin) -> :binary.at(bin, i)
+        _ -> @slow
+      end
+    end
+
+    plus1 = fn d, a, b, i ->
+      x = index.(d, a, b, i)
+      add(a, x)
+    end
+
+    mod1 = fn d, a, b, i ->
+      t = plus1.(d, a, b, i)
+      mod(t, 65521)
+    end
+
+    plus2 = fn _d, a, b, _i -> add(b, a) end
+
+    mod2 = fn d, a, b, i ->
+      t = plus2.(d, a, b, i)
+      mod(t, 65521)
+    end
+
+    stmt2 = fn f, d, a, b, i, k ->
+      case mod2.(d, a, b, i) do
+        @slow ->
+          {v, f} = synced(f, Ops.binary(:%, Rt.add(b, a), 65521, nil))
+          resume4(k, f, d, a, v, i)
+
+        v ->
+          resume4(k, f, d, a, v, i)
+      end
+    end
+
+    stmt1 = fn f, d, a, b, i, k ->
+      case mod1.(d, a, b, i) do
+        @slow ->
+          {v, f} = synced(f, Ops.binary(:%, Rt.add(a, Rt.get(d, i)), 65521, nil))
+          stmt2.(f, d, v, b, i, k)
+
+        v ->
+          stmt2.(f, d, v, b, i, k)
+      end
+    end
+
+    body = fn f, d, a, b, i, k ->
+      f = charge(f, 17)
+      stmt1.(f, d, a, b, i, k)
+    end
+
+    done = fn f, _d, a, b, _i ->
+      :erlang.put(@left, charge(f, 7))
+      t = Ops.binary(:*, b, 65536, nil)
+      Rt.add(t, a)
+    end
+
+    fn data ->
+      f = charge(:erlang.get(@left), 10)
+      last = Rt.range_end(Glebe.Builtins.Bytes.len(data))
+      range4({last, body, done}, f, data, 1, 0, -1)
+    end
+  end
+
+  # Runs the body for the index after `i`, or the code after the loop.
+  defp range4({last, body, k} = loop, f, d, a, b, i) do
+    if i < last, do: body.(f, d, a, b, i + 1, loop), else: k.(f, d, a, b, i)
+  end
+
+  defp resume4({_last, _body, _k} = loop, f, d, a, b, i), do: range4(loop, f, d, a, b, i)
+  defp resume4(k, f, d, a, b, i), do: k.(f, d, a, b, i)
+end
+
 defmodule Ceiling do
   alias Glebe.{Bytes, Code, Heap, Turn, Value}
 
@@ -702,9 +894,17 @@ defmodule Ceiling do
 
       built =
         case name do
-          "count" -> [{"closures2", Ceiling.Closures.count()}]
-          "checksum" -> [{"closures2", Ceiling.Closures.checksum()}]
-          _ -> []
+          "count" ->
+            [{"closures2", Ceiling.Closures.count()}, {"closures3", Ceiling.Chained.count()}]
+
+          "checksum" ->
+            [
+              {"closures2", Ceiling.Closures.checksum()},
+              {"closures3", Ceiling.Chained.checksum()}
+            ]
+
+          _ ->
+            []
         end
 
       variants =
