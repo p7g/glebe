@@ -100,6 +100,12 @@ defmodule Bench.Fuel do
     return s
   }
 
+  fn pushes(n) {
+    let xs = []
+    for i in 0..n { List.push(xs, i) }
+    return List.len(xs)
+  }
+
   fn maps(n) {
     let m = {}
     for i in 0..n { m[i % 100] = Map.get(m, i % 100, 0) + 1 }
@@ -117,15 +123,25 @@ defmodule Bench.Fuel do
     if n < 2 { return n }
     return fib(n - 1) + fib(n - 2)
   }
+
+  fn small_calls(n) {
+    let xs = [1, 2, 3]
+    let m = {"a": 1}
+    let s = 0
+    for i in 0..n { s += List.first(xs) + List.last(xs) + Map.len(m) + min(i, 1) + max(0, 1) }
+    return s
+  }
   """
 
   @programs [
     {"loop", [200_000]},
     {"while_loop", [200_000]},
     {"lists", [100_000]},
+    {"pushes", [100_000]},
     {"maps", [100_000]},
     {"closures", [100_000]},
-    {"fib", [22]}
+    {"fib", [22]},
+    {"small_calls", [100_000]}
   ]
 
   def run do
@@ -175,7 +191,9 @@ defmodule Bench.Turns do
     {:ok, actor} = Actor.start(module, "A")
     {:ok, server} = GenServer.start(Server, 0)
 
-    per_call = fn fun -> Bench.round(Bench.time(fn -> Enum.each(1..@calls, fun) end) * 1000 / @calls) end
+    per_call = fn fun ->
+      Bench.round(Bench.time(fn -> Enum.each(1..@calls, fun) end) * 1000 / @calls)
+    end
 
     Bench.row(~w(what ns_per_call))
     Bench.row(["glebe noop", per_call.(fn _ -> Actor.call(actor, {:noop}) end)])
@@ -184,7 +202,10 @@ defmodule Bench.Turns do
     Bench.row(["genserver set", per_call.(fn i -> GenServer.call(server, {:set, i}) end)])
 
     # Parts of a turn, run in this process.
-    Bench.row(["Turn.run, empty", per_call.(fn _ -> Turn.run(Heap.new(), {0}, 1000, fn -> nil end) end)])
+    Bench.row([
+      "Turn.run, empty",
+      per_call.(fn _ -> Turn.run(Heap.new(), {0}, 1000, fn -> nil end) end)
+    ])
 
     Bench.row([
       ":timer.exit_after and cancel",
@@ -201,7 +222,10 @@ defmodule Bench.Turns do
       per_call.(fn i -> Glebe.Watchdog.release(cell, Glebe.Watchdog.watch(cell, i, 30_000)) end)
     ])
 
-    Bench.row(["Process.info reductions", per_call.(fn _ -> Process.info(self(), :reductions) end)])
+    Bench.row([
+      "Process.info reductions",
+      per_call.(fn _ -> Process.info(self(), :reductions) end)
+    ])
   end
 end
 
@@ -355,8 +379,10 @@ defmodule Bench.Builtins do
       "repeat" => {"String.repeat", text, &(2 * &1)},
       "plus" => {"+", text, &(2 * &1)},
       "json_encode" => {"JSON.encode", json_value, &json_units.(json_value.(&1))},
-      "json_decode" => {"JSON.decode", &JSON.encode!(json_value.(&1)), &byte_size(JSON.encode!(json_value.(&1)))},
-      "inspect_list" => {"inspect", ints, &(&1 |> ints.() |> inspect(limit: :infinity) |> byte_size())},
+      "json_decode" =>
+        {"JSON.decode", &JSON.encode!(json_value.(&1)), &byte_size(JSON.encode!(json_value.(&1)))},
+      "inspect_list" =>
+        {"inspect", ints, &(&1 |> ints.() |> inspect(limit: :infinity) |> byte_size())},
       "copy_list" => {"copy", ints, & &1},
       "equal_lists" => {"compare", &{ints.(&1), ints.(&1)}, & &1},
       "equal_tuples" =>
@@ -370,7 +396,8 @@ defmodule Bench.Builtins do
         {"Bytes.to_string", &%Glebe.Bytes{data: mixed.(&1)}, &byte_size(mixed.(&1))},
       "bytes_to_list" => {"Bytes.to_list", bytes, & &1},
       "bytes_concat" =>
-        {"Bytes.concat", &List.duplicate(%Glebe.Bytes{data: "abcdefg"}, div(&1, 8)), &(div(&1, 8) * 7)},
+        {"Bytes.concat", &List.duplicate(%Glebe.Bytes{data: "abcdefg"}, div(&1, 8)),
+         &(div(&1, 8) * 7)},
       "bytes_xor" => {"Bytes.xor", bytes, & &1},
       "bytes_from" => {"Bytes.from", &List.duplicate(97, &1), & &1},
       "bytes_index_of" => {"Bytes.index_of", bytes, & &1},
@@ -379,7 +406,8 @@ defmodule Bench.Builtins do
       "to_hex" => {"Bytes.to_hex", bytes, & &1},
       "from_hex" => {"Bytes.from_hex", &Base.encode16(text.(div(&1, 2))), &(div(&1, 2) * 2)},
       "to_base64" => {"Bytes.to_base64", bytes, & &1},
-      "from_base64" => {"Bytes.from_base64", &Base.encode64(text.(&1)), &byte_size(Base.encode64(text.(&1)))},
+      "from_base64" =>
+        {"Bytes.from_base64", &Base.encode64(text.(&1)), &byte_size(Base.encode64(text.(&1)))},
       "hash" => {"Bytes.hash", bytes, & &1},
       # Three digests per HMAC of nothing, each with a loop step around
       # it, so the per-call price errs high.
@@ -388,7 +416,8 @@ defmodule Bench.Builtins do
       "url_encode" => {"URL.encode", mixed, &byte_size(mixed.(&1))},
       "url_decode" => {"URL.decode", &escaped.(mixed.(&1)), &byte_size(escaped.(mixed.(&1)))},
       # One field whose value is mixed text, for the price per byte.
-      "encode_form" => {"URL.encode_form", &[{"payload", mixed.(&1)}], &(7 + byte_size(mixed.(&1)))},
+      "encode_form" =>
+        {"URL.encode_form", &[{"payload", mixed.(&1)}], &(7 + byte_size(mixed.(&1)))},
       "decode_form" =>
         {"URL.decode_form", &URI.encode_query([{"payload", mixed.(&1)}]),
          &byte_size(URI.encode_query([{"payload", mixed.(&1)}]))},
@@ -406,7 +435,10 @@ defmodule Bench.Builtins do
     module = Bench.load(@source)
     cases = cases()
     names = names || cases |> Map.keys() |> Enum.sort()
-    Bench.row(~w(builtin table_name ns_per_unit suggested_milli current_milli ns_per_fuel_charged))
+
+    Bench.row(
+      ~w(builtin table_name ns_per_unit suggested_milli current_milli ns_per_fuel_charged)
+    )
 
     for name <- names do
       {table_name, arg, units, sizes} =
@@ -426,7 +458,15 @@ defmodule Bench.Builtins do
       fuel = Bench.prepared(module, name, [arg.(List.last(sizes))]).()
       suggested = ceil(slope * 10) * 10
       current = Map.get(Glebe.Cost.prices(), table_name)
-      Bench.row([name, table_name, Bench.round(slope), suggested, current, Bench.round(ns / fuel)])
+
+      Bench.row([
+        name,
+        table_name,
+        Bench.round(slope),
+        suggested,
+        current,
+        Bench.round(ns / fuel)
+      ])
     end
   end
 end
@@ -564,7 +604,9 @@ defmodule Bench.Discovery do
     points =
       for n <- [1_000, 4_000, 16_000, 64_000] do
         source = "let y = x\n" <> String.duplicate(line, div(n, byte_size(line))) <> "y"
-        {byte_size(source), Bench.time(fn -> {:ok, _} = Glebe.Eval.compile(source, ["x"]) end, 5) * 1000}
+
+        {byte_size(source),
+         Bench.time(fn -> {:ok, _} = Glebe.Eval.compile(source, ["x"]) end, 5) * 1000}
       end
 
     row("eval", points)
@@ -629,7 +671,10 @@ defmodule Bench.Loading do
       {:ok, _} = Code.load(rt, Map.new(0..(n - 1), &{path(&1), source(&1, 0)}))
 
       bottom = Bench.time(fn -> {:ok, _} = Code.load(rt, %{path(0) => source(0, next())}) end, 5)
-      top = Bench.time(fn -> {:ok, _} = Code.load(rt, %{path(n - 1) => source(n - 1, next())}) end, 5)
+
+      top =
+        Bench.time(fn -> {:ok, _} = Code.load(rt, %{path(n - 1) => source(n - 1, next())}) end, 5)
+
       Runtime.stop(rt)
 
       Bench.row([n, ms(bottom), ms(top), ms(bottom / n)])
@@ -642,7 +687,8 @@ defmodule Bench.Loading do
   defp path(i), do: "m#{i}"
   defp ms(us), do: Float.round(us / 1000, 2)
 
-  defp source(0, k), do: "fn f() { return #{k} }\nactor A0 { n = 0\n on get() { return f() + this.n } }"
+  defp source(0, k),
+    do: "fn f() { return #{k} }\nactor A0 { n = 0\n on get() { return f() + this.n } }"
 
   defp source(i, k) do
     """

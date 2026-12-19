@@ -1060,11 +1060,14 @@ defmodule Glebe.Compile do
   end
 
   defp expr({:call, _, {:builtin, _, module, name} = callee, args}, ctx)
-       when length(args) in 1..3 do
-    # Call a built-in that has a function of its own directly.
+       when length(args) <= 3 do
+    # Call the built-in's own function, without an argument list.
     case {Glebe.Builtins.Impl.direct(module, name, length(args)), args} do
       {nil, _} ->
         call(callee, args, ctx)
+
+      {f, []} ->
+        fn _frame -> f.() end
 
       {f, [x]} ->
         x = expr(x, ctx)

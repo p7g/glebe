@@ -129,9 +129,24 @@ defmodule Glebe.Builtins do
   # references, so it can't use these.
   @effects ~w(spawn spawn_at call send monitor revocable narrow eval exit)
 
+  @all Enum.sort(
+         for(
+           {module, functions} <- @modules,
+           {name, arities} <- functions,
+           arity <- arities,
+           do: {module, name, arity}
+         ) ++ for({name, arities} <- @functions, arity <- arities, do: {nil, name, arity})
+       )
+
   @doc false
   # Returns the names of the global functions above.
   def effects, do: @effects
+
+  @doc """
+  Returns every built-in function as `{module, name, arity}`, sorted, with
+  one entry per arity it accepts. The module of a global function is nil.
+  """
+  def all, do: @all
 
   @doc """
   Returns the arities of the global function `name`, or nil if there is

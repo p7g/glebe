@@ -49,32 +49,57 @@ defmodule Glebe.Builtins.Impl do
   def call(module, name, _args),
     do: raise_error(:internal, "#{module}.#{name} isn't available yet")
 
+  # The built-ins that loops call most, with functions that skip `call/3`
+  # and the generic code behind it. The other built-ins get a function
+  # generated below that calls `call/3`.
+  @fast %{
+    {"List", "push", 2} => :list_push,
+    {"List", "len", 1} => :list_len,
+    {"List", "pop", 1} => :list_pop,
+    {"Map", "get", 2} => :map_get,
+    {"Map", "get", 3} => :map_get,
+    {"Map", "has", 2} => :map_has,
+    {"String", "len", 1} => :string_len,
+    {"String", "byte_len", 1} => :string_byte_len,
+    {"Int", "div", 2} => :int_div,
+    {"Int", "and", 2} => :int_and,
+    {"Int", "or", 2} => :int_or,
+    {"Int", "xor", 2} => :int_xor,
+    {"Int", "shl", 2} => :int_shl,
+    {"Int", "shr", 2} => :int_shr,
+    {"Tuple", "len", 1} => :tuple_len,
+    {"Bytes", "len", 1} => :bytes_len,
+    {"Bytes", "at", 2} => :bytes_at,
+    {"Bytes", "slice", 3} => :bytes_slice
+  }
+
+  @direct Map.new(Glebe.Builtins.all(), fn {module, name, _arity} = key ->
+            {key, Map.get(@fast, key, :"direct #{if module, do: module <> "."}#{name}")}
+          end)
+
   @doc """
   Returns a function of `arity` arguments that runs the built-in `name`
-  of `module` as `call/3` does, or nil when the built-in has none.
-  `Glebe.Compile` calls the function directly, which saves building the
-  argument list and finding the built-in by name on each call. Only the
-  built-ins that loops call most have one.
+  of `module` as `call/3` does, or nil when the built-in doesn't take
+  `arity` arguments. `Glebe.Compile` calls the function directly, which
+  saves building the argument list and finding the built-in by name on
+  each call.
   """
-  def direct("List", "push", 2), do: &list_push/2
-  def direct("List", "len", 1), do: &list_len/1
-  def direct("List", "pop", 1), do: &list_pop/1
-  def direct("Map", "get", 2), do: &map_get(&1, &2, nil)
-  def direct("Map", "get", 3), do: &map_get/3
-  def direct("Map", "has", 2), do: &map_has/2
-  def direct("String", "len", 1), do: &string_len/1
-  def direct("String", "byte_len", 1), do: &string_byte_len/1
-  def direct("Int", "div", 2), do: &int_div/2
-  def direct("Int", "and", 2), do: &int_bits("and", &1, &2)
-  def direct("Int", "or", 2), do: &int_bits("or", &1, &2)
-  def direct("Int", "xor", 2), do: &int_xor/2
-  def direct("Int", "shl", 2), do: &int_bits("shl", &1, &2)
-  def direct("Int", "shr", 2), do: &int_bits("shr", &1, &2)
-  def direct("Tuple", "len", 1), do: &tuple_len/1
-  def direct("Bytes", "len", 1), do: &Glebe.Builtins.Bytes.len/1
-  def direct("Bytes", "at", 2), do: &Glebe.Builtins.Bytes.at/2
-  def direct("Bytes", "slice", 3), do: &Glebe.Builtins.Bytes.slice/3
-  def direct(_module, _name, _arity), do: nil
+  def direct(module, name, arity) do
+    case Map.fetch(@direct, {module, name, arity}) do
+      {:ok, function} -> Function.capture(__MODULE__, function, arity)
+      :error -> nil
+    end
+  end
+
+  # Generate a function for each built-in without one in `@fast`.
+  for {{module, name, arity}, function} <- @direct,
+      not Map.has_key?(@fast, {module, name, arity}) do
+    args = Macro.generate_arguments(arity, __MODULE__)
+
+    @doc false
+    def unquote(function)(unquote_splicing(args)),
+      do: call(unquote(module), unquote(name), unquote(args))
+  end
 
   @doc false
   def list_push({:obj, id} = l, v) do
@@ -91,6 +116,9 @@ defmodule Glebe.Builtins.Impl do
 
   @doc false
   def list_pop(l), do: list("pop", [l])
+
+  @doc false
+  def map_get(m, k), do: map_get(m, k, nil)
 
   @doc false
   def map_get(m, k, default) do
@@ -114,8 +142,29 @@ defmodule Glebe.Builtins.Impl do
   def tuple_len(t), do: tuple_size(tuple!(t, "Tuple.len"))
 
   @doc false
+  def int_and(a, b), do: int_bits("and", a, b)
+
+  @doc false
+  def int_or(a, b), do: int_bits("or", a, b)
+
+  @doc false
   def int_xor(a, b) when is_integer(a) and is_integer(b), do: Bitwise.bxor(a, b)
   def int_xor(a, b), do: int_bits("xor", a, b)
+
+  @doc false
+  def int_shl(a, b), do: int_bits("shl", a, b)
+
+  @doc false
+  def int_shr(a, b), do: int_bits("shr", a, b)
+
+  @doc false
+  def bytes_len(b), do: Glebe.Builtins.Bytes.len(b)
+
+  @doc false
+  def bytes_at(b, i), do: Glebe.Builtins.Bytes.at(b, i)
+
+  @doc false
+  def bytes_slice(b, from, to), do: Glebe.Builtins.Bytes.slice(b, from, to)
 
   # ---------------------------------------------------------------------
   # Global functions
