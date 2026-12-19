@@ -1229,13 +1229,14 @@ defmodule Glebe.Compile do
     layout = ctx.layouts[path]
     index = layout.constants[name]
     hash = layout.module.hash
+    key = Code.key(hash)
 
     # A constant whose value is a scalar is the same every time, so use it
     # directly. Build any other (a tuple, range or lambda) on each read.
     case value_node(layout, index) do
       {:lit, _, _} = node -> expr(node, ctx)
       {:sym, _, _} = node -> expr(node, ctx)
-      _ -> ex(do: Code.call(hash, index, []))
+      _ -> ex(do: Code.call(key, hash, index, []))
     end
   end
 
@@ -1485,14 +1486,16 @@ defmodule Glebe.Compile do
   defp callee({:fn_ref, _, path, name}, ctx) do
     layout = ctx.layouts[path]
     hash = layout.module.hash
+    key = Code.key(hash)
     index = layout.functions[name]
-    {:known, fn args -> Code.call(hash, index, args) end}
+    {:known, fn args -> Code.call(key, hash, index, args) end}
   end
 
   defp callee({:helper, _, name}, ctx) do
     hash = ctx.hash
+    key = Code.key(hash)
     index = ctx.actor.helpers[name]
-    {:known, fn args -> Code.call(hash, index, args) end}
+    {:known, fn args -> Code.call(key, hash, index, args) end}
   end
 
   defp callee({:builtin, _, module, name}, _ctx),

@@ -105,7 +105,7 @@ defmodule Glebe.EvalTest do
     source = "fn main() { return eval(#{inspect(snippet)}, {\"n\": 2}) }"
 
     assert {:ok, _} = TestRun.call(source, "main")
-    assert :persistent_term.get({Code, module.hash}, nil) == nil
+    refute Code.registered?(module.hash)
   end
 
   test "a lambda made by eval can be called after eval returns" do
@@ -114,7 +114,7 @@ defmodule Glebe.EvalTest do
     source = "fn main() {\nlet f = eval(#{inspect(snippet)}, {\"k\": 3})\nreturn f(2)\n}"
 
     assert {:ok, 6} = TestRun.call(source, "main")
-    assert :persistent_term.get({Code, module.hash}, nil) != nil
+    assert Code.registered?(module.hash)
   end
 
   test "eval inside eval reaches the built-in" do

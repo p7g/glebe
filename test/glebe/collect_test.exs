@@ -108,7 +108,7 @@ defmodule Glebe.CollectTest do
     {source, module.hash}
   end
 
-  defp registered?(hash), do: :persistent_term.get({Code, hash}, nil) != nil
+  defp registered?(hash), do: Code.registered?(hash)
 
   test "a lambda from eval stays while a field holds it", %{rt: rt} do
     holder = spawn_holder(rt)

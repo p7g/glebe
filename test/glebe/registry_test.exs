@@ -147,5 +147,5 @@ defmodule Glebe.RegistryTest do
     refute registered?(trial["lib"])
   end
 
-  defp registered?(hash), do: :persistent_term.get({Glebe.Code, hash}, nil) != nil
+  defp registered?(hash), do: Glebe.Code.registered?(hash)
 end

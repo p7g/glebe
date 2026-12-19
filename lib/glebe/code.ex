@@ -2,8 +2,9 @@ defmodule Glebe.Code do
   @moduledoc """
   Holds compiled modules and calls their functions.
 
-  A compiled module is stored under its version hash in `:persistent_term`,
-  so any process can call it without copying it. Function values name
+  A compiled module is stored in `:persistent_term`, where its version
+  hash finds it, so any process can call it without copying it. Function
+  values name
   their code by hash and index, `{:fn, hash, index, captures}` with
   `captures` a tuple value, so they stay valid in any process on the
   node, until `Glebe.Collector` erases a module nothing refers to.
@@ -247,10 +248,45 @@ defmodule Glebe.Code do
   """
   def register(%Module{hash: hash} = module, holder \\ nil) do
     Glebe.Collector.registered(module, holder)
-    key = {__MODULE__, hash}
-    if :persistent_term.get(key, nil) == nil, do: :persistent_term.put(key, module)
+    if lookup(hash) == nil, do: store(key(hash), module)
     :ok
   end
+
+  # A module is stored under an integer made from the start of its hash,
+  # as `{hash, module, calls}`, with `calls` a tuple of each entry's
+  # `call`. Looking a term up by an integer takes about 4 ns, where a
+  # tuple holding the hash takes about 23 ns, because all of the hash is
+  # hashed again. That lookup is most of what a call of a small function
+  # costs.
+  #
+  # Two hashes can give the same integer, and so can a hash too short to
+  # give one. The module that finds the integer taken is stored under
+  # `{Glebe.Code, hash}` instead, and found there after the integer's
+  # entry turns out to hold another hash.
+  defp store(key, %Module{hash: hash, entries: entries} = module) do
+    calls = entries |> Tuple.to_list() |> Enum.map(& &1.call) |> List.to_tuple()
+
+    if key != nil and :persistent_term.get(key, nil) == nil do
+      :persistent_term.put(key, {hash, module, calls})
+    end
+
+    # Check that the write above happened and wasn't replaced by another
+    # process storing another hash under the same integer just then.
+    case :persistent_term.get(key, nil) do
+      {^hash, _, _} -> :ok
+      _ -> :persistent_term.put({__MODULE__, hash}, {hash, module, calls})
+    end
+  end
+
+  @doc """
+  Returns the integer that finds the module with version `hash` fastest,
+  for `call/4`, or nil when the hash is too short to have one.
+  """
+  def key(<<start::56, _::binary>> = hash), do: start + byte_size(hash)
+  def key(_hash), do: nil
+
+  @doc "Returns whether a module with version `hash` is registered."
+  def registered?(hash), do: lookup(hash) != nil
 
   @doc """
   Returns the registered module with version `hash`. Raises `internal`
@@ -258,11 +294,22 @@ defmodule Glebe.Code do
   something still refers to.
   """
   def fetch(hash) do
-    case :persistent_term.get({__MODULE__, hash}, nil) do
-      nil -> raise_error(:internal, "the code #{inspect(hash)} was collected while still in use")
-      module -> module
+    case lookup(hash) do
+      {_, module, _} -> module
+      nil -> collected(hash)
     end
   end
+
+  # Returns what `store/2` stored for `hash`, or nil.
+  defp lookup(hash) do
+    case :persistent_term.get(key(hash), nil) do
+      {^hash, _, _} = found -> found
+      _ -> :persistent_term.get({__MODULE__, hash}, nil)
+    end
+  end
+
+  defp collected(hash),
+    do: raise_error(:internal, "the code #{inspect(hash)} was collected while still in use")
 
   @doc false
   # Removes the module `hash`. Only `Glebe.Collector` calls it.
@@ -271,7 +318,12 @@ defmodule Glebe.Code do
     # of the erased code can't be called through it. The BEAM module itself
     # stays loaded (see `Glebe.Compile.Beam`).
     :persistent_term.erase({Glebe.Compile.Beam, hash})
-    :persistent_term.erase({__MODULE__, hash})
+    key = key(hash)
+
+    case :persistent_term.get(key, nil) do
+      {^hash, _, _} -> :persistent_term.erase(key)
+      _ -> :persistent_term.erase({__MODULE__, hash})
+    end
   end
 
   @doc """
@@ -281,7 +333,15 @@ defmodule Glebe.Code do
   def collect(timeout \\ :infinity), do: Glebe.Collector.collect(timeout)
 
   @doc "Calls entry `index` of the module `hash` with `args`."
-  def call(hash, index, args), do: invoke(elem(fetch(hash).entries, index), args, {:tup, {}, 0})
+  def call(hash, index, args), do: call(key(hash), hash, index, args)
+
+  @doc "As `call/3`, given `key(hash)` as `key`, which saves working it out."
+  def call(key, hash, index, args) do
+    case :persistent_term.get(key, nil) do
+      {^hash, _, calls} -> elem(calls, index).(args, {:tup, {}, 0})
+      _ -> invoke(elem(fetch(hash).entries, index), args, {:tup, {}, 0})
+    end
+  end
 
   @doc """
   Calls the function value `f` with `args`. Raises `type` when `f` isn't a
