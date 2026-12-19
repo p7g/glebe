@@ -121,7 +121,9 @@ defmodule Glebe.DeadlineTest do
       # a calls b, b calls c, and c's call to a closes the cycle, so c's
       # call fails and c returns the error to b, which returns it to a.
       assert {:ok, {"deadlock", message}} = Actor.call(a, {:start, 1})
-      assert message =~ "Node #{inspect(c)} -> Node #{inspect(a)} -> Node #{inspect(b)} -> Node #{inspect(c)}"
+
+      assert message =~
+               "Node #{inspect(c)} -> Node #{inspect(a)} -> Node #{inspect(b)} -> Node #{inspect(c)}"
     end
   end
 

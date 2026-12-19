@@ -126,7 +126,10 @@ defmodule Glebe.StandardTest do
 
       {:ok, done} = ask(rt, user, tasks, {:scope, "done/"})
       {:ok, nil} = ask(rt, user, done, {:put, "3", "third"})
-      assert {:ok, ["tasks/1", "tasks/2", "tasks/done/3"]} = ask(rt, user, store, {:keys, "tasks/"})
+
+      assert {:ok, ["tasks/1", "tasks/2", "tasks/done/3"]} =
+               ask(rt, user, store, {:keys, "tasks/"})
+
       assert {:ok, ["3"]} = ask(rt, user, done, {:keys})
     end
 
@@ -188,14 +191,22 @@ defmodule Glebe.StandardTest do
       assert eventually(fn -> Runtime.call(rt, user, {:errors}) == {:ok, ["boom"]} end)
 
       {:ok, nil} = Runtime.call(rt, user, {:schedule, 0, {:boom}, nil})
-      assert_receive {:glebe_event, %{reason: :no_on_error, error: %{"kind" => "boom"}, actor: ^user}}
+
+      assert_receive {:glebe_event,
+                      %{reason: :no_on_error, error: %{"kind" => "boom"}, actor: ^user}}
     end
 
     test "after refuses bad arguments", %{rt: rt, user: user} do
       {:ok, clock} = Clock.start(rt)
-      assert {:ok, "type"} = Runtime.call(rt, user, {:try_ask, clock, {:after, -1, user, {:tick, 1}, nil}})
-      assert {:ok, "type"} = Runtime.call(rt, user, {:try_ask, clock, {:after, 1, "me", {:tick, 1}, nil}})
-      assert {:ok, "type"} = Runtime.call(rt, user, {:try_ask, clock, {:after, 1.0e9, user, {:tick, 1}, nil}})
+
+      assert {:ok, "type"} =
+               Runtime.call(rt, user, {:try_ask, clock, {:after, -1, user, {:tick, 1}, nil}})
+
+      assert {:ok, "type"} =
+               Runtime.call(rt, user, {:try_ask, clock, {:after, 1, "me", {:tick, 1}, nil}})
+
+      assert {:ok, "type"} =
+               Runtime.call(rt, user, {:try_ask, clock, {:after, 1.0e9, user, {:tick, 1}, nil}})
     end
   end
 

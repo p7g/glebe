@@ -264,12 +264,14 @@ defmodule Glebe.HTTP do
         %{
           "name" => "scope",
           "params" => ["origin"],
-          "doc" => "Returns a reference to this client that reaches only `origin`, such as \"https://api.example.com\"."
+          "doc" =>
+            "Returns a reference to this client that reaches only `origin`, such as \"https://api.example.com\"."
         },
         %{
           "name" => "budget",
           "params" => ["count", "seconds"],
-          "doc" => "Returns a reference to this client that sends at most `count` requests in any `seconds`."
+          "doc" =>
+            "Returns a reference to this client that sends at most `count` requests in any `seconds`."
         }
       ]
     }
@@ -314,8 +316,11 @@ defmodule Glebe.HTTP do
             do: {:reply, facet_ref(MapSet.new([origin]), budgets), state},
             else:
               {:error,
-               http("not_sent", "forbidden", "#{Request.origin_text(origin)} is outside this reference's scope"),
-               state}
+               http(
+                 "not_sent",
+                 "forbidden",
+                 "#{Request.origin_text(origin)} is outside this reference's scope"
+               ), state}
       end
     else
       {:error, message} -> {:error, type(message), state}
@@ -326,9 +331,12 @@ defmodule Glebe.HTTP do
     {origins, budgets} = facet(Native.facet(from))
 
     cond do
-      not (is_integer(count) and count in 1..100_000 and is_integer(seconds) and seconds in 1..2_678_400) ->
-        {:error, type("(:budget, count, seconds) takes a count from 1 to 100000 and seconds from 1 to 2678400"),
-         state}
+      not (is_integer(count) and count in 1..100_000 and is_integer(seconds) and
+               seconds in 1..2_678_400) ->
+        {:error,
+         type(
+           "(:budget, count, seconds) takes a count from 1 to 100000 and seconds from 1 to 2678400"
+         ), state}
 
       map_size(state.budgets) >= @max_budgets ->
         {:error, type("this client already keeps #{@max_budgets} budgets"), state}
@@ -344,7 +352,8 @@ defmodule Glebe.HTTP do
     {:error,
      %{
        "kind" => "no_handler",
-       "message" => "an HTTP client takes (:request, req), (:scope, origin) and (:budget, count, seconds)"
+       "message" =>
+         "an HTTP client takes (:request, req), (:scope, origin) and (:budget, count, seconds)"
      }, state}
   end
 
@@ -357,7 +366,8 @@ defmodule Glebe.HTTP do
       {from, pending} ->
         # A worker that ended without replying failed before it could.
         if reason != :normal,
-          do: Native.reply_error(from, http("maybe_sent", "internal", "the request's worker ended"))
+          do:
+            Native.reply_error(from, http("maybe_sent", "internal", "the request's worker ended"))
 
         {:noreply, %{state | pending: pending}}
     end
@@ -368,7 +378,8 @@ defmodule Glebe.HTTP do
   defp room(state) do
     if map_size(state.pending) < state.max_requests,
       do: :ok,
-      else: {:error, http("not_sent", "busy", "#{state.max_requests} requests are already in flight")}
+      else:
+        {:error, http("not_sent", "busy", "#{state.max_requests} requests are already in flight")}
   end
 
   defp in_scope(_request, nil), do: :ok
@@ -378,7 +389,11 @@ defmodule Glebe.HTTP do
       do: :ok,
       else:
         {:error,
-         http("not_sent", "forbidden", "#{Request.origin_text(request.url.origin)} is outside this reference's scope")}
+         http(
+           "not_sent",
+           "forbidden",
+           "#{Request.origin_text(request.url.origin)} is outside this reference's scope"
+         )}
   end
 
   # A reference's facet is `{:origins, origins, budgets}`: the origins it
@@ -403,7 +418,9 @@ defmodule Glebe.HTTP do
 
     case Enum.find(Map.values(current), &(length(&1.sent) >= &1.count)) do
       nil ->
-        sent = Map.new(current, fn {id, budget} -> {id, %{budget | sent: [now | budget.sent]}} end)
+        sent =
+          Map.new(current, fn {id, budget} -> {id, %{budget | sent: [now | budget.sent]}} end)
+
         {:ok, %{state | budgets: Map.merge(state.budgets, sent)}}
 
       spent ->
@@ -427,7 +444,8 @@ defmodule Glebe.HTTP do
         Client.run(request, ctx)
       rescue
         exception ->
-          {:error, http("maybe_sent", "internal", "the client failed: #{inspect(exception.__struct__)}")}
+          {:error,
+           http("maybe_sent", "internal", "the client failed: #{inspect(exception.__struct__)}")}
       catch
         _kind, _reason -> {:error, http("maybe_sent", "internal", "the client failed")}
       end

@@ -163,7 +163,8 @@ defmodule Glebe.CheckTest do
         "a constant can't hold a list or a map, which code could change; use a tuple, " <>
           "and copy it with List.from or Map.from_items where code needs a list or map"
 
-      assert {:error, [%{line: 1, column: 9, message: ^message}]} = Check.run(%{"m" => "let A = [1]"})
+      assert {:error, [%{line: 1, column: 9, message: ^message}]} =
+               Check.run(%{"m" => "let A = [1]"})
 
       assert {:error, [%{line: 1, column: 13, message: ^message}]} =
                Check.run(%{"m" => ~s|let A = (1, {"a": 1})|})

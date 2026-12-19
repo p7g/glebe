@@ -14,7 +14,16 @@ defmodule Glebe.Test.HTTPServer do
 
   def start(handler, opts \\ []) do
     owner = self()
-    {:ok, listen} = :gen_tcp.listen(0, [:binary, active: false, packet: :raw, reuseaddr: true, ip: {127, 0, 0, 1}])
+
+    {:ok, listen} =
+      :gen_tcp.listen(0, [
+        :binary,
+        active: false,
+        packet: :raw,
+        reuseaddr: true,
+        ip: {127, 0, 0, 1}
+      ])
+
     {:ok, port} = :inet.port(listen)
     tls = Keyword.get(opts, :tls)
 
@@ -26,7 +35,13 @@ defmodule Glebe.Test.HTTPServer do
     :ok = :gen_tcp.controlling_process(listen, pid)
     scheme = if tls, do: "https", else: "http"
     host = Keyword.get(opts, :host, "127.0.0.1")
-    %{pid: pid, port: port, url: "#{scheme}://#{host}:#{port}", origin: "#{scheme}://#{host}:#{port}"}
+
+    %{
+      pid: pid,
+      port: port,
+      url: "#{scheme}://#{host}:#{port}",
+      origin: "#{scheme}://#{host}:#{port}"
+    }
   end
 
   defp accept(listen, handler, owner, port, tls) do

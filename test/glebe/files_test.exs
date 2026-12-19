@@ -73,14 +73,29 @@ defmodule Glebe.FilesTest do
   end
 
   test "names can't leave the directory", c do
-    outside = Path.join(Path.dirname(c.dir), "glebe-outside-#{System.unique_integer([:positive])}")
+    outside =
+      Path.join(Path.dirname(c.dir), "glebe-outside-#{System.unique_integer([:positive])}")
+
     File.write!(outside, "secret")
     on_exit(fn -> File.rm(outside) end)
     File.ln_s!(outside, Path.join(c.dir, "link"))
     File.mkdir!(Path.join(c.dir, "sub"))
 
-    for name <- ["..", ".", "../x", "/etc/passwd", "a/b", "a\\b", "", ".hidden", "a\0b", "a\nb", "link", "sub",
-                 String.duplicate("x", 256)] do
+    for name <- [
+          "..",
+          ".",
+          "../x",
+          "/etc/passwd",
+          "a/b",
+          "a\\b",
+          "",
+          ".hidden",
+          "a\0b",
+          "a\nb",
+          "link",
+          "sub",
+          String.duplicate("x", 256)
+        ] do
       assert {:error, %{"kind" => "file_failed"}} = call(c, {:read, name, 0, 10}), inspect(name)
       assert {:error, %{"kind" => "file_failed"}} = call(c, {:append, name, "x"}), inspect(name)
       assert {:error, %{"kind" => "file_failed"}} = call(c, {:size, name}), inspect(name)
@@ -115,7 +130,12 @@ defmodule Glebe.FilesTest do
     assert {:ok, nil} = call(c, log, {:write, "log", "ab"})
     assert {:ok, {"ab", 2}} = call(c, log, {:read, "log", 0, 10})
 
-    for message <- [{:read, "other", 0, 10}, {:size, "other"}, {:delete, "other"}, {:only, "other"}] do
+    for message <- [
+          {:read, "other", 0, 10},
+          {:size, "other"},
+          {:delete, "other"},
+          {:only, "other"}
+        ] do
       assert {:error, %{"kind" => "file_failed", "message" => message}} = call(c, log, message)
       assert message =~ "reaches only the file"
     end
@@ -136,11 +156,14 @@ defmodule Glebe.FilesTest do
     {:ok, _} = Code.load(c.rt, %{"agent" => @agent})
     {:ok, agent, _} = Runtime.spawn_root(c.rt, "agent.Agent")
 
-    assert {:ok, {[0, 2], 5, {"a\nbc\n", 5}}} = Runtime.call(c.rt, agent, {:log, c.files, ["a\n", "bc\n"]})
+    assert {:ok, {[0, 2], 5, {"a\nbc\n", 5}}} =
+             Runtime.call(c.rt, agent, {:log, c.files, ["a\n", "bc\n"]})
+
     assert {:ok, "no_handler"} = Runtime.call(c.rt, agent, {:rewrite, c.files})
   end
 
   test "start needs a directory", c do
-    assert {:error, %{"kind" => "file_failed"}} = Files.start(c.rt, dir: Path.join(c.dir, "missing"))
+    assert {:error, %{"kind" => "file_failed"}} =
+             Files.start(c.rt, dir: Path.join(c.dir, "missing"))
   end
 end

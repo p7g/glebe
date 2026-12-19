@@ -5,6 +5,9 @@ defmodule Glebe.Application do
 
   @impl true
   def start(_type, _args) do
-    Supervisor.start_link([Glebe.Watchdog, Glebe.Census, Glebe.Collector], strategy: :one_for_one, name: Glebe.Supervisor)
+    Supervisor.start_link([Glebe.Watchdog, Glebe.Census, Glebe.Collector],
+      strategy: :one_for_one,
+      name: Glebe.Supervisor
+    )
   end
 end

@@ -94,20 +94,30 @@ defmodule Glebe.Files do
         %{
           "name" => "append",
           "params" => ["name", "text"],
-          "doc" => "Adds `text` to the end of the file `name` and returns the byte offset where it begins."
+          "doc" =>
+            "Adds `text` to the end of the file `name` and returns the byte offset where it begins."
         },
         %{
           "name" => "read",
           "params" => ["name", "offset", "count"],
-          "doc" => "Returns (text, next): at most `count` bytes from `offset`, in whole characters, and the offset after them."
+          "doc" =>
+            "Returns (text, next): at most `count` bytes from `offset`, in whole characters, and the offset after them."
         },
-        %{"name" => "size", "params" => ["name"], "doc" => "Returns the file's size in bytes, 0 if it doesn't exist."},
+        %{
+          "name" => "size",
+          "params" => ["name"],
+          "doc" => "Returns the file's size in bytes, 0 if it doesn't exist."
+        },
         %{
           "name" => "write",
           "params" => ["name", "text"],
           "doc" => "Replaces the file's contents with `text`. Not on an append-only reference."
         },
-        %{"name" => "delete", "params" => ["name"], "doc" => "Removes the file. Not on an append-only reference."},
+        %{
+          "name" => "delete",
+          "params" => ["name"],
+          "doc" => "Removes the file. Not on an append-only reference."
+        },
         %{
           "name" => "append_only",
           "params" => [],
@@ -165,7 +175,8 @@ defmodule Glebe.Files do
           {:error, type("(:#{op}, name, text) takes two strings")}
 
         {:read, _, _, _} ->
-          {:error, type("(:read, name, offset, count) takes a name and two integers, offset at least 0")}
+          {:error,
+           type("(:read, name, offset, count) takes a name and two integers, offset at least 0")}
 
         {op, _} when op in [:size, :delete, :only] ->
           {:error, type("a file name is a string")}
@@ -203,7 +214,9 @@ defmodule Glebe.Files do
   defp reach(state, only, name, fun) do
     if only == nil or only == name,
       do: with_path(state, name, fun),
-      else: {:error, failed("this reference reaches only the file #{inspect(only)}, not #{inspect(name)}")}
+      else:
+        {:error,
+         failed("this reference reaches only the file #{inspect(only)}, not #{inspect(name)}")}
   end
 
   # Calls `fun` with the path of `name` in the directory once the name
@@ -234,10 +247,17 @@ defmodule Glebe.Files do
 
   defp regular_or_missing(path, name) do
     case File.lstat(path) do
-      {:ok, %File.Stat{type: :regular}} -> :ok
-      {:error, :enoent} -> :ok
-      {:ok, %File.Stat{type: type}} -> {:error, failed("#{inspect(name)} is a #{type}, not a regular file")}
-      {:error, reason} -> {:error, failed(name, reason)}
+      {:ok, %File.Stat{type: :regular}} ->
+        :ok
+
+      {:error, :enoent} ->
+        :ok
+
+      {:ok, %File.Stat{type: type}} ->
+        {:error, failed("#{inspect(name)} is a #{type}, not a regular file")}
+
+      {:error, reason} ->
+        {:error, failed(name, reason)}
     end
   end
 
@@ -289,7 +309,8 @@ defmodule Glebe.Files do
         {:error,
          %{
            "kind" => "bad_value",
-           "message" => "#{inspect(name)} from offset #{offset} isn't UTF-8 text; read from a character's start"
+           "message" =>
+             "#{inspect(name)} from offset #{offset} isn't UTF-8 text; read from a character's start"
          }}
   end
 
@@ -328,7 +349,11 @@ defmodule Glebe.Files do
   # target, so a reader sees the old contents or the new. The temporary
   # name starts with a dot, which no guest name can.
   defp write(path, text, state) do
-    temp = Path.join(Path.dirname(path), ".tmp-" <> Integer.to_string(System.unique_integer([:positive])))
+    temp =
+      Path.join(
+        Path.dirname(path),
+        ".tmp-" <> Integer.to_string(System.unique_integer([:positive]))
+      )
 
     result =
       with {:ok, file} <- open(temp, [:write, :exclusive]) do

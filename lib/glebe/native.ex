@@ -192,7 +192,8 @@ defmodule Glebe.Native do
   the message came through: revoking that one revokes this one too, and
   this one reaches no handler that one couldn't.
   """
-  def facet_ref(facet), do: %Ref{pid: self(), gates: [{:facet, facet} | Process.get(@inherited, [])]}
+  def facet_ref(facet),
+    do: %Ref{pid: self(), gates: [{:facet, facet} | Process.get(@inherited, [])]}
 
   @doc """
   Returns the facet of the reference a message came through, or nil for

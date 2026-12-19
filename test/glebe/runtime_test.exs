@@ -154,7 +154,13 @@ defmodule Glebe.RuntimeTest do
     {:ok, app, _} = Runtime.spawn_root(rt, "app.App")
     assert :ok = Runtime.send(rt, app, {:fail})
     pid = app.pid
-    assert_receive {:glebe_event, %{actor: %Glebe.Ref{pid: ^pid}, definition: "App", error: %{"kind" => "app_failed"}}}
+
+    assert_receive {:glebe_event,
+                    %{
+                      actor: %Glebe.Ref{pid: ^pid},
+                      definition: "App",
+                      error: %{"kind" => "app_failed"}
+                    }}
   end
 
   test "call refuses what isn't a message" do

@@ -24,7 +24,11 @@ defmodule Glebe.Builtins.Impl do
     # The checker refuses these in a migration's own body. Refuse them here
     # too, for the functions and lambdas a migration calls.
     if Glebe.Actor.migrating?(),
-      do: raise_error(:upgrade_failed, "a migration can't use #{name}, even through a function it calls")
+      do:
+        raise_error(
+          :upgrade_failed,
+          "a migration can't use #{name}, even through a function it calls"
+        )
 
     global(name, args)
   end
@@ -67,6 +71,7 @@ defmodule Glebe.Builtins.Impl do
   # in scope, so only a call through a variable gets here.
   defp global("bindings", []),
     do: raise_error(:type, "bindings must be called by name, not through a variable")
+
   defp global("type", [v]), do: type(v)
   defp global("inspect", [v]), do: Ops.show(v, Turn.heap(), charge: &Cost.charge("inspect", &1))
   defp global("string", [v]) when is_binary(v), do: v

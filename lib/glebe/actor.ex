@@ -172,7 +172,8 @@ defmodule Glebe.Actor do
   @doc false
   # Records a monitor the running turn created, which is kept if the turn
   # returns and removed if it fails.
-  def add_monitor(ref, packed), do: :erlang.put(@monitors, [{ref, packed} | :erlang.get(@monitors)])
+  def add_monitor(ref, packed),
+    do: :erlang.put(@monitors, [{ref, packed} | :erlang.get(@monitors)])
 
   @doc false
   # Returns the default reduction ceiling for a turn with `fuel`.
@@ -216,7 +217,9 @@ defmodule Glebe.Actor do
         {:error, {:type, "the #{key} limit must be a positive integer, not #{inspect(n)}"}}
 
       ceiling != nil and n > Map.fetch!(ceiling, atom) ->
-        {:error, {:limits, "a child's #{key} limit can't exceed its owner's, #{Map.fetch!(ceiling, atom)}"}}
+        {:error,
+         {:limits,
+          "a child's #{key} limit can't exceed its owner's, #{Map.fetch!(ceiling, atom)}"}}
 
       atom == :fuel ->
         # A turn with more fuel needs a higher reduction ceiling, but never
@@ -718,7 +721,8 @@ defmodule Glebe.Actor do
       _ ->
         {{:error,
           packed(
-            {:no_handler, "a control capability takes (:stop,), (:limits, map) and (:upgrade, params)"}
+            {:no_handler,
+             "a control capability takes (:stop,), (:limits, map) and (:upgrade, params)"}
           )}, state}
     end
   end
@@ -742,7 +746,8 @@ defmodule Glebe.Actor do
             {{:error, packed({:upgrade_failed, message})}, state}
 
           {{:error, %{"kind" => kind, "message" => message}}, state} ->
-            {{:error, packed({:upgrade_failed, "the migration raised #{kind}: #{message}"})}, state}
+            {{:error, packed({:upgrade_failed, "the migration raised #{kind}: #{message}"})},
+             state}
         end
       end
     else
@@ -763,7 +768,8 @@ defmodule Glebe.Actor do
       old = state.definition.version
 
       if new < old,
-        do: {:error, "#{path}.#{name} has schema version #{new} in the registry, lower than #{old}"},
+        do:
+          {:error, "#{path}.#{name} has schema version #{new} in the registry, lower than #{old}"},
         else: {:ok, hash, definition}
     else
       {:runtime, nil} -> {:error, "the actor has no runtime, so no registry to upgrade from"}
@@ -798,7 +804,8 @@ defmodule Glebe.Actor do
       # Run the chain one schema version at a time. A step with no
       # migration passes the map on unchanged.
       {fields, last_migrated?} =
-        Enum.reduce(old.version..(definition.version - 1)//1, {fields, false}, fn from, {fields, _} ->
+        Enum.reduce(old.version..(definition.version - 1)//1, {fields, false}, fn from,
+                                                                                  {fields, _} ->
           case Map.fetch(definition.migrations, from) do
             {:ok, entry} -> {migrate_step(hash, entry, from, fields, params), true}
             :error -> {fields, false}
@@ -825,7 +832,11 @@ defmodule Glebe.Actor do
       {:obj, id} = map ->
         if Heap.kind(Turn.heap(), id) == :map,
           do: map,
-          else: raise_error(:upgrade_failed, "the migration from version #{from} returned a list, not a map")
+          else:
+            raise_error(
+              :upgrade_failed,
+              "the migration from version #{from} returned a list, not a map"
+            )
 
       other ->
         raise_error(
@@ -851,7 +862,11 @@ defmodule Glebe.Actor do
 
         {key, _} ->
           shown = Glebe.Ops.show(key, Turn.heap(), limit: 60)
-          raise_error(:upgrade_failed, "the migration returned the key #{shown}, which names no field")
+
+          raise_error(
+            :upgrade_failed,
+            "the migration returned the key #{shown}, which names no field"
+          )
       end
     end
 
@@ -915,7 +930,6 @@ defmodule Glebe.Actor do
       {:glebe_failed, on_error, error} ->
         unhandled(state.context, error, on_error, :sender_ended)
         finish(state)
-
     after
       0 -> exit(:normal)
     end
@@ -956,7 +970,10 @@ defmodule Glebe.Actor do
         # Only this actor's spawn minted its control token, so a control
         # gate with another token can't reach it.
         {:control, token} = List.keyfind(gates, :control, 0)
-        if token == state.context.control, do: :control, else: {:error, {:revoked, "this reference was revoked"}}
+
+        if token == state.context.control,
+          do: :control,
+          else: {:error, {:revoked, "this reference was revoked"}}
 
       true ->
         {name, _arity} = tag = packed_tag(msg)

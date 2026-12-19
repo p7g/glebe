@@ -15,7 +15,10 @@ defmodule Glebe.JSONTest do
 
   test "decodes text and keeps an object's member order" do
     assert {:ok, ["z", "a"]} = run(~S|return Map.keys(JSON.decode(a0))|, [~s|{"z": 1, "a": 2}|])
-    assert {:ok, ~s|{"z":1,"a":[1,2]}|} = run(~S|return JSON.encode(JSON.decode(a0))|, [~s| {"z":1, "a":[1, 2]}\n|])
+
+    assert {:ok, ~s|{"z":1,"a":[1,2]}|} =
+             run(~S|return JSON.encode(JSON.decode(a0))|, [~s| {"z":1, "a":[1, 2]}\n|])
+
     assert {:ok, "é ☃"} = run(~S|return JSON.decode(a0)|, [~s|"\\u00e9 \\u2603"|])
   end
 
@@ -25,7 +28,9 @@ defmodule Glebe.JSONTest do
 
   test "refuses values JSON can't hold" do
     for {value, what} <- [{"(1, 2)", "(1, 2)"}, {"{1: 2}", "a map key 1"}, {":sym", ":sym"}] do
-      assert {:error, %{"kind" => "type", "message" => message}} = run("return JSON.encode(#{value})")
+      assert {:error, %{"kind" => "type", "message" => message}} =
+               run("return JSON.encode(#{value})")
+
       assert message =~ what
     end
 
@@ -44,7 +49,8 @@ defmodule Glebe.JSONTest do
   end
 
   test "an integer past the limit has no Glebe equivalent" do
-    assert {:error, %{"kind" => "bad_value"}} = run("return JSON.decode(a0)", [String.duplicate("9", 400)])
+    assert {:error, %{"kind" => "bad_value"}} =
+             run("return JSON.decode(a0)", [String.duplicate("9", 400)])
   end
 
   test "both charge for the size of the text" do

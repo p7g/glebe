@@ -99,7 +99,8 @@ defmodule Glebe.Turn do
     {:glebe_error, kind, message} -> error(:elixir, {:glebe_error, kind, message})
   end
 
-  defp error({:packed, _max}, {:glebe_error, kind, message}), do: Value.packed_error(kind, message)
+  defp error({:packed, _max}, {:glebe_error, kind, message}),
+    do: Value.packed_error(kind, message)
 
   defp error({:packed, max} = form, {:glebe_raise, value}) do
     {packed, _count} = Value.pack(value, heap(), max)
@@ -108,7 +109,8 @@ defmodule Glebe.Turn do
     {:glebe_error, kind, message} -> error(form, {:glebe_error, kind, message})
   end
 
-  defp error(form, :glebe_fuel), do: error(form, {:glebe_error, :fuel, "the turn ran out of fuel"})
+  defp error(form, :glebe_fuel),
+    do: error(form, {:glebe_error, :fuel, "the turn ran out of fuel"})
 
   defp error(form, :glebe_cpu),
     do:

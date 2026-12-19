@@ -228,7 +228,10 @@ defmodule Glebe.Code do
     # Pin the modules to this process until the runtime pins the ones it
     # registers, so a collection pass can't erase them in between.
     Enum.each(modules, fn {_path, module} -> register(module, self()) end)
-    if holder, do: Enum.each(modules, fn {_path, module} -> Glebe.Collector.pin(module.hash, holder) end)
+
+    if holder,
+      do: Enum.each(modules, fn {_path, module} -> Glebe.Collector.pin(module.hash, holder) end)
+
     if moved != [], do: Glebe.Runtime.register(rt, Map.new(moved, &{&1, modules[&1].hash}))
     Enum.each(modules, fn {_path, module} -> Glebe.Collector.unpin(module.hash, self()) end)
     {:ok, Map.new(modules, fn {path, module} -> {path, module.hash} end)}

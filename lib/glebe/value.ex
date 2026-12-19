@@ -78,6 +78,7 @@ defmodule Glebe.Value do
   end
 
   defp out({:ref, pid, gates}, _heap, _path), do: %Glebe.Ref{pid: pid, gates: gates}
+
   defp out(value, heap, _path) do
     {packed, _count} = pack(value, heap, @opaque_max)
     %Opaque{value: packed}
@@ -301,7 +302,8 @@ defmodule Glebe.Value do
       {:ok, to_elixir(value, heap)}
     end)
   catch
-    {:glebe_error, kind, message} -> {:error, %{"kind" => Atom.to_string(kind), "message" => message}}
+    {:glebe_error, kind, message} ->
+      {:error, %{"kind" => Atom.to_string(kind), "message" => message}}
   end
 
   @doc """

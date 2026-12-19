@@ -54,7 +54,9 @@ defmodule Glebe.CodeLoader do
     do: Registry.load(sources, state.runtime, false, state)
 
   def handle_message(_message, _from, state),
-    do: {:error, %{"kind" => "no_handler", "message" => "a code loader takes (:load, sources)"}, state}
+    do:
+      {:error, %{"kind" => "no_handler", "message" => "a code loader takes (:load, sources)"},
+       state}
 
   @impl Native
   def handle_info({:glebe_release, versions}, state) do

@@ -160,7 +160,10 @@ defmodule Glebe.Runtime do
   defp opaque?(%Glebe.Value.Opaque{}), do: true
   defp opaque?(term) when is_tuple(term), do: term |> Tuple.to_list() |> Enum.any?(&opaque?/1)
   defp opaque?([head | tail]), do: opaque?(head) or opaque?(tail)
-  defp opaque?(%{} = term) when not is_struct(term), do: Enum.any?(term, fn {k, v} -> opaque?(k) or opaque?(v) end)
+
+  defp opaque?(%{} = term) when not is_struct(term),
+    do: Enum.any?(term, fn {k, v} -> opaque?(k) or opaque?(v) end)
+
   defp opaque?(_term), do: false
 
   @doc false
@@ -376,5 +379,6 @@ defmodule Glebe.Runtime do
     end
   end
 
-  defp definition(_modules, name), do: {:error, "a definition's name is a string, not #{inspect(name)}"}
+  defp definition(_modules, name),
+    do: {:error, "a definition's name is a string, not #{inspect(name)}"}
 end

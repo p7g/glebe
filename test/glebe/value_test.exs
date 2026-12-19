@@ -91,7 +91,10 @@ defmodule Glebe.ValueTest do
 
   test "a charge that throws stops the walk" do
     {list, heap} = Heap.new_list(Heap.new(), List.duplicate(0, 5000))
-    assert catch_throw(Value.pack(list, heap, Value.max_message(), fn _ -> throw(:glebe_fuel) end)) == :glebe_fuel
+
+    assert catch_throw(
+             Value.pack(list, heap, Value.max_message(), fn _ -> throw(:glebe_fuel) end)
+           ) == :glebe_fuel
   end
 
   test "unpacking leaves the heap's other objects alone" do

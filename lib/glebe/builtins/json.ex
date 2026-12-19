@@ -31,7 +31,8 @@ defmodule Glebe.Builtins.JSON do
         {tree, :ok, rest} = :json.decode(text, :ok, decoders())
         {tree, rest}
       catch
-        :error, reason when reason == :unexpected_end or elem(reason, 0) in [:invalid_byte, :unexpected_sequence] ->
+        :error, reason
+        when reason == :unexpected_end or elem(reason, 0) in [:invalid_byte, :unexpected_sequence] ->
           raise_error(:json, message(reason))
 
         # `:json` calls `binary_to_float` on number text such as "1e400",
@@ -46,7 +47,11 @@ defmodule Glebe.Builtins.JSON do
   end
 
   def decode(other),
-    do: raise_error(:type, "JSON.decode takes a string, not #{Ops.show(other, Turn.heap(), limit: 200)}")
+    do:
+      raise_error(
+        :type,
+        "JSON.decode takes a string, not #{Ops.show(other, Turn.heap(), limit: 200)}"
+      )
 
   # ---------------------------------------------------------------------
   # Encoding
@@ -82,8 +87,11 @@ defmodule Glebe.Builtins.JSON do
 
         pairs =
           Enum.map(entries, fn
-            {key, value} when is_binary(key) -> [write(key, heap, path), ":", write(value, heap, path)]
-            {key, _value} -> refuse("a map key " <> Ops.show(key, heap, limit: 200))
+            {key, value} when is_binary(key) ->
+              [write(key, heap, path), ":", write(value, heap, path)]
+
+            {key, _value} ->
+              refuse("a map key " <> Ops.show(key, heap, limit: 200))
           end)
 
         ["{", Enum.intersperse(pairs, ","), "}"]
@@ -101,7 +109,11 @@ defmodule Glebe.Builtins.JSON do
   end
 
   defp refuse(what),
-    do: raise_error(:type, "JSON.encode writes nil, booleans, numbers, strings, lists and maps with string keys, not #{what}")
+    do:
+      raise_error(
+        :type,
+        "JSON.encode writes nil, booleans, numbers, strings, lists and maps with string keys, not #{what}"
+      )
 
   # ---------------------------------------------------------------------
   # Decoding

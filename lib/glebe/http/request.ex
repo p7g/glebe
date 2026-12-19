@@ -53,8 +53,12 @@ defmodule Glebe.HTTP.Request do
 
   defp known_fields(map) do
     case Enum.reject(Map.keys(map), &(&1 in @fields)) do
-      [] -> :ok
-      [key | _] -> {:error, "a request has no field #{inspect(key)}; its fields are #{Enum.join(@fields, ", ")}"}
+      [] ->
+        :ok
+
+      [key | _] ->
+        {:error,
+         "a request has no field #{inspect(key)}; its fields are #{Enum.join(@fields, ", ")}"}
     end
   end
 
@@ -83,10 +87,14 @@ defmodule Glebe.HTTP.Request do
   defp limit(_, max), do: {:error, "a request's limit is an integer from 0 to #{max}"}
 
   defp deadline(s, max) when is_number(s) and s > 0 and s <= max, do: {:ok, round(s * 1000)}
-  defp deadline(_, max), do: {:error, "a request's deadline is a number of seconds above 0, at most #{max}"}
+
+  defp deadline(_, max),
+    do: {:error, "a request's deadline is a number of seconds above 0, at most #{max}"}
 
   defp stall(nil, default, _max), do: {:ok, default}
-  defp stall(s, _default, max) when is_number(s) and s > 0 and s * 1000 <= max, do: {:ok, round(s * 1000)}
+
+  defp stall(s, _default, max) when is_number(s) and s > 0 and s * 1000 <= max,
+    do: {:ok, round(s * 1000)}
 
   defp stall(_, _default, max),
     do: {:error, "a request's stall is a number of seconds above 0, at most #{div(max, 1000)}"}

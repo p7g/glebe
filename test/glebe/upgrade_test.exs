@@ -251,7 +251,8 @@ defmodule Glebe.UpgradeTest do
     assert {:ok, 42} = Runtime.call(c.rt, owner, {:get})
     load(c, @v1)
 
-    assert {:ok, {"upgrade_failed", "count.Counter has schema version 1 in the registry, lower than 2"}} =
+    assert {:ok,
+            {"upgrade_failed", "count.Counter has schema version 1 in the registry, lower than 2"}} =
              Runtime.call(c.rt, owner, {:upgrade, %{}})
   end
 

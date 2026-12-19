@@ -22,7 +22,8 @@ defmodule Glebe.Store.DETS do
         {:ok, table}
 
       {:error, reason} ->
-        {:error, %{"kind" => "store_failed", "message" => "can't open #{path}: #{inspect(reason)}"}}
+        {:error,
+         %{"kind" => "store_failed", "message" => "can't open #{path}: #{inspect(reason)}"}}
     end
   end
 
@@ -49,7 +50,9 @@ defmodule Glebe.Store.DETS do
   @impl true
   def keys(table, prefix) do
     :dets.foldl(
-      fn {key, _value}, keys -> if String.starts_with?(key, prefix), do: [key | keys], else: keys end,
+      fn {key, _value}, keys ->
+        if String.starts_with?(key, prefix), do: [key | keys], else: keys
+      end,
       [],
       table
     )

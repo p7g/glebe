@@ -57,7 +57,9 @@ defmodule Glebe.CompileTest do
 
     test "a tuple constant copied into a list gives each reader its own list" do
       extra = "let XS = (1,)"
-      assert value("let a = List.from(XS)\nList.push(a, 2)\nreturn (XS, a)", extra) == {{1}, [1, 2]}
+
+      assert value("let a = List.from(XS)\nList.push(a, 2)\nreturn (XS, a)", extra) ==
+               {{1}, [1, 2]}
     end
 
     test "recursion" do

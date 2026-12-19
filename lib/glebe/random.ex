@@ -36,8 +36,11 @@ defmodule Glebe.Random do
   @impl Native
   def init(opts) do
     case Keyword.fetch(opts, :seed) do
-      {:ok, seed} when is_integer(seed) -> {:ok, %{rand: :rand.seed_s(:exsss, seed), seeded: true}}
-      :error -> {:ok, %{rand: :rand.seed_s(:exsss), seeded: false}}
+      {:ok, seed} when is_integer(seed) ->
+        {:ok, %{rand: :rand.seed_s(:exsss, seed), seeded: true}}
+
+      :error ->
+        {:ok, %{rand: :rand.seed_s(:exsss), seeded: false}}
     end
   end
 
@@ -47,9 +50,21 @@ defmodule Glebe.Random do
       "name" => "Random",
       "doc" => "Returns random values. The module glebe/random wraps these messages.",
       "handlers" => [
-        %{"name" => "int", "params" => ["low", "high"], "doc" => "Returns an integer from `low` to `high`, both included."},
-        %{"name" => "float", "params" => [], "doc" => "Returns a float from 0.0 up to but not including 1.0."},
-        %{"name" => "bytes", "params" => ["n"], "doc" => "Returns a list of `n` integers from 0 to 255."}
+        %{
+          "name" => "int",
+          "params" => ["low", "high"],
+          "doc" => "Returns an integer from `low` to `high`, both included."
+        },
+        %{
+          "name" => "float",
+          "params" => [],
+          "doc" => "Returns a float from 0.0 up to but not including 1.0."
+        },
+        %{
+          "name" => "bytes",
+          "params" => ["n"],
+          "doc" => "Returns a list of `n` integers from 0 to 255."
+        }
       ]
     }
   end
@@ -85,8 +100,10 @@ defmodule Glebe.Random do
 
   def handle_message(_message, _from, state) do
     {:error,
-     %{"kind" => "no_handler", "message" => "a random source takes (:int, low, high), (:float,) and (:bytes, n)"},
-     state}
+     %{
+       "kind" => "no_handler",
+       "message" => "a random source takes (:int, low, high), (:float,) and (:bytes, n)"
+     }, state}
   end
 
   defp type(message), do: %{"kind" => "type", "message" => message}

@@ -20,7 +20,7 @@ defmodule Glebe.CollectTest do
       {:noreply, %{state | waiting: [from | state.waiting]}}
     end
 
-      def handle_message({:sleep, ms}, _from, state) do
+    def handle_message({:sleep, ms}, _from, state) do
       send(state.test, :sleeping)
       Process.sleep(ms)
       {:reply, nil, state}
@@ -128,7 +128,10 @@ defmodule Glebe.CollectTest do
     {:ok, rt} = Runtime.start_link()
     n = System.unique_integer([:positive])
     lib = fn v -> "fn version() { return #{v} }" end
-    app = fn v -> ~s|import "lib#{n}"\nactor App { on version() { return Lib#{n}.version() + #{v} * 0 } }| end
+
+    app = fn v ->
+      ~s|import "lib#{n}"\nactor App { on version() { return Lib#{n}.version() + #{v} * 0 } }|
+    end
 
     {:ok, v1} = Code.load(rt, %{"app#{n}" => app.(1), "lib#{n}" => lib.(1)})
     {:ok, app1, control} = Runtime.spawn_root(rt, "app#{n}.App")

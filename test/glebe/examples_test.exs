@@ -58,7 +58,11 @@ defmodule Glebe.ExamplesTest do
 
     test "code that doesn't check raises eval", c do
       assert {:error, %{"kind" => "eval", "issues" => [%{"module" => "worker"} | _]}} =
-               Runtime.call(c.rt, c.updater, {:update, %{"worker" => "actor Worker { on add(n) { m } }"}, %{}})
+               Runtime.call(
+                 c.rt,
+                 c.updater,
+                 {:update, %{"worker" => "actor Worker { on add(n) { m } }"}, %{}}
+               )
     end
   end
 end

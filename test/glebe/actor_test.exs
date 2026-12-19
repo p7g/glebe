@@ -165,7 +165,9 @@ defmodule Glebe.ActorTest do
       assert message =~ ~r/\ACounter \(version [0-9a-f]{8}\) has no handler dec\z/
 
       assert {:error, %{"kind" => "no_handler", "message" => message}} = Actor.call(c, {:inc})
-      assert message =~ ~r/\ACounter's handler inc \(version [0-9a-f]{8}\) takes 1 arguments, not 0\z/
+
+      assert message =~
+               ~r/\ACounter's handler inc \(version [0-9a-f]{8}\) takes 1 arguments, not 0\z/
 
       assert kind(Actor.call(c, :inc)) == "type"
       assert kind(Actor.call(c, {"inc", 1})) == "type"

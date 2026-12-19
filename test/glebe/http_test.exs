@@ -80,7 +80,11 @@ defmodule Glebe.HTTPTest do
             "http://224.0.0.1/",
             "http://192.0.2.1/"
           ] do
-        assert_refused(request(rt, http, %{"url" => url, "limit" => 100}), "not_sent", "forbidden")
+        assert_refused(
+          request(rt, http, %{"url" => url, "limit" => 100}),
+          "not_sent",
+          "forbidden"
+        )
       end
 
       refute_received {:http_request, _, _}
@@ -143,7 +147,12 @@ defmodule Glebe.HTTPTest do
 
       {:ok, scoped} = Runtime.call(rt, http, {:scope, a.origin})
       assert {:ok, {200, _, "a"}} = request(rt, scoped, %{"url" => a.url <> "/x", "limit" => 10})
-      assert_refused(request(rt, scoped, %{"url" => b.url, "limit" => 10}), "not_sent", "forbidden")
+
+      assert_refused(
+        request(rt, scoped, %{"url" => b.url, "limit" => 10}),
+        "not_sent",
+        "forbidden"
+      )
 
       assert {:error, %{"kind" => "http", "reason" => "forbidden"}} =
                Runtime.call(rt, scoped, {:scope, b.origin})
@@ -159,7 +168,12 @@ defmodule Glebe.HTTPTest do
     test "a scope doesn't widen the address policy", %{rt: rt} do
       server = HTTPServer.start(ok())
       {:ok, scoped} = Runtime.call(rt, start(rt), {:scope, server.origin})
-      assert_refused(request(rt, scoped, %{"url" => server.url, "limit" => 10}), "not_sent", "forbidden")
+
+      assert_refused(
+        request(rt, scoped, %{"url" => server.url, "limit" => 10}),
+        "not_sent",
+        "forbidden"
+      )
     end
   end
 
@@ -173,8 +187,18 @@ defmodule Glebe.HTTPTest do
 
       assert {:ok, {200, _, "a"}} = request(rt, budgeted, %{"url" => a.url, "limit" => 10})
       assert {:ok, {200, _, "a"}} = request(rt, budgeted, %{"url" => a.url, "limit" => 10})
-      assert_refused(request(rt, budgeted, %{"url" => a.url, "limit" => 10}), "not_sent", "budget")
-      assert_refused(request(rt, budgeted, %{"url" => b.url, "limit" => 10}), "not_sent", "forbidden")
+
+      assert_refused(
+        request(rt, budgeted, %{"url" => a.url, "limit" => 10}),
+        "not_sent",
+        "budget"
+      )
+
+      assert_refused(
+        request(rt, budgeted, %{"url" => b.url, "limit" => 10}),
+        "not_sent",
+        "forbidden"
+      )
 
       # A narrower budget made from it spends both, and scoping keeps them.
       assert {:ok, again} = Runtime.call(rt, budgeted, {:scope, a.origin})
@@ -189,7 +213,13 @@ defmodule Glebe.HTTPTest do
       a = HTTPServer.start(ok("a"))
       {:ok, budgeted} = Runtime.call(rt, start(rt, addresses: @loopback), {:budget, 1, 1})
       assert {:ok, {200, _, "a"}} = request(rt, budgeted, %{"url" => a.url, "limit" => 10})
-      assert_refused(request(rt, budgeted, %{"url" => a.url, "limit" => 10}), "not_sent", "budget")
+
+      assert_refused(
+        request(rt, budgeted, %{"url" => a.url, "limit" => 10}),
+        "not_sent",
+        "budget"
+      )
+
       Process.sleep(1_050)
       assert {:ok, {200, _, "a"}} = request(rt, budgeted, %{"url" => a.url, "limit" => 10})
     end
@@ -252,10 +282,15 @@ defmodule Glebe.HTTPTest do
     end
 
     test "a 303 after a POST becomes a GET without a body", %{rt: rt} do
-      target = HTTPServer.start(fn req, conn -> HTTPServer.respond(conn, 200, [], req.method <> req.body) end)
+      target =
+        HTTPServer.start(fn req, conn ->
+          HTTPServer.respond(conn, 200, [], req.method <> req.body)
+        end)
 
       from =
-        HTTPServer.start(fn _req, conn -> HTTPServer.respond(conn, 303, [{"location", target.url}], "") end)
+        HTTPServer.start(fn _req, conn ->
+          HTTPServer.respond(conn, 303, [{"location", target.url}], "")
+        end)
 
       http = start(rt, addresses: @loopback)
 
@@ -287,7 +322,12 @@ defmodule Glebe.HTTPTest do
       assert_refused(request(rt, http, %{"url" => wrong_name, "limit" => 10}), "not_sent", "tls")
 
       untrusted = start(rt, addresses: @loopback, cacerts: tls_config().cacerts)
-      assert_refused(request(rt, untrusted, %{"url" => server.url, "limit" => 10}), "not_sent", "tls")
+
+      assert_refused(
+        request(rt, untrusted, %{"url" => server.url, "limit" => 10}),
+        "not_sent",
+        "tls"
+      )
     end
   end
 
@@ -297,7 +337,11 @@ defmodule Glebe.HTTPTest do
 
       for name <- ["Host", "content-length", "Transfer-Encoding", "Connection", "TE", "Upgrade"] do
         assert {:error, %{"kind" => "type", "message" => message}} =
-                 request(rt, http, %{"url" => "http://127.0.0.1:1/", "limit" => 1, "headers" => %{name => "x"}})
+                 request(rt, http, %{
+                   "url" => "http://127.0.0.1:1/",
+                   "limit" => 1,
+                   "headers" => %{name => "x"}
+                 })
 
         assert message =~ name
       end
@@ -308,18 +352,28 @@ defmodule Glebe.HTTPTest do
 
       for value <- ["a\r\nX-Injected: 1", "a\nb", "a\rb", "a\0b", " padded"] do
         assert {:error, %{"kind" => "type", "message" => message}} =
-                 request(rt, http, %{"url" => "http://127.0.0.1:1/", "limit" => 1, "headers" => %{"x-v" => value}})
+                 request(rt, http, %{
+                   "url" => "http://127.0.0.1:1/",
+                   "limit" => 1,
+                   "headers" => %{"x-v" => value}
+                 })
 
         refute message =~ value
       end
 
       for name <- ["x\r\ny", "x y", "x:y", "x\0"] do
         assert {:error, %{"kind" => "type"}} =
-                 request(rt, http, %{"url" => "http://127.0.0.1:1/", "limit" => 1, "headers" => %{name => "v"}})
+                 request(rt, http, %{
+                   "url" => "http://127.0.0.1:1/",
+                   "limit" => 1,
+                   "headers" => %{name => "v"}
+                 })
       end
     end
 
-    test "a URL with a control character, user information or another scheme is refused", %{rt: rt} do
+    test "a URL with a control character, user information or another scheme is refused", %{
+      rt: rt
+    } do
       http = start(rt, addresses: @loopback)
 
       for url <- [
@@ -331,7 +385,8 @@ defmodule Glebe.HTTPTest do
             "http:///nohost",
             "http://127.0.0.1%2e/"
           ] do
-        assert {:error, %{"kind" => "type"}} = request(rt, http, %{"url" => url, "limit" => 1}), url
+        assert {:error, %{"kind" => "type"}} = request(rt, http, %{"url" => url, "limit" => 1}),
+               url
       end
     end
 
@@ -353,7 +408,10 @@ defmodule Glebe.HTTPTest do
       chunked =
         HTTPServer.start(fn _req, conn ->
           HTTPServer.write(conn, "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n")
-          for _ <- 1..3, do: HTTPServer.write(conn, "28\r\n" <> String.duplicate("y", 40) <> "\r\n")
+
+          for _ <- 1..3,
+              do: HTTPServer.write(conn, "28\r\n" <> String.duplicate("y", 40) <> "\r\n")
+
           HTTPServer.write(conn, "0\r\n\r\n")
         end)
 
@@ -365,7 +423,12 @@ defmodule Glebe.HTTPTest do
       http = start(rt, addresses: @loopback)
 
       for server <- [length, chunked, to_close] do
-        assert_refused(request(rt, http, %{"url" => server.url, "limit" => 100}), "bad_response", "too_large")
+        assert_refused(
+          request(rt, http, %{"url" => server.url, "limit" => 100}),
+          "bad_response",
+          "too_large"
+        )
+
         assert {:ok, {200, _, body}} = request(rt, http, %{"url" => server.url, "limit" => 200})
         assert byte_size(body) in [101, 120, 150]
       end
@@ -414,6 +477,7 @@ defmodule Glebe.HTTPTest do
 
     test "a request names its own stall limit, up to the host's maximum", %{rt: rt} do
       silent = HTTPServer.start(fn _req, _conn -> Process.sleep(2_000) end)
+
       slow =
         HTTPServer.start(fn _req, conn ->
           Process.sleep(400)
@@ -430,7 +494,12 @@ defmodule Glebe.HTTPTest do
 
       # The host's default would stall before the answer starts.
       assert {:ok, {200, _, "late"}} =
-               request(rt, http, %{"url" => slow.url, "limit" => 10, "deadline" => 5, "stall" => 1})
+               request(rt, http, %{
+                 "url" => slow.url,
+                 "limit" => 10,
+                 "deadline" => 5,
+                 "stall" => 1
+               })
 
       assert {:error, %{"kind" => "type", "message" => message}} =
                request(rt, http, %{"url" => slow.url, "limit" => 10, "stall" => 2})
@@ -441,23 +510,36 @@ defmodule Glebe.HTTPTest do
     test "malformed framing is refused", %{rt: rt} do
       both =
         HTTPServer.start(fn _req, conn ->
-          HTTPServer.write(conn, "HTTP/1.1 200 OK\r\ncontent-length: 2\r\ntransfer-encoding: chunked\r\n\r\nhi")
+          HTTPServer.write(
+            conn,
+            "HTTP/1.1 200 OK\r\ncontent-length: 2\r\ntransfer-encoding: chunked\r\n\r\nhi"
+          )
         end)
 
       lengths =
         HTTPServer.start(fn _req, conn ->
-          HTTPServer.write(conn, "HTTP/1.1 200 OK\r\ncontent-length: 2\r\ncontent-length: 3\r\n\r\nhi!")
+          HTTPServer.write(
+            conn,
+            "HTTP/1.1 200 OK\r\ncontent-length: 2\r\ncontent-length: 3\r\n\r\nhi!"
+          )
         end)
 
       folded =
         HTTPServer.start(fn _req, conn ->
-          HTTPServer.write(conn, "HTTP/1.1 200 OK\r\nx-a: 1\r\n x-b: 2\r\ncontent-length: 0\r\n\r\n")
+          HTTPServer.write(
+            conn,
+            "HTTP/1.1 200 OK\r\nx-a: 1\r\n x-b: 2\r\ncontent-length: 0\r\n\r\n"
+          )
         end)
 
       http = start(rt, addresses: @loopback)
 
       for server <- [both, lengths, folded] do
-        assert_refused(request(rt, http, %{"url" => server.url, "limit" => 10}), "bad_response", "malformed")
+        assert_refused(
+          request(rt, http, %{"url" => server.url, "limit" => 10}),
+          "bad_response",
+          "malformed"
+        )
       end
     end
   end
@@ -505,29 +587,39 @@ defmodule Glebe.HTTPTest do
       {:ok, scoped} = Runtime.call(rt, http, {:scope, bound.origin})
       refute inspect(http) =~ @secret
       refute inspect(scoped) =~ @secret
-      {:ok, state} = HTTP.init(credentials: %{bound.origin => %{"x-api-key" => @secret}}, cacerts: [])
+
+      {:ok, state} =
+        HTTP.init(credentials: %{bound.origin => %{"x-api-key" => @secret}}, cacerts: [])
+
       refute inspect(state) =~ @secret
       refute inspect(Glebe.Describe.reference(http.pid, http.gates)) =~ @secret
 
       {:ok, _} = Code.load(rt, %{"agent" => @agent})
       {:ok, agent, _} = Runtime.spawn_root(rt, "agent.Agent")
+
       assert {:ok, {"http", "bad_response", "too_large"}} =
                Runtime.call(rt, agent, {:failed, http, %{"url" => bound.url, "limit" => 1}})
     end
 
     test "a bound field must be a valid header", %{rt: rt} do
       assert {:error, %{"kind" => "type", "message" => message}} =
-               HTTP.start(rt, credentials: %{"https://api.example.com" => %{"x-key" => "a\r\nb" <> @secret}})
+               HTTP.start(rt,
+                 credentials: %{"https://api.example.com" => %{"x-key" => "a\r\nb" <> @secret}}
+               )
 
       refute message =~ @secret
-      assert {:error, %{"kind" => "type"}} = HTTP.start(rt, credentials: %{"https://api.example.com/v1" => %{}})
+
+      assert {:error, %{"kind" => "type"}} =
+               HTTP.start(rt, credentials: %{"https://api.example.com/v1" => %{}})
     end
   end
 
   describe "guest code" do
     test "uses the library module", %{rt: rt} do
       server =
-        HTTPServer.start(fn _req, conn -> HTTPServer.respond(conn, 201, [{"x-served-by", "me"}], "made") end)
+        HTTPServer.start(fn _req, conn ->
+          HTTPServer.respond(conn, 201, [{"x-served-by", "me"}], "made")
+        end)
 
       http = start(rt, addresses: @loopback)
       {:ok, _} = Code.load(rt, %{"agent" => @agent})
@@ -554,7 +646,11 @@ defmodule Glebe.HTTPTest do
           intermediates: [],
           peer: [key: key, digest: :sha256, extensions: [san]]
         },
-        client_chain: %{root: [key: key, digest: :sha256], intermediates: [], peer: [key: key, digest: :sha256]}
+        client_chain: %{
+          root: [key: key, digest: :sha256],
+          intermediates: [],
+          peer: [key: key, digest: :sha256]
+        }
       })
 
     %{server: data.server_config, cacerts: data.client_config[:cacerts]}

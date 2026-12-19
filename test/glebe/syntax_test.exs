@@ -343,7 +343,10 @@ defmodule Glebe.SyntaxTest do
     test "keeps what every library module parses to" do
       for path <- Path.wildcard(Application.app_dir(:glebe, "priv/library/*.glebe")) do
         source = File.read!(path)
-        assert Syntax.parse_documented(Syntax.strip_comments(source)) == Syntax.parse_documented(source), path
+
+        assert Syntax.parse_documented(Syntax.strip_comments(source)) ==
+                 Syntax.parse_documented(source),
+               path
       end
     end
   end

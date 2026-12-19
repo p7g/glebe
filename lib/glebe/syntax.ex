@@ -109,7 +109,9 @@ defmodule Glebe.Syntax do
   # A doc comment runs to the end of the line, so a line with one keeps
   # the rest.
   defp comment_start(<<"\\", _, rest::binary>>, at, true), do: comment_start(rest, at + 2, true)
-  defp comment_start(<<"\"", rest::binary>>, at, in_string?), do: comment_start(rest, at + 1, not in_string?)
+
+  defp comment_start(<<"\"", rest::binary>>, at, in_string?),
+    do: comment_start(rest, at + 1, not in_string?)
 
   defp comment_start(<<"//", rest::binary>>, at, false) do
     case rest do
@@ -119,7 +121,9 @@ defmodule Glebe.Syntax do
     end
   end
 
-  defp comment_start(<<_, rest::binary>>, at, in_string?), do: comment_start(rest, at + 1, in_string?)
+  defp comment_start(<<_, rest::binary>>, at, in_string?),
+    do: comment_start(rest, at + 1, in_string?)
+
   defp comment_start(<<>>, _at, _in_string?), do: nil
 
   defp parse_valid(source) do
@@ -165,7 +169,8 @@ defmodule Glebe.Syntax do
           {kind, {line, _} = pos} when kind in [:fn, :actor, :on] and run != [] ->
             docs =
               if elem(hd(run), 0) == line - 1,
-                do: Map.put(docs, pos, run |> Enum.reverse() |> Enum.map_join("\n", &elem(&1, 1))),
+                do:
+                  Map.put(docs, pos, run |> Enum.reverse() |> Enum.map_join("\n", &elem(&1, 1))),
                 else: docs
 
             {[token | kept], docs, [], false}
@@ -196,8 +201,19 @@ defmodule Glebe.Syntax do
 
           {:actor, pos, name, members} ->
             acc = put_doc(acc, docs, pos, {:actor, name})
-            acc = Enum.reduce(members.functions, acc, &put_doc(&2, docs, elem(&1, 1), {:helper, name, elem(&1, 2)}))
-            Enum.reduce(members.handlers, acc, &put_doc(&2, docs, elem(&1, 1), {:handler, name, elem(&1, 2)}))
+
+            acc =
+              Enum.reduce(
+                members.functions,
+                acc,
+                &put_doc(&2, docs, elem(&1, 1), {:helper, name, elem(&1, 2)})
+              )
+
+            Enum.reduce(
+              members.handlers,
+              acc,
+              &put_doc(&2, docs, elem(&1, 1), {:handler, name, elem(&1, 2)})
+            )
 
           _ ->
             acc

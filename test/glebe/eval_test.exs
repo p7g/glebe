@@ -46,7 +46,9 @@ defmodule Glebe.EvalTest do
     assert {:ok, 7} = Runtime.call(rt, console, {:run, "let y = x * 2\ny + 1", %{"x" => 3}})
     assert {:ok, 3} = Runtime.call(rt, console, {:run, "return 3\n4", %{}})
     assert {:ok, nil} = Runtime.call(rt, console, {:run, "let a = 1", %{}})
-    assert {:ok, [2, 4]} = Runtime.call(rt, console, {:run, "List.map(xs, fn(v) => v * 2)", %{"xs" => [1, 2]}})
+
+    assert {:ok, [2, 4]} =
+             Runtime.call(rt, console, {:run, "List.map(xs, fn(v) => v * 2)", %{"xs" => [1, 2]}})
   end
 
   test "a binding's reference works inside eval", %{rt: rt, console: console} do
@@ -64,7 +66,10 @@ defmodule Glebe.EvalTest do
              Runtime.call(rt, console, {:try_run, "1 +", %{}})
   end
 
-  test "can't end its caller, use this or import a module nobody loaded", %{rt: rt, console: console} do
+  test "can't end its caller, use this or import a module nobody loaded", %{
+    rt: rt,
+    console: console
+  } do
     for source <- ["exit()", "let f = exit\nf()"] do
       assert {:ok, {"eval", "code run by eval can't call exit"}} =
                Runtime.call(rt, console, {:try_run, source, %{}})

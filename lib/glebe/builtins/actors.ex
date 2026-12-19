@@ -72,18 +72,25 @@ defmodule Glebe.Builtins.Actors do
 
     for {key, n} <- Heap.map_entries(heap, id) do
       unless key in @limit_keys do
-        raise_error(:type, "spawn's limits take \"fuel\", \"memory\" and \"actors\", not #{describe_key(key)}")
+        raise_error(
+          :type,
+          "spawn's limits take \"fuel\", \"memory\" and \"actors\", not #{describe_key(key)}"
+        )
       end
 
       unless is_integer(n) and n > 0 do
-        raise_error(:type, "the #{key} limit must be a positive integer, not #{describe_value(n)}")
+        raise_error(
+          :type,
+          "the #{key} limit must be a positive integer, not #{describe_value(n)}"
+        )
       end
 
       {key, n}
     end
   end
 
-  defp limits!(other), do: raise_error(:type, "spawn's limits must be a map, not #{describe_value(other)}")
+  defp limits!(other),
+    do: raise_error(:type, "spawn's limits must be a map, not #{describe_value(other)}")
 
   defp describe_key(key) when is_binary(key), do: inspect(key)
   defp describe_key(key), do: describe_value(key)
@@ -157,8 +164,15 @@ defmodule Glebe.Builtins.Actors do
         raise_error(:timeout, "the call's deadline passed before the reply")
 
       {:deadlock, path} ->
-        names = Enum.map_join(path ++ [hd(path)], " -> ", fn {pid, name} -> "#{name} #{inspect(pid)}" end)
-        raise_error(:deadlock, "this call closes a cycle of actors waiting on each other: #{names}")
+        names =
+          Enum.map_join(path ++ [hd(path)], " -> ", fn {pid, name} ->
+            "#{name} #{inspect(pid)}"
+          end)
+
+        raise_error(
+          :deadlock,
+          "this call closes a cycle of actors waiting on each other: #{names}"
+        )
     end
   end
 
@@ -232,7 +246,11 @@ defmodule Glebe.Builtins.Actors do
   end
 
   defp deadline!(other),
-    do: raise_error(:type, "a deadline is a positive number of seconds, not #{describe_value(other)}")
+    do:
+      raise_error(
+        :type,
+        "a deadline is a positive number of seconds, not #{describe_value(other)}"
+      )
 
   defp left(:infinity), do: :infinity
   defp left(deadline), do: max(deadline - now(), 0)
@@ -314,8 +332,11 @@ defmodule Glebe.Builtins.Actors do
   def narrow(ref, names) do
     gates =
       case reference!(ref, "narrow") do
-        {_pid, {:revoker, _}} -> raise_error(:type, "narrow takes a reference to an actor, not a revoker")
-        {_pid, gates} -> gates
+        {_pid, {:revoker, _}} ->
+          raise_error(:type, "narrow takes a reference to an actor, not a revoker")
+
+        {_pid, gates} ->
+          gates
       end
 
     if List.keymember?(gates, :control, 0),
@@ -331,8 +352,14 @@ defmodule Glebe.Builtins.Actors do
 
       {:only, reached} ->
         case names -- reached do
-          [] -> {:ref, pid, List.keyreplace(gates, :only, 0, {:only, names})}
-          [name | _] -> raise_error(:type, "this reference doesn't reach the handler #{name}, so it can't be narrowed to it")
+          [] ->
+            {:ref, pid, List.keyreplace(gates, :only, 0, {:only, names})}
+
+          [name | _] ->
+            raise_error(
+              :type,
+              "this reference doesn't reach the handler #{name}, so it can't be narrowed to it"
+            )
         end
     end
   end
@@ -340,7 +367,11 @@ defmodule Glebe.Builtins.Actors do
   # Returns `names`, a guest list of symbols, as a sorted list of strings
   # without repeats. Raises `type` for anything else.
   defp handler_names!({:obj, id} = names) do
-    items = if Heap.kind(Turn.heap(), id) == :list, do: Heap.list_items(Turn.heap(), id), else: names_error(names)
+    items =
+      if Heap.kind(Turn.heap(), id) == :list,
+        do: Heap.list_items(Turn.heap(), id),
+        else: names_error(names)
+
     if items == [] or length(items) > @max_handlers, do: names_error(names)
 
     items
@@ -355,7 +386,11 @@ defmodule Glebe.Builtins.Actors do
   defp handler_names!(names), do: names_error(names)
 
   defp names_error(names),
-    do: raise_error(:type, "narrow takes a list of 1 to #{@max_handlers} handler names as symbols, such as [:get], not #{describe_value(names)}")
+    do:
+      raise_error(
+        :type,
+        "narrow takes a list of 1 to #{@max_handlers} handler names as symbols, such as [:get], not #{describe_value(names)}"
+      )
 
   @doc """
   Returns a map that describes the definition `value`, or the definition
@@ -377,7 +412,11 @@ defmodule Glebe.Builtins.Actors do
   end
 
   def describe(other),
-    do: raise_error(:type, "describe takes a reference or a definition, not #{describe_value(other)}")
+    do:
+      raise_error(
+        :type,
+        "describe takes a reference or a definition, not #{describe_value(other)}"
+      )
 
   @doc """
   Returns a map from each name in `pairs`, a list of `(name, value)`
@@ -412,7 +451,10 @@ defmodule Glebe.Builtins.Actors do
   # Returns the number of values in a description: each string, nil,
   # list and map.
   defp values(list) when is_list(list), do: Enum.reduce(list, 1, &(values(&1) + &2))
-  defp values(map) when is_map(map), do: Enum.reduce(map, 1, fn {k, v}, n -> n + values(k) + values(v) end)
+
+  defp values(map) when is_map(map),
+    do: Enum.reduce(map, 1, fn {k, v}, n -> n + values(k) + values(v) end)
+
   defp values(_value), do: 1
 
   @doc """

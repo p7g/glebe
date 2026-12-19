@@ -42,9 +42,14 @@ defmodule Glebe.Clock do
   def describe do
     %{
       "name" => "Clock",
-      "doc" => "Tells the time and sends messages later. The module glebe/clock wraps these messages.",
+      "doc" =>
+        "Tells the time and sends messages later. The module glebe/clock wraps these messages.",
       "handlers" => [
-        %{"name" => "now", "params" => [], "doc" => "Returns the seconds since the Unix epoch, as a float."},
+        %{
+          "name" => "now",
+          "params" => [],
+          "doc" => "Returns the seconds since the Unix epoch, as a float."
+        },
         %{
           "name" => "after",
           "params" => ["seconds", "target", "msg", "on_error"],
@@ -77,8 +82,9 @@ defmodule Glebe.Clock do
 
   def handle_message({:after, _, _, _, _}, _from, state) do
     {:error,
-     type("(:after, seconds, target, msg, on_error) takes a number of seconds, a reference and messages"),
-     state}
+     type(
+       "(:after, seconds, target, msg, on_error) takes a number of seconds, a reference and messages"
+     ), state}
   end
 
   def handle_message(_message, _from, state) do

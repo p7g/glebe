@@ -85,7 +85,9 @@ defmodule Glebe.Describe do
   `hash`.
   """
   def definition(hash, index) do
-    Enum.find_value(Code.fetch(hash).actors, fn {_name, d} -> d.index == index && d.description end)
+    Enum.find_value(Code.fetch(hash).actors, fn {_name, d} ->
+      d.index == index && d.description
+    end)
   end
 
   @doc """
@@ -129,8 +131,11 @@ defmodule Glebe.Describe do
   # Keep only the handlers a narrowed reference reaches.
   defp narrowed(description, gates) do
     case List.keyfind(gates, :only, 0) do
-      nil -> description
-      {:only, names} -> Map.update!(description, "handlers", fn hs -> Enum.filter(hs, &(&1["name"] in names)) end)
+      nil ->
+        description
+
+      {:only, names} ->
+        Map.update!(description, "handlers", fn hs -> Enum.filter(hs, &(&1["name"] in names)) end)
     end
   end
 

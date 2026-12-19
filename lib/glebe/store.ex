@@ -75,7 +75,11 @@ defmodule Glebe.Store do
       "name" => "Store",
       "doc" => "Keeps values by string key. The module glebe/store wraps these messages.",
       "handlers" => [
-        %{"name" => "get", "params" => ["key"], "doc" => "Returns the value stored under `key`, or nil."},
+        %{
+          "name" => "get",
+          "params" => ["key"],
+          "doc" => "Returns the value stored under `key`, or nil."
+        },
         %{
           "name" => "put",
           "params" => ["key", "value"],
@@ -109,8 +113,11 @@ defmodule Glebe.Store do
 
       {:put, key, value} when is_binary(key) ->
         case storable(value) do
-          :ok -> {:reply, nil, %{state | handle: state.backend.put(state.handle, scope <> key, value)}}
-          {:error, error} -> {:error, error, state}
+          :ok ->
+            {:reply, nil, %{state | handle: state.backend.put(state.handle, scope <> key, value)}}
+
+          {:error, error} ->
+            {:error, error, state}
         end
 
       {:delete, key} when is_binary(key) ->

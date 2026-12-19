@@ -55,7 +55,11 @@ defmodule Glebe.Registry do
           "params" => ["name"],
           "doc" => "Returns the registered definition `name`, such as \"tasks.TaskList\", or nil."
         },
-        %{"name" => "names", "params" => [], "doc" => "Returns the registered definition names, sorted."},
+        %{
+          "name" => "names",
+          "params" => [],
+          "doc" => "Returns the registered definition names, sorted."
+        },
         %{
           "name" => "source",
           "params" => ["path"],
@@ -71,7 +75,8 @@ defmodule Glebe.Registry do
         %{
           "name" => "read_only",
           "params" => [],
-          "doc" => "Returns a reference to this registry that takes only lookup, names and source."
+          "doc" =>
+            "Returns a reference to this registry that takes only lookup, names and source."
         }
       ]
     }
@@ -177,7 +182,9 @@ defmodule Glebe.Registry do
     shown =
       issues
       |> Enum.take(3)
-      |> Enum.map_join("; ", fn i -> "#{i.module}, line #{i.line}, column #{i.column}: #{i.message}" end)
+      |> Enum.map_join("; ", fn i ->
+        "#{i.module}, line #{i.line}, column #{i.column}: #{i.message}"
+      end)
 
     more = if length(issues) > 3, do: "; and #{length(issues) - 3} more", else: ""
 
@@ -195,7 +202,8 @@ defmodule Glebe.Registry do
     message =
       if Native.facet(from) == :read_only,
         do: "a read-only registry takes (:lookup, name), (:names,) and (:source, path)",
-        else: "a registry takes (:lookup, name), (:names,), (:source, path), (:load, sources) and (:read_only,)"
+        else:
+          "a registry takes (:lookup, name), (:names,), (:source, path), (:load, sources) and (:read_only,)"
 
     %{"kind" => "no_handler", "message" => message}
   end

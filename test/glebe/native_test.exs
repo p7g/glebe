@@ -151,7 +151,8 @@ defmodule Glebe.NativeTest do
 
     assert {:ok, {"store_failed", "on purpose"}} = Runtime.call(rt, client, {:try_ask, {:fail}})
     # Fields beyond kind and message survive the trip.
-    assert {:error, %{"kind" => "store_failed", "code" => 7}} = Runtime.call(rt, client, {:ask, {:fail}})
+    assert {:error, %{"kind" => "store_failed", "code" => 7}} =
+             Runtime.call(rt, client, {:ask, {:fail}})
   end
 
   test "an error for a send goes to the sender's on_error", %{rt: rt, client: client} do

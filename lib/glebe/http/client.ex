@@ -36,7 +36,8 @@ defmodule Glebe.HTTP.Client do
   # every failure is `bad_response`.
   defp hop(req, ctx, opts, left, answered) do
     case exchange(req, opts) do
-      {:ok, {status, headers, _body} = response} when status in [301, 302, 303, 307, 308] and left > 0 ->
+      {:ok, {status, headers, _body} = response}
+      when status in [301, 302, 303, 307, 308] and left > 0 ->
         case follow(req, status, headers) do
           {:ok, next} -> hop(next, ctx, opts, left - 1, true)
           {:error, message} -> {:error, error("bad_response", "redirect", message)}
@@ -126,7 +127,9 @@ defmodule Glebe.HTTP.Client do
   defp in_scope(url, %{origins: origins}) do
     if MapSet.member?(origins, url.origin),
       do: :ok,
-      else: {:error, "not_sent", "forbidden", "#{Request.origin_text(url.origin)} is outside this reference's scope"}
+      else:
+        {:error, "not_sent", "forbidden",
+         "#{Request.origin_text(url.origin)} is outside this reference's scope"}
   end
 
   defp resolve(url, opts) do
@@ -161,11 +164,18 @@ defmodule Glebe.HTTP.Client do
             end
           end
 
-        case Enum.flat_map(results, fn {:ok, ips} -> ips; _ -> [] end) do
+        case Enum.flat_map(results, fn
+               {:ok, ips} -> ips
+               _ -> []
+             end) do
           [] ->
-            if Enum.any?(results, &(match?({:error, :timeout}, &1) or match?({:error, _, "timeout", _}, &1))),
-              do: {:error, "not_sent", "timeout", "the deadline passed while resolving the host"},
-              else: {:error, "not_sent", "resolve", "the host has no address"}
+            if Enum.any?(
+                 results,
+                 &(match?({:error, :timeout}, &1) or match?({:error, _, "timeout", _}, &1))
+               ),
+               do:
+                 {:error, "not_sent", "timeout", "the deadline passed while resolving the host"},
+               else: {:error, "not_sent", "resolve", "the host has no address"}
 
           ips ->
             {:ok, Enum.uniq(ips)}
@@ -173,7 +183,8 @@ defmodule Glebe.HTTP.Client do
     end
   end
 
-  defp connect([], _url, _opts), do: {:error, "not_sent", "connect", "no address accepted a connection"}
+  defp connect([], _url, _opts),
+    do: {:error, "not_sent", "connect", "no address accepted a connection"}
 
   defp connect([ip | rest], url, opts) do
     with {:ok, left} <- left(opts) do
@@ -188,7 +199,9 @@ defmodule Glebe.HTTP.Client do
 
       case :gen_tcp.connect(ip, url.port, tcp, min(left, opts.stall)) do
         {:ok, socket} ->
-          if url.scheme == "https", do: tls(socket, url, opts), else: {:ok, conn(:gen_tcp, socket)}
+          if url.scheme == "https",
+            do: tls(socket, url, opts),
+            else: {:ok, conn(:gen_tcp, socket)}
 
         {:error, _} when rest != [] ->
           connect(rest, url, opts)
@@ -249,7 +262,8 @@ defmodule Glebe.HTTP.Client do
         {:error, "maybe_sent", "stall", "the server stopped reading the request"}
 
       {:error, reason} ->
-        {:error, "maybe_sent", "closed", "the connection failed while sending: #{inspect(reason)}"}
+        {:error, "maybe_sent", "closed",
+         "the connection failed while sending: #{inspect(reason)}"}
     end
   end
 
@@ -264,12 +278,19 @@ defmodule Glebe.HTTP.Client do
 
     length =
       cond do
-        req.body != nil -> [{"content-length", "Content-Length", Integer.to_string(byte_size(req.body))}]
-        req.method in ["POST", "PUT", "PATCH"] -> [{"content-length", "Content-Length", "0"}]
-        true -> []
+        req.body != nil ->
+          [{"content-length", "Content-Length", Integer.to_string(byte_size(req.body))}]
+
+        req.method in ["POST", "PUT", "PATCH"] ->
+          [{"content-length", "Content-Length", "0"}]
+
+        true ->
+          []
       end
 
-    fields = [{"host", "Host", host_field(req.url)}] ++ guest ++ bound ++ length ++ [{"connection", "Connection", "close"}]
+    fields =
+      [{"host", "Host", host_field(req.url)}] ++
+        guest ++ bound ++ length ++ [{"connection", "Connection", "close"}]
 
     [
       req.method,
@@ -327,10 +348,12 @@ defmodule Glebe.HTTP.Client do
     case read_line(conn, @line_bytes, opts) do
       {:ok, line, conn} ->
         with {:ok, status} <- status_line(line),
-             {:ok, headers, conn} <- read_fields(conn, @head_bytes - byte_size(line), @fields, [], opts) do
+             {:ok, headers, conn} <-
+               read_fields(conn, @head_bytes - byte_size(line), @fields, [], opts) do
           cond do
             status == 101 ->
-              {:error, "malformed", "the server switched protocols, which the request didn't ask for"}
+              {:error, "malformed",
+               "the server switched protocols, which the request didn't ask for"}
 
             status in 100..199 and interim > 0 ->
               read_head(conn, opts, interim - 1, true)
@@ -371,8 +394,11 @@ defmodule Glebe.HTTP.Client do
 
       {:ok, line, conn} ->
         case field(line) do
-          {:ok, field} -> read_fields(conn, budget - byte_size(line) - 2, count - 1, [field | acc], opts)
-          error -> error
+          {:ok, field} ->
+            read_fields(conn, budget - byte_size(line) - 2, count - 1, [field | acc], opts)
+
+          error ->
+            error
         end
 
       {:error, :too_long} ->
@@ -410,9 +436,10 @@ defmodule Glebe.HTTP.Client do
         {:error, "malformed", "the response has both Transfer-Encoding and Content-Length"}
 
       encodings != [] ->
-        if encodings |> Enum.join(",") |> String.downcase() |> String.replace([" ", "\t"], "") == "chunked",
-          do: read_chunked(conn, req.limit, [], 0, opts),
-          else: {:error, "malformed", "the response uses a transfer coding other than chunked"}
+        if encodings |> Enum.join(",") |> String.downcase() |> String.replace([" ", "\t"], "") ==
+             "chunked",
+           do: read_chunked(conn, req.limit, [], 0, opts),
+           else: {:error, "malformed", "the response uses a transfer coding other than chunked"}
 
       lengths != [] ->
         case content_length(lengths) do
@@ -504,11 +531,20 @@ defmodule Glebe.HTTP.Client do
 
   defp skip_trailers(conn, budget, opts) do
     case read_line(conn, max(budget, 0), opts) do
-      {:ok, "", _conn} -> :ok
-      {:ok, line, conn} -> skip_trailers(conn, budget - byte_size(line) - 2, opts)
-      {:error, :too_long} -> {:error, "malformed", "the trailers are over #{@trailer_bytes} bytes"}
-      {:error, :closed} -> {:error, "truncated", "the response body ended early"}
-      {:error, reason} -> failed(reason, "the response body")
+      {:ok, "", _conn} ->
+        :ok
+
+      {:ok, line, conn} ->
+        skip_trailers(conn, budget - byte_size(line) - 2, opts)
+
+      {:error, :too_long} ->
+        {:error, "malformed", "the trailers are over #{@trailer_bytes} bytes"}
+
+      {:error, :closed} ->
+        {:error, "truncated", "the response body ended early"}
+
+      {:error, reason} ->
+        failed(reason, "the response body")
     end
   end
 
@@ -524,7 +560,8 @@ defmodule Glebe.HTTP.Client do
     end
   end
 
-  defp too_large(limit), do: {:error, "too_large", "the response body is over its limit of #{limit} bytes"}
+  defp too_large(limit),
+    do: {:error, "too_large", "the response body is over its limit of #{limit} bytes"}
 
   defp failed(reason, what) when reason in [:timeout, :stall],
     do: {:error, Atom.to_string(reason), wait_message(reason, what)}
