@@ -76,6 +76,13 @@ defmodule Glebe.CostTest do
     String.replace(s, "b", "c")
     String.repeat(s, 2)
     JSON.decode(JSON.encode(m))
+    let b = Bytes.from([1, 2, 3])
+    Bytes.to_string(Bytes.from(s))
+    Bytes.to_list(b)
+    Bytes.concat([b, "x"])
+    Bytes.xor(b, b)
+    Bytes.index_of(b, "x")
+    b + b
     int("12")
     float("1.5")
     inspect(xs)

@@ -776,7 +776,9 @@ defmodule Work.Run do
       {"sources map, 12 x 30 KB", Data.sources(12, 30_000)},
       {"sources map, 40 x 30 KB", Data.sources(40, 30_000)},
       {"webhook value, 250 KB JSON", JSON.decode!(Data.webhook(250_000))},
-      {"list of 65,536 bytes", Data.bytes(65_536)}
+      {"list of 65,536 bytes", Data.bytes(65_536)},
+      {"bytes, 64 KB", %Glebe.Bytes{data: :crypto.strong_rand_bytes(65_536)}},
+      {"bytes, 1 MB", %Glebe.Bytes{data: :crypto.strong_rand_bytes(1_048_576)}}
     ]
 
     for {label, value} <- cases do

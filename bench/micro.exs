@@ -259,6 +259,13 @@ defmodule Bench.Builtins do
   fn same_tuples(p) { return p[0] is p[1] }
   fn order_tuples(p) { return p[0] < p[1] }
   fn tuple_key(t) { return Map.has({}, t) }
+  fn bytes_to_string(b) { return Bytes.to_string(b) }
+  fn bytes_to_list(b) { return Bytes.to_list(b) }
+  fn bytes_concat(bs) { return Bytes.concat(bs) }
+  fn bytes_xor(b) { return Bytes.xor(b, Bytes.from("abcd")) }
+  fn bytes_from(xs) { return Bytes.from(xs) }
+  fn bytes_index_of(b) { return Bytes.index_of(b, "zz") }
+  fn bytes_plus(b) { return b + b }
   """
 
   @sizes [1_000, 4_000, 16_000, 64_000]
@@ -287,6 +294,11 @@ defmodule Bench.Builtins do
     json_units = fn v ->
       byte_size(JSON.encode!(v)) + length(v) + Enum.sum(Enum.map(v, &(2 * map_size(&1))))
     end
+
+    # Text of one-, two- and three-byte characters, so checking UTF-8
+    # isn't timed on ASCII alone.
+    mixed = fn n -> String.duplicate("abé日", div(n, 7)) end
+    bytes = fn n -> %Glebe.Bytes{data: text.(n)} end
 
     %{
       "contains" => {"List.contains", ints, & &1},
@@ -338,7 +350,16 @@ defmodule Bench.Builtins do
         {"compare", &{List.to_tuple(ints.(&1)), List.to_tuple(ints.(&1))}, & &1, @tuple_sizes},
       "order_tuples" =>
         {"compare", &{List.to_tuple(ints.(&1)), List.to_tuple(ints.(&1))}, & &1, @tuple_sizes},
-      "tuple_key" => {"key", &List.to_tuple(ints.(&1)), & &1, @tuple_sizes}
+      "tuple_key" => {"key", &List.to_tuple(ints.(&1)), & &1, @tuple_sizes},
+      "bytes_to_string" =>
+        {"Bytes.to_string", &%Glebe.Bytes{data: mixed.(&1)}, &byte_size(mixed.(&1))},
+      "bytes_to_list" => {"Bytes.to_list", bytes, & &1},
+      "bytes_concat" =>
+        {"Bytes.concat", &List.duplicate(%Glebe.Bytes{data: "abcdefg"}, div(&1, 8)), &(div(&1, 8) * 7)},
+      "bytes_xor" => {"Bytes.xor", bytes, & &1},
+      "bytes_from" => {"Bytes.from", &List.duplicate(97, &1), & &1},
+      "bytes_index_of" => {"Bytes.index_of", bytes, & &1},
+      "bytes_plus" => {"+", bytes, &(2 * &1)}
     }
   end
 
