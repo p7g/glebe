@@ -548,6 +548,7 @@ defmodule Glebe.Compile do
 
     fn frame ->
       case iteration(items.(frame)) do
+        {:bytes, data} -> for_bytes(data, frame, bind, body)
         {from, last} -> for_range(from, last, frame, bind, body)
         items -> for_list(items, frame, bind, body)
       end
@@ -642,8 +643,8 @@ defmodule Glebe.Compile do
   end
 
   # Returns the elements a `for` loops over: a list's elements and a map's
-  # keys as they were when the loop started, a tuple's elements, or a
-  # range's integers.
+  # keys as they were when the loop started, a tuple's elements, a range's
+  # integers, or a bytes value's bytes as integers.
   defp iteration({:obj, id}) do
     heap = Turn.heap()
 
@@ -656,11 +657,12 @@ defmodule Glebe.Compile do
   defp iteration({:tup, elements, _}), do: Tuple.to_list(elements)
   defp iteration({:range, from, to, true}), do: {from, to}
   defp iteration({:range, from, to, false}), do: {from, to - 1}
+  defp iteration({:bytes, _} = bytes), do: bytes
 
   defp iteration(value) do
     raise_error(
       :type,
-      "for takes a list, map, tuple or range, not #{Ops.describe(value, Turn.heap())}"
+      "for takes a list, map, tuple, range or bytes, not #{Ops.describe(value, Turn.heap())}"
     )
   end
 
@@ -687,6 +689,19 @@ defmodule Glebe.Compile do
   end
 
   defp for_range(_i, _last, frame, _bind, _body), do: {:ok, frame}
+
+  # Runs a `for` body once for each byte of `data`. Matching the binary
+  # walks it without building a list of its bytes.
+  defp for_bytes(<<byte, rest::binary>>, frame, bind, body) do
+    case body.(bind.(frame, byte)) do
+      {:ok, frame} -> for_bytes(rest, frame, bind, body)
+      {:continue, frame} -> for_bytes(rest, frame, bind, body)
+      {:break, frame} -> {:ok, frame}
+      return -> return
+    end
+  end
+
+  defp for_bytes(<<>>, frame, _bind, _body), do: {:ok, frame}
 
   # Returns a function that puts `value` in a newly declared local.
   defp bind(id, ctx) do
@@ -819,6 +834,11 @@ defmodule Glebe.Compile do
   defp add(a, b) when is_binary(a) and is_binary(b) do
     Cost.charge("+", byte_size(a) + byte_size(b))
     a <> b
+  end
+
+  defp add({:bytes, a}, {:bytes, b}) do
+    Cost.charge("+", byte_size(a) + byte_size(b))
+    {:bytes, a <> b}
   end
 
   defp add(a, b), do: Ops.binary(:+, a, b, Turn.heap())

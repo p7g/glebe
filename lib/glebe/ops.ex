@@ -104,18 +104,23 @@ defmodule Glebe.Ops do
   @doc """
   Returns the result of the binary operator `op` on `a` and `b`.
 
-  Arithmetic takes numbers, and `+` also joins two strings. An integer
+  Arithmetic takes numbers, and `+` also joins two strings or two bytes
+  values. An integer
   result larger than 1,024 bits raises `arithmetic`. An integer and
   a float give a float, and `/` always gives a float. `%` rounds toward
   negative infinity. `==` and `!=` never raise; see `equal?/4`. Ordering
-  takes two numbers, two strings or two tuples; see `compare/3`.
+  takes two numbers, two strings, two bytes values or two tuples; see
+  `compare/3`.
   """
   def binary(:+, a, b, _heap) when is_integer(a) and is_integer(b), do: int(a + b)
   def binary(:-, a, b, _heap) when is_integer(a) and is_integer(b), do: int(a - b)
   def binary(:*, a, b, _heap) when is_integer(a) and is_integer(b), do: int(a * b)
   def binary(:+, a, b, _heap) when is_number(a) and is_number(b), do: arithmetic(fn -> a + b end)
   def binary(:+, a, b, _heap) when is_binary(a) and is_binary(b), do: a <> b
-  def binary(:+, a, b, heap), do: type_error(:+, "two numbers or two strings", [a, b], heap)
+  def binary(:+, {:bytes, a}, {:bytes, b}, _heap), do: {:bytes, a <> b}
+
+  def binary(:+, a, b, heap),
+    do: type_error(:+, "two numbers, two strings or two bytes values", [a, b], heap)
 
   def binary(:-, a, b, heap) do
     numbers!(:-, a, b, heap)
@@ -313,7 +318,8 @@ defmodule Glebe.Ops do
   Returns `:lt`, `:eq` or `:gt`. Raises `type` naming the operator `op`
   when the values can't be ordered. Calls `charge` as `equal?/4` does.
 
-  Numbers order by value. Strings order by code point. Tuples order by
+  Numbers order by value. Strings order by code point, and bytes values
+  byte by byte, a prefix first. Tuples order by
   their first pair of elements that aren't `==`, and a tuple that matches
   the start of a longer one comes first; only that pair needs to be
   orderable. Nothing else can be ordered.
@@ -329,6 +335,8 @@ defmodule Glebe.Ops do
     pay_bytes(charge, min(byte_size(a), byte_size(b)))
     order(a, b, op, heap)
   end
+
+  def compare(op, {:bytes, a}, {:bytes, b}, heap, charge), do: compare(op, a, b, heap, charge)
 
   def compare(op, {:tup, xs, _}, {:tup, ys, _}, heap, charge),
     do: compare_items(op, Tuple.to_list(xs), Tuple.to_list(ys), heap, charge)

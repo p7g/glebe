@@ -142,7 +142,7 @@ defmodule Glebe.CompileTest do
     end
 
     test "for over a number raises type" do
-      assert {"type", "for takes a list, map, tuple or range, not a number"} =
+      assert {"type", "for takes a list, map, tuple, range or bytes, not a number"} =
                error("for x in 5 { }")
     end
   end

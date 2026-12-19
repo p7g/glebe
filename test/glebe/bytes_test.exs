@@ -89,6 +89,42 @@ defmodule Glebe.BytesTest do
       assert run(~s|if Bytes.from("") { return 1 }\nreturn 2|) == {:ok, 2}
     end
 
+    test "join with + only to other bytes, and charge per byte as strings do" do
+      assert run(~s|return Bytes.from("ab") + Bytes.from([99])|) == {:ok, bytes("abc")}
+      assert {:error, %{"kind" => "type"}} = run(~s|return Bytes.from("ab") + "c"|)
+      assert {:error, %{"kind" => "type"}} = run(~s|return "c" + Bytes.from("ab")|)
+
+      assert {:error, %{"kind" => "fuel"}} =
+               TestRun.call(
+                 ~s|fn main() { let b = Bytes.from("x")\nwhile true { b = b + b } }|,
+                 "main",
+                 [],
+                 100_000
+               )
+    end
+
+    test "order byte by byte, a prefix first" do
+      assert run("return (a0 < a1, a1 < a0, a0 < a0, a2 < a0)", [
+               bytes(<<1, 255>>),
+               bytes(<<2>>),
+               bytes(<<1>>)
+             ]) == {:ok, {true, false, false, true}}
+
+      assert run("return List.sort([a0, a1, a2])", [bytes(<<2>>), bytes(<<1, 9>>), bytes(<<1>>)]) ==
+               {:ok, [bytes(<<1>>), bytes(<<1, 9>>), bytes(<<2>>)]}
+
+      assert {:error, %{"kind" => "type"}} = run(~s|return Bytes.from("a") < "b"|)
+    end
+
+    test "for loops over the bytes as integers" do
+      assert run("let s = 0\nfor b in a0 { s += b }\nreturn s", [bytes(<<1, 2, 255>>)]) ==
+               {:ok, 258}
+
+      body = "let seen = []\nfor b in a0 { if b == 0 { break }\nList.push(seen, b) }\nreturn seen"
+      assert run(body, [bytes(<<5, 6, 0, 7>>)]) == {:ok, [5, 6]}
+      assert run("for b in a0 { return 1 }\nreturn 2", [bytes("")]) == {:ok, 2}
+    end
+
     test "pass between actors and can be map keys" do
       assert run(~s|let m = {}\nm[Bytes.from("k")] = 1\nreturn m[Bytes.from([107])]|) == {:ok, 1}
       assert run("return copy([a0])", [bytes("x")]) == {:ok, [bytes("x")]}
