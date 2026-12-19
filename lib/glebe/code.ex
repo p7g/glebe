@@ -156,13 +156,18 @@ defmodule Glebe.Code do
 
         with {:ok, checked} <- Glebe.Check.run_parsed(parsed),
              do:
-               {:ok, Glebe.with_sources(Glebe.Compile.run(checked), all),
+               {:ok, Glebe.with_sources(Glebe.Compile.run(checked, compile_opts()), all),
                 Map.keys(sources) ++ rebuilt}
 
       errors ->
         {:error, errors}
     end
   end
+
+  # Returns the options every load passes to `Glebe.Compile.run/2`, from
+  # the application environment. Only benchmarks set them, to run a whole
+  # runtime on code that charges no fuel.
+  defp compile_opts, do: Application.get_env(:glebe, :compile_opts, [])
 
   # Returns `{rebuilt, kept}`, the registered paths a load of `parsed`
   # needs besides `parsed`. `rebuilt` lists the registered modules that

@@ -1,0 +1,50 @@
+// Renders an approvals page from data.
+
+fn escape(s) {
+  s = String.replace(s, "&", "&amp;")
+  s = String.replace(s, "<", "&lt;")
+  s = String.replace(s, ">", "&gt;")
+  return String.replace(s, "\"", "&quot;")
+}
+
+// Returns the page for `proposals`, a list of maps with "id", "note",
+// "status", "files" (a list of names) and "diff" (a list of lines).
+fn page(title, proposals) {
+  let out = ["<!doctype html>", "<html>", "<head>", "  <meta charset=\"utf-8\">"]
+  List.push(out, "  <title>" + escape(title) + "</title>")
+  List.push(out, "  <link rel=\"stylesheet\" href=\"/static/site.css\">")
+  List.push(out, "</head>")
+  List.push(out, "<body>")
+  List.push(out, "  <h1>" + escape(title) + "</h1>")
+  List.push(out, "  <p class=\"count\">" + string(List.len(proposals)) + " waiting</p>")
+  for p in proposals {
+    let id = string(p["id"])
+    List.push(out, "  <section class=\"proposal " + escape(p["status"]) + "\" id=\"p" + id + "\">")
+    List.push(out, "    <h2>Proposal " + id + "</h2>")
+    List.push(out, "    <p class=\"note\">" + escape(p["note"]) + "</p>")
+    List.push(out, "    <ul class=\"files\">")
+    for f in p["files"] {
+      List.push(out, "      <li><code>" + escape(f) + "</code></li>")
+    }
+    List.push(out, "    </ul>")
+    List.push(out, "    <pre class=\"diff\">")
+    for line in p["diff"] {
+      let kind = "same"
+      if String.starts_with(line, "+") {
+        kind = "added"
+      } else if String.starts_with(line, "-") {
+        kind = "removed"
+      }
+      List.push(out, "<span class=\"" + kind + "\">" + escape(line) + "</span>")
+    }
+    List.push(out, "    </pre>")
+    List.push(out, "    <form method=\"post\" action=\"/proposals/" + id + "\">")
+    List.push(out, "      <button name=\"decision\" value=\"approve\">Approve</button>")
+    List.push(out, "      <button name=\"decision\" value=\"reject\">Reject</button>")
+    List.push(out, "    </form>")
+    List.push(out, "  </section>")
+  }
+  List.push(out, "</body>")
+  List.push(out, "</html>")
+  return List.join(out, "\n")
+}

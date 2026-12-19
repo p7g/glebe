@@ -1,0 +1,22 @@
+// Handles a webhook: decodes its JSON body, reads it, and encodes a reply.
+
+fn decode(text) {
+  return JSON.decode(text)
+}
+
+fn encode(value) {
+  return JSON.encode(value)
+}
+
+// Returns the JSON text of a summary of the push event `text` holds.
+fn handle(text) {
+  let event = JSON.decode(text)
+  let authors = {}
+  let paths = 0
+  for c in event["commits"] {
+    let name = c["author"]["name"]
+    authors[name] = Map.get(authors, name, 0) + 1
+    paths += List.len(c["added"]) + List.len(c["modified"]) + List.len(c["removed"])
+  }
+  return JSON.encode({"ref": event["ref"], "commits": List.len(event["commits"]), "authors": authors, "paths": paths})
+}

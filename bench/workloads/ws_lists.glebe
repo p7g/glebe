@@ -1,0 +1,86 @@
+// WebSocket frames (RFC 6455) with today's primitives. Glebe has no bytes
+// type and no bitwise operators, so a frame is a list of byte values and
+// XOR goes through a table of 4-bit results.
+
+// Returns the table t with t[a * 16 + b] == a xor b for 4-bit a and b.
+fn xor_table() {
+  let t = []
+  for a in 0..16 {
+    for b in 0..16 {
+      let x = 0
+      let bit = 1
+      for k in 0..4 {
+        if Int.div(a, bit) % 2 != Int.div(b, bit) % 2 {
+          x += bit
+        }
+        bit = bit * 2
+      }
+      List.push(t, x)
+    }
+  }
+  return t
+}
+
+fn xor8(t, a, b) {
+  return t[Int.div(a, 16) * 16 + Int.div(b, 16)] * 16 + t[a % 16 * 16 + b % 16]
+}
+
+// Returns (fin, opcode, payload) for the one frame `bytes` holds, with
+// the payload unmasked.
+fn parse(bytes, t) {
+  let b0 = bytes[0]
+  let b1 = bytes[1]
+  let masked = b1 >= 128
+  let len = b1 % 128
+  let pos = 2
+  if len == 126 {
+    len = bytes[2] * 256 + bytes[3]
+    pos = 4
+  } else if len == 127 {
+    len = 0
+    for i in 2..10 {
+      len = len * 256 + bytes[i]
+    }
+    pos = 10
+  }
+  if !masked {
+    return (b0 >= 128, b0 % 16, List.slice(bytes, pos, pos + len))
+  }
+  let key = [bytes[pos], bytes[pos + 1], bytes[pos + 2], bytes[pos + 3]]
+  pos += 4
+  let payload = []
+  for i in 0..len {
+    List.push(payload, xor8(t, bytes[pos + i], key[i % 4]))
+  }
+  return (b0 >= 128, b0 % 16, payload)
+}
+
+// Returns the bytes of one final frame holding `payload`, masked with
+// the four bytes of `key`, as a client must send it.
+fn build(opcode, payload, key, t) {
+  let out = [128 + opcode]
+  let len = List.len(payload)
+  if len < 126 {
+    List.push(out, 128 + len)
+  } else if len < 65536 {
+    List.push(out, 128 + 126)
+    List.push(out, Int.div(len, 256))
+    List.push(out, len % 256)
+  } else {
+    List.push(out, 128 + 127)
+    let shift = 72057594037927936
+    for i in 0..8 {
+      List.push(out, Int.div(len, shift) % 256)
+      shift = Int.div(shift, 256)
+    }
+  }
+  for k in key {
+    List.push(out, k)
+  }
+  let i = 0
+  for b in payload {
+    List.push(out, xor8(t, b, key[i % 4]))
+    i += 1
+  }
+  return out
+}

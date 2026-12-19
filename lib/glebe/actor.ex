@@ -107,9 +107,21 @@ defmodule Glebe.Actor do
   @inputs :glebe_turn_inputs
   @turn_code :glebe_turn_code
   @migrating :glebe_migrating
+  # The persistent term that holds the pid of the turn probe, when a
+  # benchmark has set one (see `probe/1`), and the process dictionary key
+  # of the handler the next turn runs.
+  @probe :glebe_turn_probe
 
   @doc "Returns the default limits, as a map."
   def defaults, do: @defaults
+
+  @doc false
+  # Sends `pid` a `{:glebe_turn, actor, handler, fuel, microseconds}`
+  # message after every turn of every actor on the node, or stops when
+  # `pid` is nil. `handler` is :undefined for a turn that runs no handler.
+  # The time includes waiting on calls the turn makes. For benchmarks.
+  def probe(nil), do: :persistent_term.erase(@probe)
+  def probe(pid) when is_pid(pid), do: :persistent_term.put(@probe, pid)
 
   @doc """
   Starts an actor from the definition `name` in the loaded `module`, with
@@ -989,6 +1001,7 @@ defmodule Glebe.Actor do
   # takes `arity` arguments, or `{:error, {kind, message}}`.
   defp handler(state, {name, arity}) do
     actor = state.context.name
+    if :persistent_term.get(@probe, nil), do: :erlang.put(@probe, name)
 
     case Map.fetch(state.definition.handlers, name) do
       :error ->
@@ -1061,12 +1074,21 @@ defmodule Glebe.Actor do
       if(deadline == :infinity, do: :infinity, else: now() + deadline)
     )
 
+    probe = :persistent_term.get(@probe, nil)
+    started = probe && System.monotonic_time(:microsecond)
+
     result =
       Turn.run(state.heap, state.fields, limits.fuel, run,
         cpu: limits.cpu,
         self: {:ref, self(), []},
         errors: if(errors == :packed, do: {:packed, limits.message}, else: errors)
       )
+
+    if probe do
+      micros = System.monotonic_time(:microsecond) - started
+      fuel = elem(result, tuple_size(result) - 1)
+      send(probe, {:glebe_turn, state.context.name, :erlang.erase(@probe), fuel, micros})
+    end
 
     Watchdog.end_turn()
     :erlang.erase(@inputs)

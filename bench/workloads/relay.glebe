@@ -1,0 +1,20 @@
+// Passes a value from one actor to another, as hearth's editor passes a
+// map of module sources to the code reference.
+
+actor Holder {
+  value = nil
+  on hold(value) {
+    this.value = value
+    return nil
+  }
+  // Sends the held value to `target` and returns what it answers.
+  on relay(target) {
+    return call(target, (:take, this.value))
+  }
+}
+
+actor Taker {
+  on take(value) {
+    return type(value)
+  }
+}

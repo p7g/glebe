@@ -1,0 +1,92 @@
+// The text work of hearth's editor tool (priv/guest/editor.glebe), without
+// its calls to the repository.
+
+let CONTEXT = 4
+
+fn occurrences(text, part) {
+  return List.len(String.split(text, part)) - 1
+}
+
+// Returns the edited text and the excerpt the tool shows, for replacing
+// `old`, which must occur once in `text`, with `replacement`.
+fn str_replace(text, old, replacement) {
+  let count = occurrences(text, old)
+  if count == 0 {
+    let bare = strip_numbers(old)
+    if bare != old && occurrences(text, bare) == 1 {
+      old = bare
+      replacement = strip_numbers(replacement)
+      count = 1
+    }
+  }
+  if count != 1 {
+    raise {"kind": "edit", "message": "old_str occurs " + string(count) + " times"}
+  }
+  let parts = String.split(text, old)
+  let edited = parts[0] + replacement + parts[1]
+  let line = List.len(String.split(parts[0], "\n"))
+  return (edited, excerpt(edited, line, line + List.len(String.split(replacement, "\n")) - 1))
+}
+
+// Returns the whole of `text` as view prints it.
+fn view(text) {
+  let lines = String.split(text, "\n")
+  return numbered(lines, 1, List.len(lines))
+}
+
+fn insert(text, at, added) {
+  let lines = String.split(text, "\n")
+  let added_lines = String.split(added, "\n")
+  let edited = List.join(List.concat(List.concat(List.slice(lines, 0, at), added_lines), List.slice(lines, at, List.len(lines))), "\n")
+  return (edited, excerpt(edited, at + 1, at + List.len(added_lines)))
+}
+
+fn excerpt(text, first, last) {
+  let lines = String.split(text, "\n")
+  let from = first - CONTEXT
+  if from < 1 {
+    from = 1
+  }
+  let to = last + CONTEXT
+  if to > List.len(lines) {
+    to = List.len(lines)
+  }
+  return numbered(lines, from, to)
+}
+
+fn numbered(lines, first, last) {
+  let out = []
+  for i in first..=last {
+    let n = string(i)
+    List.push(out, String.repeat(" ", 6 - String.len(n)) + n + "\t" + lines[i - 1])
+  }
+  return List.join(out, "\n")
+}
+
+fn strip_numbers(text) {
+  let out = []
+  for line in String.split(text, "\n") {
+    let rest = after_number(line)
+    if rest == nil {
+      return text
+    }
+    List.push(out, rest)
+  }
+  return List.join(out, "\n")
+}
+
+fn after_number(line) {
+  let n = String.len(line)
+  let i = 0
+  while i < n && String.slice(line, i, i + 1) == " " {
+    i += 1
+  }
+  let digits = i
+  while i < n && String.contains("0123456789", String.slice(line, i, i + 1)) {
+    i += 1
+  }
+  if i == digits || i >= n || String.slice(line, i, i + 1) != "\t" {
+    return nil
+  }
+  return String.slice(line, i + 1, n)
+}
