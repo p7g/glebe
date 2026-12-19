@@ -147,18 +147,21 @@ defmodule Glebe.Code do
   # because they import one. Returns `{:error, errors}` otherwise.
   defp prepare(rt, sources) do
     registry = Glebe.Runtime.registry(rt)
-    # A load's result depends only on the sources and the registry, whose
-    # hashes name the registered modules' code. So a load that repeats an
-    # earlier one, such as the same code booted in a fresh runtime, can
-    # take the modules that one stored instead of compiling them again.
-    key = :crypto.hash(:sha256, :erlang.term_to_binary({sources, registry}, [:deterministic]))
+    opts = compile_opts()
+    # A load's result depends only on the sources, the registry, whose
+    # hashes name the registered modules' code, and the compile options.
+    # So a load that repeats an earlier one, such as the same code booted
+    # in a fresh runtime, can take the modules that one stored instead of
+    # compiling them again.
+    key =
+      :crypto.hash(:sha256, :erlang.term_to_binary({sources, registry, opts}, [:deterministic]))
 
     case cached(key) do
       {:ok, modules, moved} ->
         {:ok, modules, moved}
 
       :miss ->
-        with {:ok, modules, moved} <- build(sources, registry) do
+        with {:ok, modules, moved} <- build(sources, registry, opts) do
           remember(key, modules, moved)
           {:ok, modules, moved}
         end
@@ -195,7 +198,7 @@ defmodule Glebe.Code do
     :ets.insert(@loads, {key, Map.new(modules, fn {path, m} -> {path, m.hash} end), moved})
   end
 
-  defp build(sources, registry) do
+  defp build(sources, registry, opts) do
     case Glebe.Check.reserved(Map.keys(sources)) do
       [] ->
         parsed = Map.new(sources, fn {path, text} -> {path, Syntax.parse_documented(text)} end)
@@ -211,7 +214,7 @@ defmodule Glebe.Code do
 
         with {:ok, checked} <- Glebe.Check.run_parsed(parsed),
              do:
-               {:ok, Glebe.with_sources(Glebe.Compile.run(checked, compile_opts()), all),
+               {:ok, Glebe.with_sources(Glebe.Compile.run(checked, opts), all),
                 Map.keys(sources) ++ rebuilt}
 
       errors ->

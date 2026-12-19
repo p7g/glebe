@@ -14,7 +14,7 @@ defmodule Glebe.LoadCacheTest do
   end
 
   defp compiles do
-    {:call_count, n} = :erlang.trace_info({Glebe.Compile, :run, 1}, :call_count)
+    {:call_count, n} = :erlang.trace_info({Glebe.Compile, :run, 2}, :call_count)
     n
   end
 
@@ -52,6 +52,21 @@ defmodule Glebe.LoadCacheTest do
     rt = runtime()
     assert {:ok, ^versions} = Code.load(rt, sources)
     assert compiles() == 2
+    {:ok, app, _} = Runtime.spawn_root(rt, "app.App")
+    assert {:ok, 1} = Runtime.call(rt, app, {:n})
+  end
+
+  test "a repeated load under other compile options compiles again" do
+    sources = %{"lib" => @lib, "app" => @app <> "\n// #{System.unique_integer()}"}
+    {:ok, metered} = Code.load(runtime(), sources)
+    assert compiles() == 1
+
+    Application.put_env(:glebe, :compile_opts, fuel: false)
+    on_exit(fn -> Application.delete_env(:glebe, :compile_opts) end)
+    rt = runtime()
+    assert {:ok, unmetered} = Code.load(rt, sources)
+    assert compiles() == 2
+    assert unmetered["app"] != metered["app"]
     {:ok, app, _} = Runtime.spawn_root(rt, "app.App")
     assert {:ok, 1} = Runtime.call(rt, app, {:n})
   end
