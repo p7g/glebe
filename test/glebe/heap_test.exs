@@ -107,7 +107,7 @@ defmodule Glebe.HeapTest do
     assert Heap.box_get(heap, box_id) == map
 
     # Three objects, one list element, one map entry and two tuple elements.
-    assert heap.kept == 7 and heap.allocated == 0
+    assert Heap.kept() == 7 and Heap.allocated() == 0
   end
 
   test "collect frees what a later turn dropped, and keeps ids of survivors" do
@@ -126,13 +126,13 @@ defmodule Glebe.HeapTest do
   test "collect? waits until allocation outgrows what the last collection traced" do
     {big, heap} = Heap.new_list(Heap.new(), Enum.to_list(1..5000))
     heap = Heap.collect(heap, [big])
-    assert heap.kept == 5001
+    assert Heap.kept() == 5001
 
     # Many small lists don't trigger a trace of the big one until they add
     # up to its size.
     heap = Enum.reduce(1..2500, heap, fn i, h -> elem(Heap.new_list(h, [i]), 1) end)
     {_, heap} = Heap.new_list(heap, [])
-    assert heap.allocated == 5001
+    assert Heap.allocated() == 5001
     refute Heap.collect?(heap)
     {_, heap} = Heap.new_box(heap, nil)
     assert Heap.collect?(heap)
@@ -142,7 +142,7 @@ defmodule Glebe.HeapTest do
     {_, heap} = Heap.new_list(Heap.new(), Enum.to_list(1..1023))
     refute Heap.collect?(heap)
     {{:obj, id}, heap} = Heap.new_box(heap, nil)
-    assert heap.allocated == 1025
+    assert Heap.allocated() == 1025
     assert Heap.collect?(heap)
     assert Heap.box_get(heap, id) == nil
   end

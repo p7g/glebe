@@ -1,6 +1,6 @@
 # Measures what one `List.push`, one list element write and one map write
-# cost on the heap as it is, and with shorter paths that keep the same
-# stored objects, the same log for rollback and the same counters.
+# cost on the heap, next to the same structure held in an Elixir variable
+# and to paths that skip part of the bookkeeping.
 #
 #     mix run bench/heap_paths.exs
 
@@ -9,7 +9,6 @@ defmodule HeapPaths do
 
   @n 65_536
   @stamp :glebe_stamp
-  @heap :glebe_heap
   @count :glebe_bench_allocated
 
   def n, do: @n
@@ -22,47 +21,7 @@ defmodule HeapPaths do
 
   def push_today(_list, _i), do: :ok
 
-  # Skip the calls between the built-in and the object when the turn has
-  # written the list already, so nothing needs logging.
-  def push_lean({:obj, id} = list, i) when i < @n do
-    case :erlang.get(id) do
-      {:list, array, pushed, s} ->
-        case :erlang.get(@stamp) do
-          ^s ->
-            :erlang.put(id, {:list, array, [i | pushed], s})
-            heap = :erlang.get(@heap)
-            :erlang.put(@heap, %{heap | allocated: heap.allocated + 1})
-
-          _ ->
-            Turn.put_heap(Heap.list_push(Turn.heap(), id, i))
-        end
-    end
-
-    push_lean(list, i + 1)
-  end
-
-  def push_lean(_list, _i), do: :ok
-
-  # As `push_lean`, with the allocation count under its own key.
-  def push_counter({:obj, id} = list, i) when i < @n do
-    case :erlang.get(id) do
-      {:list, array, pushed, s} ->
-        case :erlang.get(@stamp) do
-          ^s ->
-            :erlang.put(id, {:list, array, [i | pushed], s})
-            :erlang.put(@count, :erlang.get(@count) + 1)
-
-          _ ->
-            Turn.put_heap(Heap.list_push(Turn.heap(), id, i))
-        end
-    end
-
-    push_counter(list, i + 1)
-  end
-
-  def push_counter(_list, _i), do: :ok
-
-  # As `push_lean`, without counting the allocation at all.
+  # A push that stores the new list and counts nothing.
   def push_uncounted({:obj, id} = list, i) when i < @n do
     case :erlang.get(id) do
       {:list, array, pushed, s} ->
@@ -197,11 +156,7 @@ end
 
 rows = [
   {"push, today", fn -> HeapPaths.new_list([]) end, &HeapPaths.push_today(&1, 0)},
-  {"push, short path", fn -> HeapPaths.new_list([]) end, &HeapPaths.push_lean(&1, 0)},
-  {"push, short path, count under its own key", fn -> HeapPaths.new_list([]) end,
-   &HeapPaths.push_counter(&1, 0)},
-  {"push, short path, not counted", fn -> HeapPaths.new_list([]) end,
-   &HeapPaths.push_uncounted(&1, 0)},
+  {"push, not counted", fn -> HeapPaths.new_list([]) end, &HeapPaths.push_uncounted(&1, 0)},
   {"push, Elixir list in a variable", fn -> [] end, &HeapPaths.push_plain(&1, 0)},
   {"list write, today", fn -> HeapPaths.new_list(List.duplicate(0, HeapPaths.n())) end,
    &HeapPaths.set_today(&1, 0)},

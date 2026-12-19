@@ -14,13 +14,6 @@ defmodule Glebe.Compile.Rt do
   @left Turn.left_key()
   @slow :"$glebe_slow"
 
-  # The process dictionary keys of the running turn's stamp and of the heap
-  # counters, which `Glebe.Heap` and `Glebe.Turn` own. The fast paths read
-  # them directly: when an object's stamp is the turn's, the turn has
-  # logged the object already, so a write only has to store the new form.
-  @stamp :glebe_stamp
-  @heap :glebe_heap
-
   # A value `Glebe.Ops.size/1` counts as 0, so storing it charges nothing.
   defguardp is_leaf(value)
             when not is_tuple(value) or (elem(value, 0) != :tup and elem(value, 0) != :fn)
@@ -111,15 +104,7 @@ defmodule Glebe.Compile.Rt do
 
   @doc "Sets the box to `value` and returns `:ok`, or returns the slow atom."
   def fast_box_set({:obj, id}, value) when is_leaf(value) do
-    {:box, _, s} = :erlang.get(id)
-
-    case :erlang.get(@stamp) do
-      ^s -> :erlang.put(id, {:box, value, s})
-      # The turn's first write to the box: log it. Storing a leaf changes
-      # no counter, so the heap `box_set/3` returns is the one in place.
-      _ -> Heap.box_set(Turn.heap(), id, value)
-    end
-
+    Heap.box_set(id, value)
     :ok
   end
 
@@ -155,33 +140,16 @@ defmodule Glebe.Compile.Rt do
   @doc "Sets `container[key]` to `value` and returns `:ok`, or returns the slow atom."
   def fast_set({:obj, id}, key, value) when is_leaf(value) do
     case :erlang.get(id) do
-      {:list, array, [], s} when is_integer(key) and key >= 0 ->
-        cond do
-          key >= :array.size(array) ->
-            @slow
-
-          s === :erlang.get(@stamp) ->
-            :erlang.put(id, {:list, :array.set(key, value, array), [], s})
-            :ok
-
-          true ->
-            Turn.put_heap(Heap.list_set(Turn.heap(), id, key, value))
-            :ok
+      {:list, array, [], _} when is_integer(key) and key >= 0 ->
+        if key < :array.size(array) do
+          Heap.set(id, key, value, nil)
+          :ok
+        else
+          @slow
         end
 
-      {:map, entries, next, s} when is_integer(key) or is_binary(key) or is_atom(key) ->
-        stamp = :erlang.get(@stamp)
-
-        case entries do
-          # Replace the value of a key the map has. The entry count stays,
-          # so no counter changes.
-          %{^key => {first, _, order}} when s === stamp ->
-            :erlang.put(id, {:map, %{entries | key => {first, value, order}}, next, s})
-
-          _ ->
-            Turn.put_heap(Heap.map_put(Turn.heap(), id, key, value, nil))
-        end
-
+      {:map, _, _, _} when is_integer(key) or is_binary(key) or is_atom(key) ->
+        Heap.set(id, key, value, nil)
         :ok
 
       _ ->
@@ -193,20 +161,9 @@ defmodule Glebe.Compile.Rt do
 
   @doc "Appends `value` to `list` and returns nil, or returns the slow atom."
   def fast_push({:obj, id}, value) when is_leaf(value) do
-    case :erlang.get(id) do
-      {:list, array, pushed, s} ->
-        if s === :erlang.get(@stamp) do
-          :erlang.put(id, {:list, array, [value | pushed], s})
-          heap = :erlang.get(@heap)
-          :erlang.put(@heap, %{heap | allocated: heap.allocated + 1})
-        else
-          Turn.put_heap(Heap.list_push(Turn.heap(), id, value))
-        end
-
-        nil
-
-      _ ->
-        @slow
+    case Heap.push(id, value) do
+      :error -> @slow
+      _ -> nil
     end
   end
 

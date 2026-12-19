@@ -76,10 +76,17 @@ defmodule Glebe.Builtins.Impl do
 
   @doc false
   def list_push({:obj, id} = l, v) do
-    heap = Turn.heap()
-    if Heap.kind(heap, id) != :list, do: type_error("List.push", "a list", l)
-    Turn.put_heap(Heap.list_push(heap, id, v))
-    nil
+    case Heap.push(id, v) do
+      false ->
+        nil
+
+      true ->
+        Turn.charge_stored()
+        nil
+
+      :error ->
+        type_error("List.push", "a list", l)
+    end
   end
 
   def list_push(l, _v), do: type_error("List.push", "a list", l)

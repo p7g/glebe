@@ -798,7 +798,7 @@ defmodule Glebe.Compile do
       if MapSet.member?(ctx.boxed, id) do
         fn frame, v ->
           {:obj, box} = elem(frame, id)
-          Turn.put_heap(Heap.box_set(Turn.heap(), box, v))
+          if Heap.box_set(box, v), do: Turn.charge_stored()
           frame
         end
       else
@@ -848,7 +848,7 @@ defmodule Glebe.Compile do
   def identical?({:obj, a}, {:obj, b}), do: a == b
   def identical?(a, b), do: Ops.same?(a, b, &Cost.charge_compare/1)
 
-  def get({:obj, id}, key), do: Heap.get(Turn.heap(), id, key, &Cost.charge_key/1)
+  def get({:obj, id}, key), do: Heap.get(id, key, &Cost.charge_key/1)
 
   def get({:tup, elements, _}, key),
     do: elem(elements, Heap.index!(key, tuple_size(elements), "tuple"))
@@ -856,8 +856,10 @@ defmodule Glebe.Compile do
   def get({:bytes, data}, key), do: :binary.at(data, Heap.index!(key, byte_size(data), "bytes"))
   def get(container, _key), do: not_indexable(container)
 
-  def set({:obj, id}, key, value),
-    do: Turn.put_heap(Heap.set(Turn.heap(), id, key, value, &Cost.charge_key/1))
+  def set({:obj, id}, key, value) do
+    if Heap.set(id, key, value, &Cost.charge_key/1), do: Turn.charge_stored()
+    :ok
+  end
 
   def set({:tup, _, _}, _key, _value), do: raise_error(:type, "a tuple can't change")
   def set({:bytes, _}, _key, _value), do: raise_error(:type, "bytes can't change")
@@ -1134,7 +1136,7 @@ defmodule Glebe.Compile do
     if MapSet.member?(ctx.boxed, id) do
       fn frame ->
         {:obj, box} = elem(frame, id)
-        Heap.box_get(Turn.heap(), box)
+        Heap.box_get(box)
       end
     else
       fn frame -> elem(frame, id) end

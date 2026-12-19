@@ -8,10 +8,12 @@ defmodule Glebe.Heap do
   value is a plain term (see `Glebe.Ops`).
 
   Objects are changed in place: each lives in the process dictionary under
-  its integer id, so a process holds one heap. The `Glebe.Heap` struct only
-  holds counters (see below), and functions that change an object or the
-  counters return the struct. Ids come from one counter per process and
-  are never reused while a value can still refer to them.
+  its integer id, so a process holds one heap. The heap's counters (see
+  below) live in the process dictionary too. The `Glebe.Heap` struct holds
+  nothing: functions take it and return it only so their callers read as
+  they did when it held the counters. `push/2`, `get/3`, `set/4`,
+  `box_get/1` and `box_set/2` do without it. Ids come from one counter per
+  process and are never reused while a value can still refer to them.
 
   `begin/0`, `commit/0` and `rollback/1` bracket a turn. During a turn,
   the first write to an object that existed before the turn records its
@@ -46,6 +48,10 @@ defmodule Glebe.Heap do
   # the running turn's is that turn's first write to the object, so it logs
   # the old contents.
   #
+  # Three counters live under their own keys, each an integer, or absent
+  # for zero. A write that changes one reads and stores a small integer,
+  # where a struct holding all three had to be read, rebuilt and stored.
+  #
   # `allocated` counts the size allocated since the last collection, and
   # `kept` the size that collection traced. Both count one per object plus
   # one per element or entry, because that is what tracing walks: a map
@@ -55,7 +61,7 @@ defmodule Glebe.Heap do
   # functions stored in objects, and only grows. Tracing walks a stored
   # tuple once for each place it is stored, so `Glebe.Turn` charges fuel
   # for each increase, and `allocated` counts it too.
-  defstruct allocated: 0, kept: 0, stored: 0
+  defstruct []
 
   @type t :: %__MODULE__{}
   @type id :: non_neg_integer
@@ -69,6 +75,36 @@ defmodule Glebe.Heap do
   @next :glebe_next_id
   @stamp :glebe_stamp
   @log :glebe_log
+  @allocated :glebe_allocated
+  @kept :glebe_kept
+  @stored :glebe_stored
+
+  # A value `Glebe.Ops.size/1` counts as 0 whatever it holds.
+  defguardp is_leaf(value)
+            when not is_tuple(value) or (elem(value, 0) != :tup and elem(value, 0) != :fn)
+
+  @doc "Returns the size allocated since the last collection."
+  def allocated, do: counter(@allocated)
+
+  @doc "Returns the size the last collection traced."
+  def kept, do: counter(@kept)
+
+  @doc "Returns the total size of the tuples and functions stored in objects."
+  def stored, do: counter(@stored)
+
+  defp counter(key) do
+    case :erlang.get(key) do
+      :undefined -> 0
+      count -> count
+    end
+  end
+
+  defp bump(key, n) do
+    case :erlang.get(key) do
+      :undefined -> :erlang.put(key, n)
+      count -> :erlang.put(key, count + n)
+    end
+  end
 
   @doc "Returns an empty heap."
   def new, do: %__MODULE__{}
@@ -109,20 +145,45 @@ defmodule Glebe.Heap do
 
   @doc "Sets element `index` of the list `id` to `value`. Raises as `list_get/3`."
   def list_set(heap, id, index, value) do
-    {:list, array, [], s} = old = settled(id)
+    set_element(settled(id), id, index, value)
+    heap
+  end
+
+  defp set_element({:list, array, [], s} = old, id, index, value) do
     i = index!(index, :array.size(array), "list")
     put(id, s, old, {:list, :array.set(i, value, array), [], s})
-    store_one(heap, value)
+    count_stored(value)
   end
 
   @doc "Appends `value` to the list `id`."
   def list_push(heap, id, value) do
-    {:list, array, pushed, s} = old = :erlang.get(id)
-    put(id, s, old, {:list, array, [value | pushed], s})
+    push(id, value)
+    heap
+  end
 
-    case Glebe.Ops.size(value) do
-      0 -> %{heap | allocated: heap.allocated + 1}
-      n -> %{heap | stored: heap.stored + n, allocated: heap.allocated + n + 1}
+  @doc """
+  Appends `value` to the object `id` if it is a list. Returns true when
+  that stored a tuple or a function, so the caller has fuel to charge
+  (see `Glebe.Turn.charge_stored/0`), false when it didn't, and `:error`
+  when the object isn't a list.
+  """
+  def push(id, value) do
+    case :erlang.get(id) do
+      {:list, array, pushed, s} = old ->
+        put(id, s, old, {:list, array, [value | pushed], s})
+
+        if is_leaf(value) do
+          bump(@allocated, 1)
+          false
+        else
+          n = Glebe.Ops.size(value)
+          if n > 0, do: bump(@stored, n)
+          bump(@allocated, n + 1)
+          n > 0
+        end
+
+      _ ->
+        :error
     end
   end
 
@@ -150,8 +211,9 @@ defmodule Glebe.Heap do
   def list_replace(heap, id, items) do
     {:list, _, _, s} = old = :erlang.get(id)
     put(id, s, old, {:list, :array.from_list(items, nil), [], s})
-    heap = store(heap, items)
-    %{heap | allocated: heap.allocated + length(items)}
+    store(heap, items)
+    bump(@allocated, length(items))
+    heap
   end
 
   @doc """
@@ -266,18 +328,21 @@ defmodule Glebe.Heap do
   Returns element `key` of the list `id`, or the value for `key` in the map
   `id`, as `list_get/3` and `map_get/4` do.
   """
-  def get(heap, id, key, charge) do
+  def get(_heap, id, key, charge), do: get(id, key, charge)
+
+  @doc "Returns what `get/4` returns."
+  def get(id, key, charge) do
     case :erlang.get(id) do
       {:list, array, [], _} ->
         :array.get(index!(key, :array.size(array), "list"), array)
 
       {:list, _, _, _} ->
-        list_get(heap, id, key)
+        list_get(nil, id, key)
 
       {:map, entries, _, _} ->
         case Map.fetch(entries, key(key, charge)) do
           {:ok, {_key, value, _order}} -> value
-          :error -> missing_key(heap, key)
+          :error -> missing_key(nil, key)
         end
     end
   end
@@ -287,12 +352,20 @@ defmodule Glebe.Heap do
   `value`, as `list_set/4` and `map_put/5` do.
   """
   def set(heap, id, key, value, charge) do
-    case :erlang.get(id) do
-      {:list, _, _, _} ->
-        list_set(heap, id, key, value)
+    set(id, key, value, charge)
+    heap
+  end
 
-      {:map, _, _, _} ->
-        map_put(heap, id, key, value, charge)
+  @doc """
+  Does what `set/5` does. Returns true when it stored a tuple or a
+  function, so the caller has fuel to charge (see
+  `Glebe.Turn.charge_stored/0`), and false otherwise.
+  """
+  def set(id, key, value, charge) do
+    case :erlang.get(id) do
+      {:list, _, [], _} = object -> set_element(object, id, key, value)
+      {:list, _, _, _} -> set_element(settled(id), id, key, value)
+      {:map, _, _, _} = object -> put_entry(object, id, key, value, charge)
     end
   end
 
@@ -302,12 +375,16 @@ defmodule Glebe.Heap do
   `key/2` does.
   """
   def map_put(heap, id, key, value, charge \\ nil) do
-    {:map, entries, next, s} = old = :erlang.get(id)
+    put_entry(:erlang.get(id), id, key, value, charge)
+    heap
+  end
+
+  defp put_entry({:map, entries, next, s} = old, id, key, value, charge) do
     size = Kernel.map_size(entries)
     {entries, next} = insert({entries, next}, key, value, charge)
     put(id, s, old, {:map, entries, next, s})
-    heap = store_one(heap, value)
-    %{heap | allocated: heap.allocated + Kernel.map_size(entries) - size}
+    if Kernel.map_size(entries) != size, do: bump(@allocated, 1)
+    count_stored(value)
   end
 
   @doc "Removes `key` from the map `id`, if present. Calls `charge` as `key/2` does."
@@ -370,11 +447,12 @@ defmodule Glebe.Heap do
   def key(key, _charge), do: key
 
   defp insert({entries, next}, key, value, charge) do
-    norm = key(key, charge)
+    # A string, an integer, nil or a boolean is its own normalized form.
+    norm = if is_binary(key) or is_integer(key) or is_atom(key), do: key, else: key(key, charge)
 
-    case Map.fetch(entries, norm) do
-      {:ok, {first, _old, order}} -> {Map.put(entries, norm, {first, value, order}), next}
-      :error -> {Map.put(entries, norm, {key, value, next}), next + 1}
+    case entries do
+      %{^norm => {first, _old, order}} -> {%{entries | norm => {first, value, order}}, next}
+      _ -> {Map.put(entries, norm, {key, value, next}), next + 1}
     end
   end
 
@@ -391,16 +469,29 @@ defmodule Glebe.Heap do
     do: heap |> store_one(value) |> alloc({:box, value, :erlang.get(@stamp)}, 1)
 
   @doc "Returns the value in the box `id`."
-  def box_get(_heap, id) do
+  def box_get(_heap, id), do: box_get(id)
+
+  @doc "Returns the value in the box `id`."
+  def box_get(id) do
     {:box, value, _} = :erlang.get(id)
     value
   end
 
   @doc "Sets the value in the box `id`."
   def box_set(heap, id, value) do
+    box_set(id, value)
+    heap
+  end
+
+  @doc """
+  Sets the value in the box `id`. Returns true when it stored a tuple or
+  a function, so the caller has fuel to charge (see
+  `Glebe.Turn.charge_stored/0`), and false otherwise.
+  """
+  def box_set(id, value) do
     {:box, _, s} = old = :erlang.get(id)
     put(id, s, old, {:box, value, s})
-    store_one(heap, value)
+    count_stored(value)
   end
 
   # ---------------------------------------------------------------------
@@ -420,23 +511,26 @@ defmodule Glebe.Heap do
   @doc "Makes the reserved id `id` a list holding `items`, as `new_list/2` does."
   def fill_list(heap, id, items) do
     :erlang.put(id, {:list, :array.from_list(items, nil), [], :erlang.get(@stamp)})
-    heap = store(heap, items)
-    %{heap | allocated: heap.allocated + 1 + length(items)}
+    store(heap, items)
+    bump(@allocated, 1 + length(items))
+    heap
   end
 
   @doc "Makes the reserved id `id` a map holding `pairs`, as `new_map/3` does."
   def fill_map(heap, id, pairs) do
     {entries, next} = Enum.reduce(pairs, {%{}, 0}, fn {k, v}, acc -> insert(acc, k, v, nil) end)
     :erlang.put(id, {:map, entries, next, :erlang.get(@stamp)})
-    heap = store(heap, Enum.map(pairs, &elem(&1, 1)))
-    %{heap | allocated: heap.allocated + 1 + Kernel.map_size(entries)}
+    store(heap, Enum.map(pairs, &elem(&1, 1)))
+    bump(@allocated, 1 + Kernel.map_size(entries))
+    heap
   end
 
   @doc "Makes the reserved id `id` a box holding `value`, as `new_box/2` does."
   def fill_box(heap, id, value) do
     :erlang.put(id, {:box, value, :erlang.get(@stamp)})
-    heap = store_one(heap, value)
-    %{heap | allocated: heap.allocated + 1}
+    store_one(heap, value)
+    bump(@allocated, 1)
+    heap
   end
 
   # ---------------------------------------------------------------------
@@ -449,7 +543,7 @@ defmodule Glebe.Heap do
   allocation since the one before, however large the heap is. Sizes count
   one per object plus one per element or entry.
   """
-  def collect?(heap), do: heap.allocated > max(heap.kept, @min_allocated)
+  def collect?(_heap), do: allocated() > max(kept(), @min_allocated)
 
   @doc """
   Erases every object in the process that `roots`, a list of values, don't
@@ -467,7 +561,9 @@ defmodule Glebe.Heap do
       :erlang.erase(key)
     end
 
-    %{heap | allocated: 0, kept: traced}
+    :erlang.put(@allocated, 0)
+    :erlang.put(@kept, traced)
+    heap
   end
 
   @doc "Returns the ids of the objects in the calling process, in order."
@@ -578,7 +674,7 @@ defmodule Glebe.Heap do
   def begin do
     :erlang.put(@stamp, :erlang.unique_integer())
     :erlang.put(@log, [])
-    next_id()
+    {next_id(), allocated(), stored()}
   end
 
   @doc "Ends the turn `begin/0` started, keeping its changes."
@@ -590,27 +686,34 @@ defmodule Glebe.Heap do
 
   @doc """
   Ends the turn `begin/0` started, undoing its changes: puts back each
-  object it wrote, and erases each object it allocated. Values that refer
-  to those objects must not outlive the turn.
+  object it wrote, erases each object it allocated, and sets the counters
+  to what they were. Values that refer to those objects must not outlive
+  the turn.
   """
-  def rollback(checkpoint) do
+  def rollback({mark, allocated, stored}) do
     Enum.each(:erlang.erase(@log), fn {id, old} -> :erlang.put(id, old) end)
     :erlang.erase(@stamp)
-    drop_since(checkpoint)
+    :erlang.put(@allocated, allocated)
+    :erlang.put(@stored, stored)
+    drop_since(mark)
   end
 
   @doc """
   Runs `fun` and returns its result, then erases the objects it
-  allocated, even if it throws. Values that refer to those objects must
-  not outlive the call.
+  allocated and sets the counters to what they were, even if it throws.
+  Values that refer to those objects must not outlive the call.
   """
   def scratch(fun) do
     mark = next_id()
+    allocated = allocated()
+    stored = stored()
 
     try do
       fun.()
     after
       drop_since(mark)
+      :erlang.put(@allocated, allocated)
+      :erlang.put(@stored, stored)
     end
   end
 
@@ -636,15 +739,34 @@ defmodule Glebe.Heap do
   # being stored in an object.
   defp store(heap, values) do
     case Enum.reduce(values, 0, fn v, acc -> acc + Glebe.Ops.size(v) end) do
-      0 -> heap
-      n -> %{heap | stored: heap.stored + n, allocated: heap.allocated + n}
+      0 ->
+        heap
+
+      n ->
+        bump(@stored, n)
+        bump(@allocated, n)
+        heap
     end
   end
 
   defp store_one(heap, value) do
+    count_stored(value)
+    heap
+  end
+
+  # Counts `value`, which is being stored in an object, and returns true
+  # when it has a size.
+  defp count_stored(value) when is_leaf(value), do: false
+
+  defp count_stored(value) do
     case Glebe.Ops.size(value) do
-      0 -> heap
-      n -> %{heap | stored: heap.stored + n, allocated: heap.allocated + n}
+      0 ->
+        false
+
+      n ->
+        bump(@stored, n)
+        bump(@allocated, n)
+        true
     end
   end
 
@@ -652,7 +774,8 @@ defmodule Glebe.Heap do
     id = next_id()
     :erlang.put(@next, id + 1)
     :erlang.put(id, contents)
-    {{:obj, id}, %{heap | allocated: heap.allocated + size}}
+    bump(@allocated, size)
+    {{:obj, id}, heap}
   end
 
   # Replaces the object `id`, whose contents are `old` with stamp `s`, by

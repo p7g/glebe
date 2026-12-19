@@ -16,6 +16,8 @@ defmodule Glebe.Turn do
   require Logger
 
   @heap :glebe_heap
+  # The heap's count of stored sizes as of the last charge for it.
+  @charged :glebe_stored_charged
   @fields :glebe_fields
   @left :glebe_left
   @reserve :glebe_reserve
@@ -56,6 +58,7 @@ defmodule Glebe.Turn do
   def run(heap, fields, budget, fun, opts \\ []) do
     :erlang.put(@heap, heap)
     checkpoint = Heap.begin()
+    :erlang.put(@charged, Heap.stored())
     :erlang.put(@fields, fields)
     :erlang.put(@budget, budget)
     fill(budget)
@@ -84,7 +87,10 @@ defmodule Glebe.Turn do
         Heap.rollback(checkpoint)
         {:error, error(form, {:glebe_error, :internal, "the runtime failed"}), used()}
     after
-      Enum.each([@heap, @fields, @left, @reserve, @budget, @self, @cpu], &Process.delete/1)
+      Enum.each(
+        [@heap, @charged, @fields, @left, @reserve, @budget, @self, @cpu],
+        &Process.delete/1
+      )
     end
   end
 
@@ -126,10 +132,23 @@ defmodule Glebe.Turn do
   Replaces the current turn's heap, and charges for the tuples and
   functions stored since the heap it replaces (see `Glebe.Heap`).
   """
-  def put_heap(heap) do
-    old = :erlang.put(@heap, heap)
-    if heap.stored != old.stored, do: Glebe.Cost.charge_store(heap.stored - old.stored)
-    :ok
+  def put_heap(_heap), do: charge_stored()
+
+  @doc """
+  Charges for the tuples and functions stored in the heap since the last
+  call, or since the turn began (see `Glebe.Heap`).
+  """
+  def charge_stored do
+    stored = Heap.stored()
+
+    case :erlang.get(@charged) do
+      ^stored ->
+        :ok
+
+      charged ->
+        :erlang.put(@charged, stored)
+        Glebe.Cost.charge_store(stored - charged)
+    end
   end
 
   @doc "Returns field `index` of the actor running the turn."
