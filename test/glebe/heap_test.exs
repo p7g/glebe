@@ -23,6 +23,48 @@ defmodule Glebe.HeapTest do
              {:error, :type, "a list index must be an integer"}
   end
 
+  test "pushed elements read, pop, set and roll back like any others" do
+    {{:obj, id}, heap} = Heap.new_list(Heap.new(), [1])
+    heap = Enum.reduce(2..40, heap, &Heap.list_push(&2, id, &1))
+    assert Heap.list_items(heap, id) == Enum.to_list(1..40)
+    assert {40, heap} = Heap.list_pop(heap, id)
+    assert Heap.list_size(heap, id) == 39
+    assert Heap.list_get(heap, id, -1) == 39
+    heap = Heap.list_push(heap, id, :x)
+    heap = Heap.list_set(heap, id, 0, :first)
+    assert {:x, heap} = Heap.list_pop(heap, id)
+    assert {39, heap} = Heap.list_pop(heap, id)
+    assert Heap.list_items(heap, id) == [:first | Enum.to_list(2..38)]
+
+    # A turn that pushes, reads and fails leaves the list as it was.
+    checkpoint = Heap.begin()
+    heap = Heap.list_push(heap, id, :a)
+    assert Heap.list_get(heap, id, -1) == :a
+    heap = Heap.list_push(heap, id, :b)
+    Heap.rollback(checkpoint)
+    assert Heap.list_items(heap, id) == [:first | Enum.to_list(2..38)]
+
+    # Elements pushed in one turn and read in the next survive that
+    # turn's rollback.
+    Heap.begin()
+    heap = Heap.list_push(heap, id, :kept)
+    Heap.commit()
+    checkpoint = Heap.begin()
+    assert Heap.list_get(heap, id, -1) == :kept
+    heap = Heap.list_push(heap, id, :dropped)
+    Heap.rollback(checkpoint)
+    assert Heap.list_items(heap, id) == [:first | Enum.to_list(2..38)] ++ [:kept]
+  end
+
+  test "collect traces pushed elements" do
+    {inner, heap} = Heap.new_list(Heap.new(), [1])
+    {{:obj, id} = outer, heap} = Heap.new_list(heap, [])
+    heap = Heap.list_push(heap, id, inner)
+    {:obj, inner_id} = inner
+    Heap.collect(heap, [outer])
+    assert inner_id in Heap.ids()
+  end
+
   test "maps keep insertion order and the first-written key" do
     {{:obj, id}, heap} = Heap.new_map(Heap.new(), [{1.0, "a"}, {"b", 2}])
     heap = Heap.map_put(heap, id, 1, "c")

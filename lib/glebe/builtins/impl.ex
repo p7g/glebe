@@ -47,6 +47,74 @@ defmodule Glebe.Builtins.Impl do
   def call(module, name, _args),
     do: raise_error(:internal, "#{module}.#{name} isn't available yet")
 
+  @doc """
+  Returns a function of `arity` arguments that runs the built-in `name`
+  of `module` as `call/3` does, or nil when the built-in has none.
+  `Glebe.Compile` calls the function directly, which saves building the
+  argument list and finding the built-in by name on each call. Only the
+  built-ins that loops call most have one.
+  """
+  def direct("List", "push", 2), do: &list_push/2
+  def direct("List", "len", 1), do: &list_len/1
+  def direct("List", "pop", 1), do: &list_pop/1
+  def direct("Map", "get", 2), do: &map_get(&1, &2, nil)
+  def direct("Map", "get", 3), do: &map_get/3
+  def direct("Map", "has", 2), do: &map_has/2
+  def direct("String", "len", 1), do: &string_len/1
+  def direct("String", "byte_len", 1), do: &string_byte_len/1
+  def direct("Int", "div", 2), do: &int_div/2
+  def direct("Int", "and", 2), do: &int_bits("and", &1, &2)
+  def direct("Int", "or", 2), do: &int_bits("or", &1, &2)
+  def direct("Int", "xor", 2), do: &int_xor/2
+  def direct("Int", "shl", 2), do: &int_bits("shl", &1, &2)
+  def direct("Int", "shr", 2), do: &int_bits("shr", &1, &2)
+  def direct("Tuple", "len", 1), do: &tuple_len/1
+  def direct("Bytes", "len", 1), do: &Glebe.Builtins.Bytes.len/1
+  def direct("Bytes", "at", 2), do: &Glebe.Builtins.Bytes.at/2
+  def direct("Bytes", "slice", 3), do: &Glebe.Builtins.Bytes.slice/3
+  def direct(_module, _name, _arity), do: nil
+
+  @doc false
+  def list_push({:obj, id} = l, v) do
+    heap = Turn.heap()
+    if Heap.kind(heap, id) != :list, do: type_error("List.push", "a list", l)
+    Turn.put_heap(Heap.list_push(heap, id, v))
+    nil
+  end
+
+  def list_push(l, _v), do: type_error("List.push", "a list", l)
+
+  @doc false
+  def list_len(l), do: Heap.list_size(Turn.heap(), list!(l, "List.len"))
+
+  @doc false
+  def list_pop(l), do: list("pop", [l])
+
+  @doc false
+  def map_get(m, k, default) do
+    case Heap.map_fetch(Turn.heap(), map!(m, "Map.get"), k, &Cost.charge_key/1) do
+      {:ok, v} -> v
+      :error -> default
+    end
+  end
+
+  @doc false
+  def map_has(m, k),
+    do: Heap.map_fetch(Turn.heap(), map!(m, "Map.has"), k, &Cost.charge_key/1) != :error
+
+  @doc false
+  def string_len(s), do: String.length(str(s, "String.len"))
+
+  @doc false
+  def string_byte_len(s), do: byte_size(string!(s, "String.byte_len"))
+
+  @doc false
+  def tuple_len(t), do: tuple_size(tuple!(t, "Tuple.len"))
+
+  @doc false
+  def int_xor(a, b) when is_integer(a) and is_integer(b), do: Bitwise.bxor(a, b)
+  def int_xor(a, b), do: int_bits("xor", a, b)
+
   # ---------------------------------------------------------------------
   # Global functions
 

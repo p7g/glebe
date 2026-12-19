@@ -1039,7 +1039,41 @@ defmodule Glebe.Compile do
     end
   end
 
-  defp expr({:call, _, callee, args}, ctx) do
+  defp expr({:call, _, {:builtin, _, module, name} = callee, args}, ctx)
+       when length(args) in 1..3 do
+    # Call a built-in that has a function of its own directly.
+    case {Glebe.Builtins.Impl.direct(module, name, length(args)), args} do
+      {nil, _} ->
+        call(callee, args, ctx)
+
+      {f, [x]} ->
+        x = expr(x, ctx)
+        fn frame -> f.(x.(frame)) end
+
+      {f, [x, y]} ->
+        operands x, y, ctx do
+          f.(a, b)
+        end
+
+      {f, [x, y, z]} ->
+        x = expr(x, ctx)
+        y = expr(y, ctx)
+        z = expr(z, ctx)
+        fn frame -> f.(x.(frame), y.(frame), z.(frame)) end
+    end
+  end
+
+  defp expr({:call, _, callee, args}, ctx), do: call(callee, args, ctx)
+
+  defp expr({:fn, pos, _, _, captures}, ctx) do
+    hash = ctx.hash
+    index = ctx.layout.lambdas[pos]
+    fn frame -> {:fn, hash, index, Ops.tuple(Enum.map(captures, &elem(frame, &1)))} end
+  end
+
+  # Returns the closure for a call of `callee` with the argument nodes
+  # `args`.
+  defp call(callee, args, ctx) do
     call = callee(callee, ctx)
 
     # Build the argument lists of up to four arguments without
@@ -1052,12 +1086,6 @@ defmodule Glebe.Compile do
       [a, b, c, d] -> fn frame -> call.(frame, [a.(frame), b.(frame), c.(frame), d.(frame)]) end
       args -> fn frame -> call.(frame, Enum.map(args, & &1.(frame))) end
     end
-  end
-
-  defp expr({:fn, pos, _, _, captures}, ctx) do
-    hash = ctx.hash
-    index = ctx.layout.lambdas[pos]
-    fn frame -> {:fn, hash, index, Ops.tuple(Enum.map(captures, &elem(frame, &1)))} end
   end
 
   # Returns a function from a frame and the argument values to the result.
