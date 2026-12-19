@@ -310,6 +310,29 @@ defmodule Glebe.HTTPTest do
     end
   end
 
+  describe "bytes" do
+    test "a body that isn't UTF-8 comes back as bytes when the request asks", %{rt: rt} do
+      raw = <<0, 255, 128, 10>>
+
+      server =
+        HTTPServer.start(fn req, conn -> HTTPServer.respond(conn, 200, [], req.body <> raw) end)
+
+      http = start(rt, addresses: @loopback)
+      req = %{"url" => server.url, "method" => "POST", "limit" => 100}
+
+      assert_refused(request(rt, http, Map.put(req, "body", "x")), "bad_response", "not_text")
+
+      assert {:ok, {200, _, %Glebe.Bytes{data: <<1, 2>> <> ^raw}}} =
+               request(
+                 rt,
+                 http,
+                 Map.merge(req, %{"body" => %Glebe.Bytes{data: <<1, 2>>}, "bytes" => true})
+               )
+
+      assert {:error, %{"kind" => "type"}} = request(rt, http, Map.put(req, "bytes", 1))
+    end
+  end
+
   describe "TLS" do
     test "verifies the server's name", %{rt: rt} do
       tls = tls_config()

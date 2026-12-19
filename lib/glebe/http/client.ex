@@ -319,9 +319,16 @@ defmodule Glebe.HTTP.Client do
       {:ok, status, headers, conn} ->
         case read_body(conn, req, status, headers, opts) do
           {:ok, body} ->
-            if String.valid?(body),
-              do: {:ok, {status, Enum.map(headers, &shown/1), body}},
-              else: {:error, "bad_response", "not_text", "the response body isn't UTF-8 text"}
+            cond do
+              req.bytes ->
+                {:ok, {status, Enum.map(headers, &shown/1), %Glebe.Bytes{data: body}}}
+
+              String.valid?(body) ->
+                {:ok, {status, Enum.map(headers, &shown/1), body}}
+
+              true ->
+                {:error, "bad_response", "not_text", "the response body isn't UTF-8 text"}
+            end
 
           {:error, reason, message} ->
             {:error, "bad_response", reason, message}

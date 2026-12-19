@@ -1,27 +1,33 @@
 defmodule Glebe.Files do
   @moduledoc """
-  A native actor that keeps text files in one directory.
+  A native actor that keeps files in one directory.
 
       {:ok, files} = Glebe.Files.start(rt, dir: "data/log")
 
   Guest code sends it these messages, or calls the functions of the
   library module `glebe/files`, which send them:
 
-    * `(:append, name, text)` - adds `text` to the end of the file
-      `name`, creating it if it doesn't exist, and returns the byte
-      offset at which `text` begins.
+    * `(:append, name, data)` - adds `data`, a string or bytes, to the
+      end of the file `name`, creating it if it doesn't exist, and
+      returns the byte offset at which `data` begins.
     * `(:read, name, offset, count)` - returns `(text, next)`: at most
       `count` bytes of the file from byte `offset`, cut back to whole
       UTF-8 characters, and the offset just after them. `text` is `""`
       at or past the end. `count` is an integer from 4 to the host's
       `:max_read`, so a read always takes at least one character.
+    * `(:read_bytes, name, offset, count)` - returns `(bytes, next)`: at
+      most `count` bytes of the file from byte `offset`, as a bytes
+      value whatever they hold, and the offset just after them. `count`
+      is an integer from 1 to the host's `:max_read`.
     * `(:size, name)` - returns the file's size in bytes.
-    * `(:write, name, text)` - replaces the file's contents with `text`,
-      atomically: a reader sees the old contents or the new. Returns nil.
+    * `(:write, name, data)` - replaces the file's contents with `data`,
+      a string or bytes, atomically: a reader sees the old contents or
+      the new. Returns nil.
     * `(:delete, name)` - removes the file. Returns nil.
     * `(:append_only,)` - returns a reference to the same directory that
-      takes only `:append`, `:read`, `:size`, `:append_only` and
-      `:only`, so it can't change what is already written.
+      takes only `:append`, `:read`, `:read_bytes`, `:size`,
+      `:append_only` and `:only`, so it can't change what is already
+      written.
     * `(:only, name)` - returns a reference to the same directory that
       reaches only the file `name`, with the same messages as the
       reference it came from. A reference that reaches one file can
@@ -89,13 +95,13 @@ defmodule Glebe.Files do
   def describe do
     %{
       "name" => "Files",
-      "doc" => "Keeps text files in one directory. The module glebe/files wraps these messages.",
+      "doc" => "Keeps files in one directory. The module glebe/files wraps these messages.",
       "handlers" => [
         %{
           "name" => "append",
-          "params" => ["name", "text"],
+          "params" => ["name", "data"],
           "doc" =>
-            "Adds `text` to the end of the file `name` and returns the byte offset where it begins."
+            "Adds `data`, a string or bytes, to the end of the file `name` and returns the byte offset where it begins."
         },
         %{
           "name" => "read",
@@ -104,14 +110,21 @@ defmodule Glebe.Files do
             "Returns (text, next): at most `count` bytes from `offset`, in whole characters, and the offset after them."
         },
         %{
+          "name" => "read_bytes",
+          "params" => ["name", "offset", "count"],
+          "doc" =>
+            "Returns (bytes, next): at most `count` bytes from `offset` as a bytes value, and the offset after them."
+        },
+        %{
           "name" => "size",
           "params" => ["name"],
           "doc" => "Returns the file's size in bytes, 0 if it doesn't exist."
         },
         %{
           "name" => "write",
-          "params" => ["name", "text"],
-          "doc" => "Replaces the file's contents with `text`. Not on an append-only reference."
+          "params" => ["name", "data"],
+          "doc" =>
+            "Replaces the file's contents with `data`, a string or bytes. Not on an append-only reference."
         },
         %{
           "name" => "delete",
@@ -140,15 +153,21 @@ defmodule Glebe.Files do
     reach = fn name, fun -> reach(state, only, name, fun) end
 
     result =
-      case message do
-        {:append, name, text} when is_binary(name) and is_binary(text) ->
-          reach.(name, &append(&1, text, state))
+      case data(message) do
+        {:append, name, data} when is_binary(name) and is_binary(data) ->
+          reach.(name, &append(&1, data, state))
 
         {:read, name, offset, count}
         when is_binary(name) and is_integer(offset) and offset >= 0 and is_integer(count) ->
           if count >= 4 and count <= state.max_read,
             do: reach.(name, &read(&1, name, offset, count)),
             else: {:error, type("a read's count is an integer from 4 to #{state.max_read}")}
+
+        {:read_bytes, name, offset, count}
+        when is_binary(name) and is_integer(offset) and offset >= 0 and is_integer(count) ->
+          if count >= 1 and count <= state.max_read,
+            do: reach.(name, &read_bytes(&1, name, offset, count)),
+            else: {:error, type("a read's count is an integer from 1 to #{state.max_read}")}
 
         {:size, name} when is_binary(name) ->
           reach.(name, &size/1)
@@ -165,18 +184,18 @@ defmodule Glebe.Files do
         {:delete, _} when append_only? ->
           {:error, no_handler(append_only?)}
 
-        {:write, name, text} when is_binary(name) and is_binary(text) ->
-          reach.(name, &write(&1, text, state))
+        {:write, name, data} when is_binary(name) and is_binary(data) ->
+          reach.(name, &write(&1, data, state))
 
         {:delete, name} when is_binary(name) ->
           reach.(name, &delete/1)
 
         {op, _, _} when op in [:append, :write] ->
-          {:error, type("(:#{op}, name, text) takes two strings")}
+          {:error, type("(:#{op}, name, data) takes a name and a string or bytes")}
 
-        {:read, _, _, _} ->
+        {op, _, _, _} when op in [:read, :read_bytes] ->
           {:error,
-           type("(:read, name, offset, count) takes a name and two integers, offset at least 0")}
+           type("(:#{op}, name, offset, count) takes a name and two integers, offset at least 0")}
 
         {op, _} when op in [:size, :delete, :only] ->
           {:error, type("a file name is a string")}
@@ -195,8 +214,8 @@ defmodule Glebe.Files do
     %{
       "kind" => "no_handler",
       "message" =>
-        "an append-only files reference takes (:append, name, text), (:read, name, offset, count), " <>
-          "(:size, name), (:append_only,) and (:only, name)"
+        "an append-only files reference takes (:append, name, data), (:read, name, offset, count), " <>
+          "(:read_bytes, name, offset, count), (:size, name), (:append_only,) and (:only, name)"
     }
   end
 
@@ -204,10 +223,18 @@ defmodule Glebe.Files do
     %{
       "kind" => "no_handler",
       "message" =>
-        "a files reference takes (:append, name, text), (:read, name, offset, count), (:size, name), " <>
-          "(:write, name, text), (:delete, name), (:append_only,) and (:only, name)"
+        "a files reference takes (:append, name, data), (:read, name, offset, count), " <>
+          "(:read_bytes, name, offset, count), (:size, name), (:write, name, data), " <>
+          "(:delete, name), (:append_only,) and (:only, name)"
     }
   end
+
+  # Returns `message` with the data of an append or write as a binary,
+  # whether the guest sent a string or bytes.
+  defp data({op, name, %Glebe.Bytes{data: data}}) when op in [:append, :write],
+    do: {op, name, data}
+
+  defp data(message), do: message
 
   # Calls `fun` as `with_path/3` does, once `name` is checked against
   # `only`, the one name a reference reaches, or nil.
@@ -261,11 +288,11 @@ defmodule Glebe.Files do
     end
   end
 
-  defp append(path, text, state) do
+  defp append(path, data, state) do
     with {:ok, file} <- open(path, [:append]) do
       try do
         with {:ok, offset} <- :file.position(file, :eof),
-             :ok <- :file.write(file, text),
+             :ok <- :file.write(file, data),
              :ok <- if(state.sync, do: :file.datasync(file), else: :ok) do
           {:ok, offset}
         else
@@ -278,12 +305,24 @@ defmodule Glebe.Files do
   end
 
   defp read(path, name, offset, count) do
+    with {:ok, bytes} <- pread(path, name, offset, count), do: text(bytes, name, offset)
+  end
+
+  defp read_bytes(path, name, offset, count) do
+    with {:ok, bytes} <- pread(path, name, offset, count),
+         do: {:ok, {%Glebe.Bytes{data: bytes}, offset + byte_size(bytes)}}
+  end
+
+  # Returns `{:ok, bytes}` with at most `count` bytes of the file at
+  # `path` from `offset`, none at or past its end or when it doesn't
+  # exist.
+  defp pread(path, name, offset, count) do
     case open(path, [:read]) do
       {:ok, file} ->
         try do
           case :file.pread(file, offset, count) do
-            :eof -> {:ok, {"", offset}}
-            {:ok, bytes} -> text(bytes, name, offset)
+            :eof -> {:ok, ""}
+            {:ok, bytes} -> {:ok, bytes}
             {:error, reason} -> {:error, failed(name, reason)}
           end
         after
@@ -291,7 +330,7 @@ defmodule Glebe.Files do
         end
 
       {:error, %{"reason" => "enoent"}} ->
-        {:ok, {"", offset}}
+        {:ok, ""}
 
       error ->
         error
@@ -348,7 +387,7 @@ defmodule Glebe.Files do
   # Write a temporary file beside the target and rename it over the
   # target, so a reader sees the old contents or the new. The temporary
   # name starts with a dot, which no guest name can.
-  defp write(path, text, state) do
+  defp write(path, data, state) do
     temp =
       Path.join(
         Path.dirname(path),
@@ -358,7 +397,7 @@ defmodule Glebe.Files do
     result =
       with {:ok, file} <- open(temp, [:write, :exclusive]) do
         try do
-          with :ok <- :file.write(file, text),
+          with :ok <- :file.write(file, data),
                :ok <- if(state.sync, do: :file.datasync(file), else: :ok) do
             :ok
           end

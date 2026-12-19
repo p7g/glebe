@@ -11,9 +11,8 @@ fn float(random) {
   return call(random, (:float,))
 }
 
-/// Returns a list of `n` integers from 0 to 255, at most 65,536 of
-/// them. Unless the host gave the source a seed, they are strong enough
-/// for tokens.
+/// Returns `n` random bytes, at most 65,536, as a bytes value. Unless
+/// the host gave the source a seed, they are strong enough for tokens.
 fn bytes(random, n) {
   return call(random, (:bytes, n))
 }

@@ -224,7 +224,7 @@ defmodule Glebe.StandardTest do
         Store.delete(store, "n")
         Clock.after(clock, 0, this, (:done,), nil)
         return (Clock.now(clock) > 0, Store.keys(store), Store.keys_under(store, "a"),
-          List.len(Random.bytes(random, 3)), Random.float(random) < 1)
+          Bytes.len(Random.bytes(random, 3)), Random.float(random) < 1)
       }
 
       on done() {}
@@ -278,8 +278,8 @@ defmodule Glebe.StandardTest do
         assert x >= 0.0 and x < 1.0
       end
 
-      {:ok, bytes} = Runtime.call(rt, random, {:bytes, 16})
-      assert length(bytes) == 16 and Enum.all?(bytes, &(&1 in 0..255))
+      assert {:ok, %Glebe.Bytes{data: data}} = Runtime.call(rt, random, {:bytes, 16})
+      assert byte_size(data) == 16
       assert {:error, %{"kind" => "type"}} = Runtime.call(rt, random, {:int, 3, 1})
       assert {:error, %{"kind" => "type"}} = Runtime.call(rt, random, {:bytes, 100_000})
     end

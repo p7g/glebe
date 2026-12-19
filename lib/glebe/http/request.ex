@@ -4,7 +4,7 @@ defmodule Glebe.HTTP.Request do
   # `Glebe.HTTP.Client` sends. Every refusal is a `type` error whose
   # message quotes no header value, since a value may be a credential.
 
-  defstruct [:method, :url, :headers, :body, :limit, :deadline, :stall, :redirects]
+  defstruct [:method, :url, :headers, :body, :limit, :deadline, :stall, :redirects, bytes: false]
 
   @methods ~w(GET HEAD POST PUT PATCH DELETE OPTIONS)
   @bodyless ~w(GET HEAD)
@@ -17,7 +17,7 @@ defmodule Glebe.HTTP.Request do
   # Fields a redirect to another origin drops (RFC 9110 §15.4).
   @origin_bound ~w(authorization cookie proxy-authorization)
 
-  @fields ~w(method url headers body limit deadline stall redirects)
+  @fields ~w(method url headers body limit deadline stall redirects bytes)
 
   @doc false
   def origin_bound, do: @origin_bound
@@ -34,7 +34,8 @@ defmodule Glebe.HTTP.Request do
          {:ok, limit} <- limit(Map.get(map, "limit"), config.max_body),
          {:ok, deadline} <- deadline(Map.get(map, "deadline", 30), config.max_deadline),
          {:ok, stall} <- stall(Map.get(map, "stall"), config.stall, config.max_stall),
-         {:ok, redirects} <- redirects(Map.get(map, "redirects", 0)) do
+         {:ok, redirects} <- redirects(Map.get(map, "redirects", 0)),
+         {:ok, bytes} <- bytes(Map.get(map, "bytes", false)) do
       {:ok,
        %__MODULE__{
          method: method,
@@ -44,7 +45,8 @@ defmodule Glebe.HTTP.Request do
          limit: limit,
          deadline: deadline,
          stall: stall,
-         redirects: redirects
+         redirects: redirects,
+         bytes: bytes
        }}
     end
   end
@@ -71,13 +73,18 @@ defmodule Glebe.HTTP.Request do
 
   defp body(nil, _method), do: {:ok, nil}
 
+  defp body(%Glebe.Bytes{data: data}, method), do: body(data, method)
+
   defp body(body, method) when is_binary(body) do
     if method in @bodyless,
       do: {:error, "a #{method} request has no body"},
       else: {:ok, body}
   end
 
-  defp body(_, _), do: {:error, "a request's body is a string or nil"}
+  defp body(_, _), do: {:error, "a request's body is a string, bytes or nil"}
+
+  defp bytes(flag) when is_boolean(flag), do: {:ok, flag}
+  defp bytes(_), do: {:error, "a request's bytes is true or false"}
 
   defp limit(n, max) when is_integer(n) and n >= 0 and n <= max, do: {:ok, n}
 

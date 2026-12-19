@@ -14,7 +14,8 @@ defmodule Glebe.HTTP do
     * `(:request, req)` - sends the request `req` and returns
       `(status, headers, body)`: the status as an integer, the headers as
       a list of `(name, value)` tuples in the order they arrived, names
-      lowercase, and the body as a string.
+      lowercase, and the body as a string, or as bytes when the request
+      says `"bytes": true`.
     * `(:scope, origin)` - returns a reference to the same actor that
       reaches only `origin`, such as `"https://api.example.com"`. A
       reference already scoped can only be scoped to its own origin.
@@ -45,12 +46,16 @@ defmodule Glebe.HTTP do
       message or are hop-by-hop. A name must be a token, and a value
       can't hold CR, LF, NUL or another control character other than tab,
       or begin or end with a space or tab.
-    * `"body"` - a string, or nil (the default). GET and HEAD have none.
+    * `"body"` - a string, bytes, or nil (the default). GET and HEAD have
+      none.
     * `"deadline"` - seconds for the whole exchange: resolving,
       connecting, the TLS handshake, sending, reading the response and
       every redirect. 30 by default, at most the host's `:max_deadline`.
     * `"redirects"` - how many redirects to follow, from 0 (the default)
       to 10. A redirect not followed comes back as the response.
+    * `"bytes"` - true to get the response body as bytes, whatever they
+      hold, instead of a string. False by default, and then a body that
+      isn't UTF-8 fails the request with reason `"not_text"`.
 
   A key outside these raises `type`, so a misspelled field never passes
   silently. So does a value of the wrong form. A message about a refused
@@ -111,7 +116,7 @@ defmodule Glebe.HTTP do
       before any response arrived. The server may have acted on it.
     * `"bad_response"` - a server responded, and the response was refused:
       it broke HTTP/1.1's framing rules, was over its limit, wasn't UTF-8
-      text, was cut off, timed out part-way, or was a redirect that can't
+      text when a string was asked for, was cut off, timed out part-way, or was a redirect that can't
       be followed. The server received the request.
 
   `"reason"` is one of `"forbidden"`, `"resolve"`, `"connect"`, `"tls"`,

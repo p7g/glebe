@@ -12,8 +12,8 @@ defmodule Glebe.Random do
     * `(:int, low, high)` - returns an integer from `low` to `high`,
       both included.
     * `(:float,)` - returns a float from 0.0 up to but not including 1.0.
-    * `(:bytes, n)` - returns a list of `n` integers from 0 to 255, at
-      most 65,536 of them. A list, since a string must be valid UTF-8.
+    * `(:bytes, n)` - returns `n` random bytes, at most 65,536, as a
+      bytes value.
 
   Without a seed, `:bytes` comes from `:crypto.strong_rand_bytes/1`, so
   it can make tokens. With the option `seed: integer`, every value comes
@@ -63,7 +63,7 @@ defmodule Glebe.Random do
         %{
           "name" => "bytes",
           "params" => ["n"],
-          "doc" => "Returns a list of `n` integers from 0 to 255."
+          "doc" => "Returns `n` random bytes, at most 65,536, as a bytes value."
         }
       ]
     }
@@ -87,12 +87,12 @@ defmodule Glebe.Random do
   def handle_message({:bytes, n}, _from, %{seeded: true} = state)
       when is_integer(n) and n >= 0 and n <= @max_bytes do
     {bytes, rand} = :rand.bytes_s(n, state.rand)
-    {:reply, :binary.bin_to_list(bytes), %{state | rand: rand}}
+    {:reply, %Glebe.Bytes{data: bytes}, %{state | rand: rand}}
   end
 
   def handle_message({:bytes, n}, _from, state)
       when is_integer(n) and n >= 0 and n <= @max_bytes do
-    {:reply, :binary.bin_to_list(:crypto.strong_rand_bytes(n)), state}
+    {:reply, %Glebe.Bytes{data: :crypto.strong_rand_bytes(n)}, state}
   end
 
   def handle_message({:bytes, _}, _from, state),
