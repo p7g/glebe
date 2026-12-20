@@ -75,7 +75,7 @@ defmodule Glebe.Collector do
   # between.
   def registered(%Glebe.Code.Module{hash: hash, path: path, refs: refs}, holder) do
     if holder, do: pin(hash, holder)
-    if String.starts_with?(path, Glebe.Library.prefix()), do: pin(hash, :library)
+    if Glebe.Library.library?(path), do: pin(hash, :library)
 
     # An eval can register a module again after a pass started and make
     # new values of it, so note it as if copied.

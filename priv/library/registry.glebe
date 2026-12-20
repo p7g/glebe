@@ -13,11 +13,9 @@ fn names(registry) {
 }
 
 /// Returns the source text of the module registered at `path`, such as
-/// "tasks", or of the standard library module `path`, such as
-/// "glebe/http", with its doc comments, or nil. "glebe/builtins"
-/// returns the doc comments of the built-in global functions, and
-/// "glebe/builtins/bytes" those of the built-in module Bytes, and so on
-/// for List, Map, String, Int, URL, Tuple and JSON.
+/// "tasks", or nil. The standard library, the built-ins and native
+/// actors aren't registered: `docs(path)` returns their docs, such as
+/// `docs("glebe/http")`.
 fn source(registry, path) {
   return call(registry, (:source, path))
 }

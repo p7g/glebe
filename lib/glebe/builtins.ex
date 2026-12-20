@@ -4,18 +4,21 @@ defmodule Glebe.Builtins do
   modules of functions on built-in types.
 
   Each function is declared once below, as its signature and its doc
-  comment. A signature such as `"index_of(b, part, from?)"` gives the
-  name and the parameters, and a parameter that ends in `?` may be left
-  out. Optional parameters come last. A function's arities, the argument
-  counts it accepts, follow from its signature.
+  comment, which `Glebe.Declaration` parses. A signature such as
+  `"index_of(b, part, from?)"` gives the name and the parameters, and a
+  parameter that ends in `?` may be left out. A function's arities, the
+  argument counts it accepts, follow from its signature.
 
-  Each module, and the global functions as a group, also has a doc for
-  what its functions share. `source/1` renders a module's declarations
-  as Glebe-shaped text, which guest code reads with
-  `Registry.source(registry, "glebe/builtins/bytes")`.
+  Each module, and the global functions as a group, also declares the
+  module path it is documented at, such as `glebe/bytes`, and a doc for
+  what its functions share. The path is only for docs: code calls
+  built-ins with no import. `docs/1` renders a path's declarations as
+  Glebe-shaped text, which guest code reads with `docs("glebe/bytes")`
+  (see `Glebe.Docs`).
   """
 
   @globals {
+    "glebe",
     """
     `spawn`, `spawn_at`, `call`, `send`, `monitor`, `revocable`,
     `narrow`, `eval` and `exit` act on other actors, so a migration
@@ -115,13 +118,29 @@ defmodule Glebe.Builtins do
        Returns a map that describes the definition `value`, or the
        definition of the actor the reference `value` reaches, without
        running it. The map has "name", "module" (the path of the module
-       that defines it), "doc" (its doc comment, or nil) and "handlers",
+       that defines it, or that a native actor declares, which `docs`
+       takes), "doc" (its doc comment, or nil) and "handlers",
        a list with a map per handler in source order, each with "name",
        "params" (a list of names) and "doc". Handlers whose names start
        with an underscore are left out, and so are those a narrowed
        reference doesn't reach. Raises `revoked` for a revoked reference,
        `stopped` for an actor that has ended, and `type` for any other
        value.
+       """},
+      {"docs(path)",
+       """
+       Returns the docs at the module path `path` as text, or nil when
+       nothing is documented there. The text holds what each kind of
+       code at `path` provides: a standard library module's functions,
+       each signature after its `///` doc comment; the messages each
+       native actor declared at `path` takes, as an `actor` whose `on`
+       lines have no body; and the built-in functions, which need no
+       import (`"glebe"` holds the global ones and `"glebe/bytes"` the
+       module `Bytes`). `docs("")` lists every documented path with a
+       line about each. Docs describe kinds of code, not running actors,
+       so they need no reference: `describe(ref)["module"]` gives the
+       path to read for a reference. Raises `type` when `path` isn't a
+       string. Charges per byte returned.
        """},
       {"bindings()",
        """
@@ -209,7 +228,7 @@ defmodule Glebe.Builtins do
   }
 
   @declarations [
-    {"List",
+    {"List", "glebe/list",
      """
      A list holds values in order and can change. `xs[i]` returns
      element `i`, and a negative `i` counts from the end; an index out of
@@ -344,7 +363,7 @@ defmodule Glebe.Builtins do
         element's position from 0.
         """}
      ]},
-    {"Map",
+    {"Map", "glebe/map",
      """
      A map holds values under keys, in the order the keys were first
      added, and can change. `m[k]` returns the value for `k` and raises
@@ -396,7 +415,7 @@ defmodule Glebe.Builtins do
         `bad_key` for a key that can change.
         """}
      ]},
-    {"String",
+    {"String", "glebe/string",
      """
      A string holds UTF-8 text and can't change. Positions and lengths
      count characters as a reader sees them: "é" written as "e" and a
@@ -478,7 +497,7 @@ defmodule Glebe.Builtins do
         outside the surrogates, 0xD800 to 0xDFFF.
         """}
      ]},
-    {"Int",
+    {"Int", "glebe/int",
      """
      Functions on integers. An integer holds at most 1,024 bits besides
      its sign, and an operation whose result is larger raises
@@ -512,7 +531,7 @@ defmodule Glebe.Builtins do
         `n` is negative.
         """}
      ]},
-    {"Bytes",
+    {"Bytes", "glebe/bytes",
      """
      A bytes value holds any sequence of bytes: what a socket delivered,
      a file of unknown content, a hash, random data. A string, by
@@ -748,7 +767,7 @@ defmodule Glebe.Builtins do
         secret raises `type`.
         """}
      ]},
-    {"URL",
+    {"URL", "glebe/url",
      """
      Functions that read and write the text of URLs and HTML forms. The
      decoding functions raise `bad_value` for a `%` that isn't followed
@@ -788,7 +807,7 @@ defmodule Glebe.Builtins do
         fields, as between `&&`, are skipped.
         """}
      ]},
-    {"Tuple",
+    {"Tuple", "glebe/tuple",
      """
      A tuple holds a fixed number of values and can't change. `(x,)` is
      a tuple of one, and `()` a tuple of none. `t[i]` returns element
@@ -799,7 +818,7 @@ defmodule Glebe.Builtins do
      elements, counting those of the tuples and functions inside it;
      building a larger one raises `bad_value`.
      """, [{"len(t)", "Returns the number of elements in the tuple `t`."}]},
-    {"JSON",
+    {"JSON", "glebe/json",
      """
      Functions that write and read JSON text.
      """,
@@ -823,56 +842,28 @@ defmodule Glebe.Builtins do
      ]}
   ]
 
-  # Returns `{name, params, arities, doc}` for one declaration. Raises at
-  # compile time for a signature that isn't a name and parameters, or
-  # whose optional parameters aren't all last.
-  parse = fn {signature, doc} ->
-    case Regex.run(~r/\A([a-z_][a-z0-9_]*)\(([^()]*)\)\z/, signature) do
-      [_, name, params] ->
-        params = if params == "", do: [], else: String.split(params, ", ")
-        {required, optional} = Enum.split_while(params, &(not String.ends_with?(&1, "?")))
-
-        unless Enum.all?(optional, &String.ends_with?(&1, "?")),
-          do: raise(ArgumentError, "#{signature}: optional parameters must come last")
-
-        if String.trim(doc) == "", do: raise(ArgumentError, "#{signature} has no doc")
-        arities = Enum.to_list(length(required)..length(params)//1)
-        {name, params, arities, String.trim_trailing(doc)}
-
-      nil ->
-        raise ArgumentError, "#{inspect(signature)} isn't a signature such as f(a, b?)"
-    end
-  end
-
-  # Returns the declarations as `{doc, functions}`, raising for a name
-  # declared twice.
-  declare = fn {doc, functions} ->
-    functions = Enum.map(functions, parse)
-    names = Enum.map(functions, &elem(&1, 0))
-
-    if names != Enum.uniq(names),
-      do: raise(ArgumentError, "a function is declared twice in #{inspect(names)}")
-
-    {String.trim_trailing(doc), functions}
+  # Returns the declarations as `{path, doc, functions}`, raising at
+  # compile time for a signature Glebe.Declaration refuses.
+  declare = fn {path, doc, functions} ->
+    {path, String.trim_trailing(doc), Glebe.Declaration.parse_all(functions)}
   end
 
   @declared Map.new(
-              [{nil, @globals} | Enum.map(@declarations, fn {m, d, f} -> {m, {d, f}} end)],
+              [{nil, @globals} | Enum.map(@declarations, fn {m, p, d, f} -> {m, {p, d, f}} end)],
               fn {module, declarations} -> {module, declare.(declarations)} end
             )
 
   arities = fn module ->
-    {_doc, functions} = @declared[module]
+    {_path, _doc, functions} = @declared[module]
     Map.new(functions, fn {name, _params, arities, _doc} -> {name, arities} end)
   end
 
-  @modules Map.new(@declarations, fn {module, _, _} -> {module, arities.(module)} end)
+  @modules Map.new(@declarations, fn {module, _, _, _} -> {module, arities.(module)} end)
   @functions arities.(nil)
 
-  @paths Map.new(@declared, fn
-           {nil, _} -> {"glebe/builtins", nil}
-           {module, _} -> {"glebe/builtins/" <> String.downcase(module), module}
-         end)
+  # The module path each group of built-ins is documented at, to its
+  # module, nil for the global functions.
+  @paths Map.new(@declared, fn {module, {path, _, _}} -> {path, module} end)
 
   # Global functions that act on other actors. A migration runs with no
   # references, so it can't use these.
@@ -921,29 +912,43 @@ defmodule Glebe.Builtins do
 
   @doc """
   Returns the declarations of the built-in `module`, or of the global
-  functions when `module` is nil, as `{doc, functions}`, or nil when
-  there is no such module. `functions` lists `{name, params, arities,
-  doc}` in the order the functions are declared, with an optional
-  parameter's name ending in `?`.
+  functions when `module` is nil, as `{path, doc, functions}`, or nil
+  when there is no such module. `path` is the module path they are
+  documented at. `functions` lists `{name, params, arities, doc}` in the
+  order the functions are declared, with an optional parameter's name
+  ending in `?`.
   """
   def declarations(module), do: Map.get(@declared, module)
 
   @doc """
-  Returns the built-ins' declarations as Glebe-shaped text, or nil when
-  `path` names none. `"glebe/builtins"` holds the global functions, and
-  `"glebe/builtins/bytes"` the module `Bytes`, with each module's name
-  lowercased. The text has a comment that says the functions are built
-  in, the module's doc as `//` comments, and then each function's doc
-  as `///` comments before `fn name(params)`, with no body.
+  Returns the module paths the built-ins are documented at, sorted:
+  `"glebe"` for the global functions, and `"glebe/bytes"` for the
+  module `Bytes`, with each module's name lowercased.
   """
-  def source(path) do
+  def paths, do: @paths |> Map.keys() |> Enum.sort()
+
+  @doc """
+  Returns the built-ins documented at `path` as Glebe-shaped text, or
+  nil when `path` names none (see `paths/0`). The text has a comment
+  that says the functions are built in, the module's doc as `//`
+  comments, and then each function's doc as `///` comments before
+  `fn name(params)`, with no body.
+  """
+  def docs(path) do
     case Map.fetch(@paths, path) do
       {:ok, module} -> render(module, @declared[module])
       :error -> nil
     end
   end
 
-  defp render(module, {doc, functions}) do
+  @doc """
+  Returns `{:ok, module}` for the built-in module documented at `path`,
+  `{:ok, nil}` for the global functions' path, and `:error` for any
+  other path.
+  """
+  def at(path), do: Map.fetch(@paths, path)
+
+  defp render(module, {_path, doc, functions}) do
     {name, _params, _arities, _doc} = hd(functions)
 
     header =
@@ -961,7 +966,7 @@ defmodule Glebe.Builtins do
           header,
           "Each raises `type` for an argument of the wrong type.",
           if(optional?, do: "A parameter that ends in `?` may be left out."),
-          if(module == nil, do: "The built-in modules are at #{module_paths()}.")
+          if(module == nil, do: "The built-in modules are documented at #{module_paths()}.")
         ]
         |> Enum.reject(&is_nil/1),
         " "
@@ -969,42 +974,17 @@ defmodule Glebe.Builtins do
 
     declared =
       Enum.map(functions, fn {name, params, _arities, doc} ->
-        comment("///", doc) <> "fn #{name}(#{Enum.join(params, ", ")})\n"
+        Glebe.Declaration.comment("///", doc) <> "fn #{name}(#{Enum.join(params, ", ")})\n"
       end)
 
-    Enum.join([comment("//", wrap(header, 68) <> "\n\n" <> doc) | declared], "\n")
+    Enum.join(
+      [Glebe.Declaration.comment("//", Glebe.Declaration.wrap(header, 68) <> "\n\n" <> doc) | declared],
+      "\n"
+    )
   end
 
   defp module_paths do
-    paths = @paths |> Map.keys() |> Enum.reject(&(&1 == "glebe/builtins")) |> Enum.sort()
+    paths = paths() |> Enum.reject(&(&1 == "glebe"))
     Enum.join(Enum.drop(paths, -1), ", ") <> " and " <> List.last(paths)
-  end
-
-  # Returns `text` with each line behind `prefix`, as comment lines.
-  defp comment(prefix, text) do
-    text
-    |> String.split("\n")
-    |> Enum.map_join(fn
-      "" -> prefix <> "\n"
-      line -> prefix <> " " <> line <> "\n"
-    end)
-  end
-
-  # Returns `text` broken into lines of at most `width` characters, at
-  # spaces.
-  defp wrap(text, width) do
-    text
-    |> String.split(" ")
-    |> Enum.reduce([], fn
-      word, [] ->
-        [word]
-
-      word, [line | lines] ->
-        if String.length(line) + 1 + String.length(word) <= width,
-          do: [line <> " " <> word | lines],
-          else: [word, line | lines]
-    end)
-    |> Enum.reverse()
-    |> Enum.join("\n")
   end
 end
