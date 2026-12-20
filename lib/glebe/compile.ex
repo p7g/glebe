@@ -2077,6 +2077,42 @@ defmodule Glebe.Compile do
             end
         end
 
+      {:entry, key, index} when length(args) <= 4 ->
+        # Read three or four arguments from their places, as `gather/3`
+        # does, without a list of them.
+        {places, steps} = places(args, ctx)
+
+        call =
+          case places do
+            [x, y, z] ->
+              st value do
+                c = place_value(z, value, k)
+                k = after_place(z, k)
+                b = place_value(y, value, k)
+                k = after_place(y, k)
+                a = place_value(x, value, k)
+                k = after_place(x, k)
+                m = callee_bodies(key)
+                returning(enter(elem(m, index), f, [a, b, c], @none, m))
+              end
+
+            [w, x, y, z] ->
+              st value do
+                d = place_value(z, value, k)
+                k = after_place(z, k)
+                c = place_value(y, value, k)
+                k = after_place(y, k)
+                b = place_value(x, value, k)
+                k = after_place(x, k)
+                a = place_value(w, value, k)
+                k = after_place(w, k)
+                m = callee_bodies(key)
+                returning(enter(elem(m, index), f, [a, b, c, d], @none, m))
+              end
+          end
+
+        chain(steps, call)
+
       {:entry, key, index} ->
         call =
           st values do
