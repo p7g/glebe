@@ -18,8 +18,8 @@ defmodule Glebe.Compile do
 
   `k` says what runs after the innermost loop the statement is in; the
   code for `while` describes it. While an expression is worked out, `k`
-  also holds the values that wait for another; the code for expressions
-  describes that. A `return` returns its value from the closure it is
+  also holds the values that wait for another and found no local
+  argument free; the code for expressions describes that. A `return` returns its value from the closure it is
   in, which returns it from the whole chain of calls.
 
   The fuel count lives in the process running the turn (see
@@ -364,7 +364,11 @@ defmodule Glebe.Compile do
 
   defp entry(name, params, captures, body, ctx) do
     {slots, spilled} = slots(params, captures, body, ctx.boxed)
-    ctx = Map.merge(ctx, %{slots: slots, try?: false, loop?: false, fors: 0})
+    # The local arguments that no local has can hold a value that waits
+    # for another (see `expr/3`).
+    taken = for {:reg, j} <- Map.values(slots), do: j
+    free = Enum.to_list(0..(Shape.regs() - 1)) -- taken
+    ctx = Map.merge(ctx, %{slots: slots, free: free, try?: false, loop?: false, fors: 0})
 
     # A body that ends without `return` returns nil.
     finish =
@@ -1305,17 +1309,69 @@ defmodule Glebe.Compile do
   # nothing.
   #
   # `to` gets the `k` that the expression's closure was called with.
-  # Where a value must wait while another is worked out, it waits at the
-  # head of `k`, which is a list until the value is taken off again.
+  #
+  # In `f(x) + g(y)` the first value must wait while the second is worked
+  # out. It waits in a local argument that no local of the function has,
+  # and each closure passes it on with the locals. A value that waits
+  # while another already does takes the next such argument. When none is
+  # left, the value waits at the head of `k`, which is a list until the
+  # value is taken off again.
 
-  defp expr({:lit, _, value}, to, _ctx), do: st(do: pass(value))
+  defp expr(node, to, ctx) do
+    # Keep the left value of two that both need working out in a local
+    # argument no local of this function has, when there is one. The
+    # closure for the operation then reads it there as it reads a local.
+    with [j | free] <- ctx.free,
+         {left, right, rebuild} <- pair(node),
+         {:node, _} <- operand(left, ctx),
+         {:node, _} <- operand(right, ctx) do
+      # The right operand can't use argument `j`. The left one can,
+      # because its value is stored only once it is worked out.
+      rest = plain(rebuild.({:kept, j}), to, %{ctx | free: free})
+      expr(left, keep({:reg, j}, rest), ctx)
+    else
+      _ -> plain(node, to, ctx)
+    end
+  end
 
-  defp expr({:sym, _, name}, to, _ctx) do
+  # Returns the two operands of a node that works them out in order, and
+  # a function that builds the same node with another left operand.
+  # Returns nil for any other node.
+  defp pair({:binop, pos, op, left, right}) when op not in [:&&, :||],
+    do: {left, right, &{:binop, pos, op, &1, right}}
+
+  defp pair({:index, pos, left, right}), do: {left, right, &{:index, pos, &1, right}}
+
+  defp pair({:range, pos, left, right, inclusive?}),
+    do: {left, right, &{:range, pos, &1, right, inclusive?}}
+
+  defp pair({:call, pos, callee, [left, right]}),
+    do: {left, right, &{:call, pos, callee, [&1, right]}}
+
+  defp pair({kind, pos, [left, right]}) when kind in [:tuple, :list],
+    do: {left, right, &{kind, pos, [&1, right]}}
+
+  defp pair(_node), do: nil
+
+  # Returns the closure that stores its value in the slot `slot` and
+  # calls the closure `next`.
+  defp keep(slot, next) do
+    by_slot slot do
+      st value do
+        put_slot(value)
+        go(next, f)
+      end
+    end
+  end
+
+  defp plain({:lit, _, value}, to, _ctx), do: st(do: pass(value))
+
+  defp plain({:sym, _, name}, to, _ctx) do
     value = {:sym, name}
     st(do: pass(value))
   end
 
-  defp expr({:local, _, id}, to, ctx) do
+  defp plain({:local, _, id}, to, ctx) do
     if boxed?(id, ctx) do
       by_slot ctx.slots[id] do
         st do
@@ -1330,15 +1386,15 @@ defmodule Glebe.Compile do
     end
   end
 
-  defp expr({:field, _, _, index}, to, _ctx) do
+  defp plain({:field, _, _, index}, to, _ctx) do
     # Read the field as `Turn.field/1` does, without a call.
     position = index + 1
     st(do: pass(:erlang.element(position, :erlang.get(@fields))))
   end
 
-  defp expr({:this, _}, to, _ctx), do: st(do: pass(Turn.this()))
+  defp plain({:this, _}, to, _ctx), do: st(do: pass(Turn.this()))
 
-  defp expr({:const, _, path, name} = node, to, ctx) do
+  defp plain({:const, _, path, name} = node, to, ctx) do
     case operand(node, ctx) do
       {:const, value} ->
         st(do: pass(value))
@@ -1354,46 +1410,46 @@ defmodule Glebe.Compile do
     end
   end
 
-  defp expr({:fn_ref, _, path, name}, to, ctx) do
+  defp plain({:fn_ref, _, path, name}, to, ctx) do
     layout = ctx.layouts[path]
     value = {:fn, layout.module.hash, layout.functions[name], {:tup, {}, 0}}
     st(do: pass(value))
   end
 
-  defp expr({:def_ref, _, path, name}, to, ctx) do
+  defp plain({:def_ref, _, path, name}, to, ctx) do
     layout = ctx.layouts[path]
     value = {:def, layout.module.hash, layout.actors[name].index}
     st(do: pass(value))
   end
 
-  defp expr({:helper, _, name}, to, ctx) do
+  defp plain({:helper, _, name}, to, ctx) do
     value = {:fn, ctx.hash, ctx.actor.helpers[name], {:tup, {}, 0}}
     st(do: pass(value))
   end
 
-  defp expr({:builtin, _, module, name}, to, _ctx) do
+  defp plain({:builtin, _, module, name}, to, _ctx) do
     value = {:builtin, module, name}
     st(do: pass(value))
   end
 
   # Build tuples of one and two elements without a list, since pairs are
   # common.
-  defp expr({:tuple, _, [x]}, to, ctx) do
+  defp plain({:tuple, _, [x]}, to, ctx) do
     unary operand(x, ctx), ctx do
       pass_slow(Ops.tuple_of({a}))
     end
   end
 
-  defp expr({:tuple, _, [x, y]}, to, ctx) do
+  defp plain({:tuple, _, [x, y]}, to, ctx) do
     binary operand(x, ctx), operand(y, ctx), ctx do
       pass_slow(Ops.tuple_of({a, b}))
     end
   end
 
-  defp expr({:tuple, _, [_, _, _] = items}, to, ctx) do
+  defp plain({:tuple, _, [_, _, _] = items}, to, ctx) do
     # Build a tuple of three without a list of its elements, as the two
     # clauses above do, because small tuples are common.
-    {[x, y, z], waiting} = places(items, ctx)
+    {[x, y, z], steps} = places(items, ctx)
 
     build =
       st value do
@@ -1406,16 +1462,16 @@ defmodule Glebe.Compile do
         pass_slow(Ops.tuple_of({a, b, c}))
       end
 
-    chain(waiting, build, ctx)
+    chain(steps, build)
   end
 
-  defp expr({:tuple, _, items}, to, ctx),
+  defp plain({:tuple, _, items}, to, ctx),
     do: gather(items, st(values, do: pass_slow(Ops.tuple(values))), ctx)
 
-  defp expr({:list, _, items}, to, ctx),
+  defp plain({:list, _, items}, to, ctx),
     do: gather(items, st(values, do: pass_slow(Turn.alloc(Heap.new_list(values)))), ctx)
 
-  defp expr({:map, _, pairs}, to, ctx) do
+  defp plain({:map, _, pairs}, to, ctx) do
     # Work out each key, then its value.
     parts = Enum.flat_map(pairs, fn {key, value} -> [key, value] end)
 
@@ -1428,7 +1484,7 @@ defmodule Glebe.Compile do
     gather(parts, build, ctx)
   end
 
-  defp expr({:range, _, from, to_node, inclusive?}, to, ctx) do
+  defp plain({:range, _, from, to_node, inclusive?}, to, ctx) do
     slow = fn _, _ -> raise_error(:type, "a range's ends must be integers") end
 
     binary operand(from, ctx), operand(to_node, ctx), ctx do
@@ -1440,7 +1496,7 @@ defmodule Glebe.Compile do
 
   # `&&` and `||` give the left value when it decides, and the right
   # value otherwise.
-  defp expr({:binop, _, :&&, left, right}, to, ctx) do
+  defp plain({:binop, _, :&&, left, right}, to, ctx) do
     right = expr(right, to, ctx)
 
     decide =
@@ -1451,7 +1507,7 @@ defmodule Glebe.Compile do
     expr(left, decide, ctx)
   end
 
-  defp expr({:binop, _, :||, left, right}, to, ctx) do
+  defp plain({:binop, _, :||, left, right}, to, ctx) do
     right = expr(right, to, ctx)
 
     decide =
@@ -1462,7 +1518,7 @@ defmodule Glebe.Compile do
     expr(left, decide, ctx)
   end
 
-  defp expr({:binop, _, :is, left, right}, to, ctx) do
+  defp plain({:binop, _, :is, left, right}, to, ctx) do
     slow = &identical?/2
 
     binary operand(left, ctx), operand(right, ctx), ctx do
@@ -1470,7 +1526,7 @@ defmodule Glebe.Compile do
     end
   end
 
-  defp expr({:binop, _, op, left, right}, to, ctx) when op in [:==, :!=] do
+  defp plain({:binop, _, op, left, right}, to, ctx) when op in [:==, :!=] do
     # What the operator gives for operands that are equal, and for
     # operands that aren't. Each closure tests and then passes one of the
     # two, because the BEAM tests `==` faster than it builds its result.
@@ -1504,7 +1560,7 @@ defmodule Glebe.Compile do
   end
 
   for {op, accept} <- [<: [:lt], <=: [:lt, :eq], >: [:gt], >=: [:gt, :eq]] do
-    defp expr({:binop, _, unquote(op), left, right}, to, ctx) do
+    defp plain({:binop, _, unquote(op), left, right}, to, ctx) do
       slow =
         fn a, b ->
           Ops.compare(unquote(op), a, b, &Cost.charge_compare/1) in unquote(accept)
@@ -1519,7 +1575,7 @@ defmodule Glebe.Compile do
   end
 
   for op <- [:+, :-, :*] do
-    defp expr({:binop, _, unquote(op), left, right}, to, ctx) do
+    defp plain({:binop, _, unquote(op), left, right}, to, ctx) do
       slow =
         unquote(
           if op == :+, do: quote(do: &add/2), else: quote(do: &Ops.binary(unquote(op), &1, &2))
@@ -1543,7 +1599,7 @@ defmodule Glebe.Compile do
     end
   end
 
-  defp expr({:binop, _, :%, left, right}, to, ctx) do
+  defp plain({:binop, _, :%, left, right}, to, ctx) do
     slow = &Ops.binary(:%, &1, &2)
 
     binary operand(left, ctx), operand(right, ctx), ctx do
@@ -1561,25 +1617,25 @@ defmodule Glebe.Compile do
     end
   end
 
-  defp expr({:binop, _, op, left, right}, to, ctx) do
+  defp plain({:binop, _, op, left, right}, to, ctx) do
     binary operand(left, ctx), operand(right, ctx), ctx do
       pass_slow(Ops.binary(op, a, b))
     end
   end
 
-  defp expr({:unop, _, :!, operand}, to, ctx) do
+  defp plain({:unop, _, :!, operand}, to, ctx) do
     unary operand(operand, ctx), ctx do
       if_truthy(a, do: pass(false), else: pass(true))
     end
   end
 
-  defp expr({:unop, _, :-, operand}, to, ctx) do
+  defp plain({:unop, _, :-, operand}, to, ctx) do
     unary operand(operand, ctx), ctx do
       if is_number(a), do: pass(-a), else: pass_slow(Ops.unary(:-, a))
     end
   end
 
-  defp expr({:index, _, target, index}, to, ctx) do
+  defp plain({:index, _, target, index}, to, ctx) do
     slow = &get/2
 
     binary operand(target, ctx), operand(index, ctx), ctx do
@@ -1602,7 +1658,7 @@ defmodule Glebe.Compile do
     end
   end
 
-  defp expr({:call, _, {:builtin, _, module, name} = callee, args}, to, ctx)
+  defp plain({:call, _, {:builtin, _, module, name} = callee, args}, to, ctx)
        when length(args) in 1..3 do
     # Call a built-in that has a function of its own directly, after
     # trying the function from `quick_builtin/3` if it has one.
@@ -1668,9 +1724,9 @@ defmodule Glebe.Compile do
     end
   end
 
-  defp expr({:call, _, callee, args}, to, ctx), do: call(callee, args, to, ctx)
+  defp plain({:call, _, callee, args}, to, ctx), do: call(callee, args, to, ctx)
 
-  defp expr({:fn, pos, _, _, captures}, to, ctx) do
+  defp plain({:fn, pos, _, _, captures}, to, ctx) do
     hash = ctx.hash
     index = ctx.layout.lambdas[pos]
 
@@ -1708,7 +1764,7 @@ defmodule Glebe.Compile do
   end
 
   defp gather(nodes, to, ctx) do
-    {places, waiting} = places(nodes, ctx)
+    {places, steps} = places(nodes, ctx)
 
     # Read the places from the last to the first, because the values at
     # the head of `k` come off in that order.
@@ -1743,42 +1799,52 @@ defmodule Glebe.Compile do
           st(value, do: hand(collect(reversed, [], value, to), f, k))
       end
 
-    chain(waiting, collect, ctx)
+    chain(steps, collect)
   end
 
   # Returns a place for each of `nodes` (see `Shape.place_value/3`), and
-  # the nodes that `chain/3` has to work out. A local with an argument of
-  # its own and a constant are read where they are: because such a local
-  # can't change while an expression is worked out, we know that reading
-  # it late gives the value it had at its turn. The last of the other
-  # nodes hands its value to the closure that reads the places, and each
-  # one before it leaves its value at the head of `k`.
+  # the steps that `chain/2` takes to work out those that need it. A local
+  # with an argument of its own and a constant are read where they are:
+  # because such a local can't change while an expression is worked out,
+  # we know that reading it late gives the value it had at its turn. The
+  # last of the other nodes hands its value to the closure that reads the
+  # places. Each one before it leaves its value in a local argument that
+  # no local has, or at the head of `k` when none is left.
+  #
+  # A step is `{node, how, ctx}`. `ctx` leaves out the arguments that hold
+  # the values of the nodes before it.
   defp places(nodes, ctx) do
     operands = Enum.map(nodes, &operand(&1, ctx))
-    waiting = for {:node, node} <- operands, do: node
+    count = Enum.count(operands, &match?({:node, _}, &1))
 
-    {places, _} =
-      Enum.map_reduce(operands, length(waiting), fn
-        {:node, _}, 1 -> {:value, 0}
-        {:node, _}, left -> {:waiting, left - 1}
-        operand, left -> {operand, left}
+    {both, _} =
+      Enum.map_reduce(operands, {count, ctx}, fn
+        {:node, node}, {1, ctx} ->
+          {{:value, {node, :value, ctx}}, {0, ctx}}
+
+        {:node, node}, {left, %{free: [j | free]} = ctx} ->
+          {{{:reg, j}, {node, {:keep, j}, ctx}}, {left - 1, %{ctx | free: free}}}
+
+        {:node, node}, {left, ctx} ->
+          {{:waiting, {node, :push, ctx}}, {left - 1, ctx}}
+
+        operand, acc ->
+          {{operand, nil}, acc}
       end)
 
-    {places, waiting}
+    {Enum.map(both, &elem(&1, 0)), for({_place, step} <- both, step != nil, do: step)}
   end
 
-  # Returns the closure that works out the nodes `waiting` in order, as
-  # `places/2` describes, and then calls the closure `collect`.
-  defp chain(waiting, collect, ctx) do
-    case Enum.reverse(waiting) do
-      [] ->
-        collect
-
-      [last | earlier] ->
-        Enum.reduce(earlier, expr(last, collect, ctx), fn node, next ->
-          expr(node, st(value, do: go(next, f, [value | k])), ctx)
-        end)
-    end
+  # Returns the closure that takes `steps` in order, as `places/2`
+  # describes them, and then calls the closure `collect`.
+  defp chain(steps, collect) do
+    steps
+    |> Enum.reverse()
+    |> Enum.reduce(collect, fn
+      {node, :value, ctx}, next -> expr(node, next, ctx)
+      {node, {:keep, j}, ctx}, next -> expr(node, keep({:reg, j}, next), ctx)
+      {node, :push, ctx}, next -> expr(node, st(value, do: go(next, f, [value | k])), ctx)
+    end)
   end
 
   # Calls the closure `to` with the values at `places`, a list whose last
@@ -1887,6 +1953,7 @@ defmodule Glebe.Compile do
     end
   end
 
+  defp operand({:kept, j}, _ctx), do: {:reg, j}
   defp operand({:lit, _, value}, _ctx), do: {:const, value}
   defp operand({:sym, _, name}, _ctx), do: {:const, {:sym, name}}
 

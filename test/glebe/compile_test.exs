@@ -552,6 +552,31 @@ defmodule Glebe.CompileTest do
                 [12, 1, 13, 2, 14, 15], [1, 16, 2, 17, 1], [3, 4, 5, 6, 8, 9, 11, 12, 13, 15, 16]}
     end
 
+    test "values that wait nest, whatever number of local arguments is free" do
+      # A value that waits takes a local argument no local has, and the
+      # head of `k` when none is left. Each count of other locals leaves
+      # a different number free, down to none.
+      expression = """
+      (note(log, 1) - note(log, 2)) * (note(log, 3) + (note(log, 4) - note(log, 5))) +
+        [note(log, 6), note(log, 7), note(log, 8)][note(log, 0)]
+      """
+
+      for others <- 0..9 do
+        names = Enum.map(1..others//1, &"l#{&1}")
+        lets = Enum.map_join(names, "\n", &"let #{&1} = 1")
+        sum = Enum.join(["0" | names], " + ")
+
+        body = """
+        let log = []
+        #{lets}
+        let result = #{String.replace(expression, "\n", " ")}
+        return (result, #{sum}, log)
+        """
+
+        assert value(body, @note) == {4, others, [1, 2, 3, 4, 5, 6, 7, 8, 0]}
+      end
+    end
+
     test "a waiting value survives loops, and a loop survives waiting values" do
       extra = """
       fn sum(n) {
