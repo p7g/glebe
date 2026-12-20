@@ -1832,14 +1832,14 @@ defmodule Glebe.Compile do
           pass(byte)
 
         _ ->
-          # Read an element of a short list or of a tuple here, because
-          # the read calls nothing, so this closure saves nothing on the
-          # stack. `s = xs[i]` on a list of 4 takes 8.5 ns through
+          # Read an element of a short list or of a tuple, or an entry
+          # of a map, here, because the read calls nothing, so this
+          # closure saves nothing on the stack. `s = xs[i]` on a list of 4 takes 8.5 ns through
           # `quick_get/2` and 4.3 ns here.
           found =
             case a do
               {:obj, id} ->
-                Heap.short_list_element(id, b, @slow)
+                Heap.quick_element(id, b, @slow)
 
               {:tup, elements, _} when is_integer(b) and b >= 0 and b < tuple_size(elements) ->
                 :erlang.element(b + 1, elements)
@@ -2331,17 +2331,14 @@ defmodule Glebe.Compile do
   defp quick_write(op) do
     combine = quick_combine(op)
 
-    fn container, key, value ->
-      case combine.(quick_get(container, key), value) do
-        @slow -> @slow
-        new -> quick_set(container, key, new)
-      end
+    fn
+      {:obj, id}, key, value -> Heap.try_update(id, key, value, combine, @slow)
+      _, _, _ -> @slow
     end
   end
 
   # Returns a function that applies an assignment operator other than `=`
-  # to the current value and the assigned one, or returns `@slow`. The
-  # current value can be `@slow` too.
+  # to the current value and the assigned one, or returns `@slow`.
   for {assign, op} <- ["+=": :+, "-=": :-, "*=": :*] do
     defp quick_combine(unquote(assign)) do
       fn
