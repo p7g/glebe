@@ -40,7 +40,9 @@ defmodule Glebe.HTTP do
       request.
     * `"method"` - `"GET"` (the default), `"HEAD"`, `"POST"`, `"PUT"`,
       `"PATCH"`, `"DELETE"` or `"OPTIONS"`.
-    * `"headers"` - a map from field name to value. The client writes
+    * `"headers"` - a map from field name to value: a string, a secret
+      (see `Glebe.Secrets`), or a list of strings and secrets, which the
+      client joins, such as `["Bearer ", token]`. The client writes
       `Host`, `Content-Length` and `Connection` itself, and refuses
       those, `Transfer-Encoding` and the other fields that frame a
       message or are hop-by-hop. A name must be a token, and a value
@@ -110,6 +112,17 @@ defmodule Glebe.HTTP do
   origin. To grant guest code the socket alone, start the client with an
   address policy that allows nothing else, as above, and grant a
   reference scoped to the socket's origin.
+
+  ## Secrets
+
+  A header value may hold secrets, which the guest can pass but never
+  read. The client opens them only for an origin every one of them is
+  bound to. A request whose first URL's origin isn't bound to one of its
+  secrets raises `http` with `"sent"` `"not_sent"` and `"reason"`
+  `"forbidden"`, naming the secret. A redirect to another origin drops
+  each field that holds a secret not bound to the new origin. A secret
+  no longer held, because the runtime of its `Glebe.Secrets` stopped,
+  fails the request the same way. No error quotes a secret's value.
 
   ## Limits
 
@@ -273,7 +286,8 @@ defmodule Glebe.HTTP do
 
   defp fields(map) do
     Enum.reduce_while(Enum.sort(map), {:ok, []}, fn {name, value}, {:ok, acc} ->
-      case Request.header(name, value) do
+      case is_binary(value) && Request.header(name, value) do
+        false -> {:halt, {:error, "a bound field's value is a string"}}
         {:ok, field} -> {:cont, {:ok, [field | acc]}}
         error -> {:halt, error}
       end
@@ -334,6 +348,7 @@ defmodule Glebe.HTTP do
     with {:ok, request} <- Request.new(req, state),
          :ok <- room(state),
          :ok <- in_scope(request, origins),
+         :ok <- bound(request),
          {:ok, state} <- spend(state, budgets) do
       ctx = %{
         policy: state.policy,
@@ -443,6 +458,15 @@ defmodule Glebe.HTTP do
            "forbidden",
            "#{Request.origin_text(request.url.origin)} is outside this reference's scope"
          )}
+  end
+
+  # Refuse a secret sent to an origin it isn't bound to here, so the
+  # refusal spends no budget. The client checks again on each hop.
+  defp bound(request) do
+    case Request.bound(request.headers, request.url.origin) do
+      :ok -> :ok
+      {:error, message} -> {:error, http("not_sent", "forbidden", message)}
+    end
   end
 
   # A reference's facet is `{:origins, origins, budgets}`: the origins it

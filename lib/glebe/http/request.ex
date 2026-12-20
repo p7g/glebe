@@ -3,6 +3,8 @@ defmodule Glebe.HTTP.Request do
   # Checks a guest's request map and URLs, and returns them in the form
   # `Glebe.HTTP.Client` sends. Every refusal is a `type` error whose
   # message quotes no header value, since a value may be a credential.
+  # A field whose value holds a secret keeps the secret unopened until
+  # `open/2` opens it for the origin of one hop.
 
   defstruct [:method, :url, :headers, :body, :limit, :deadline, :stall, :redirects, bytes: false]
 
@@ -146,19 +148,113 @@ defmodule Glebe.HTTP.Request do
 
       not field_value?(value) ->
         # Never quote the value: it may be a credential.
-        {:error,
-         "the value of the header #{name} holds a control character (such as CR, LF or NUL) " <>
-           "or space around it"}
+        {:error, control(name)}
 
       true ->
         {:ok, {lower, name, value}}
     end
   end
 
-  def header(name, _value) when is_binary(name),
-    do: {:error, "the value of the header #{inspect(name)} isn't a string"}
+  # A value that holds a secret stays a list of parts, strings and
+  # `Glebe.Secret`s, until `open/2` checks and joins it for one origin.
+  def header(name, %Glebe.Secret{} = secret) when is_binary(name), do: header(name, [secret])
+
+  def header(name, parts) when is_binary(name) and is_list(parts) and parts != [] do
+    cond do
+      not Enum.all?(parts, &(is_binary(&1) or is_struct(&1, Glebe.Secret))) ->
+        {:error, not_a_value(name)}
+
+      not Enum.any?(parts, &is_struct(&1, Glebe.Secret)) ->
+        header(name, Enum.join(parts))
+
+      true ->
+        with {:ok, {lower, name, _}} <- header(name, "") do
+          if Enum.any?(parts, &(is_binary(&1) and &1 =~ ~r/[\x00-\x08\x0a-\x1f\x7f]/)),
+            do: {:error, control(name)},
+            else: {:ok, {lower, name, parts}}
+        end
+    end
+  end
+
+  def header(name, _value) when is_binary(name), do: {:error, not_a_value(name)}
 
   def header(_name, _value), do: {:error, "a header name is a string"}
+
+  defp not_a_value(name),
+    do:
+      "the value of the header #{inspect(name)} isn't a string, a secret or a list of strings and secrets"
+
+  defp control(name),
+    do:
+      "the value of the header #{name} holds a control character (such as CR, LF or NUL) " <>
+        "or space around it"
+
+  @doc false
+  # Returns `:ok` when every secret in `headers` is bound to `origin`, or
+  # `{:error, message}` naming the first that isn't.
+  def bound(headers, origin) do
+    case Enum.find(secrets(headers), &(not Glebe.Secret.bound?(&1, origin))) do
+      nil -> :ok
+      secret -> {:error, "the secret #{secret.name} isn't bound to #{origin_text(origin)}"}
+    end
+  end
+
+  @doc false
+  # Returns `headers` without the fields that hold a secret not bound to
+  # `origin`.
+  def drop_unbound(headers, origin) do
+    Enum.reject(headers, &(bound([&1], origin) != :ok))
+  end
+
+  @doc false
+  # Returns `{:ok, headers}` with each secret opened, for a request to
+  # `origin`, or `{:error, message}` when a secret isn't bound to it, is
+  # no longer held, or opens to a value that isn't a field value. No
+  # message quotes a value.
+  def open(headers, origin) do
+    with :ok <- bound(headers, origin) do
+      Enum.reduce_while(headers, {:ok, []}, fn
+        {lower, name, parts}, {:ok, acc} when is_list(parts) ->
+          case join(parts) do
+            {:ok, value} ->
+              if field_value?(value),
+                do: {:cont, {:ok, [{lower, name, value} | acc]}},
+                else: {:halt, {:error, control(name)}}
+
+            error ->
+              {:halt, error}
+          end
+
+        field, {:ok, acc} ->
+          {:cont, {:ok, [field | acc]}}
+      end)
+      |> case do
+        {:ok, acc} -> {:ok, Enum.reverse(acc)}
+        error -> error
+      end
+    end
+  end
+
+  defp join(parts) do
+    Enum.reduce_while(parts, {:ok, []}, fn
+      part, {:ok, acc} when is_binary(part) ->
+        {:cont, {:ok, [acc | part]}}
+
+      secret, {:ok, acc} ->
+        case Glebe.Secret.open(secret) do
+          {:ok, value} -> {:cont, {:ok, [acc | value]}}
+          error -> {:halt, error}
+        end
+    end)
+    |> case do
+      {:ok, iodata} -> {:ok, IO.iodata_to_binary(iodata)}
+      error -> error
+    end
+  end
+
+  defp secrets(headers) do
+    for {_, _, parts} <- headers, is_list(parts), %Glebe.Secret{} = secret <- parts, do: secret
+  end
 
   @doc false
   # Returns true when `name` is an RFC 9110 token.

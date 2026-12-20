@@ -89,6 +89,7 @@ defmodule Glebe.CostTest do
     Bytes.from_base64url(Bytes.to_base64url(b))
     Bytes.hash(:sha256, b)
     Bytes.hmac(:sha256, "key", b)
+    Bytes.hmac_verify(:sha256, "key", b, b)
     URL.decode(URL.encode(s))
     URL.decode_form(URL.encode_form({"a": s}))
     int("12")

@@ -21,6 +21,8 @@ defmodule Glebe.Library do
       over the runtime references it returns.
     * `glebe/listener` - `serve`, `address`, `respond` and `header`, over
       a `Glebe.Listener`.
+    * `glebe/secrets` - `get`, `names` and `only`, over a
+      `Glebe.Secrets`.
 
   Each function of the modules over a native sends one message with
   `call` and returns the reply, so a mistake in a message's name or

@@ -14,7 +14,7 @@ defmodule Glebe.Builtins.Bytes do
   """
 
   import Glebe.Error, only: [raise_error: 2]
-  alias Glebe.{Cost, Heap, Ops, Turn}
+  alias Glebe.{Cost, Heap, Ops, Secret, Turn}
 
   @doc "Calls the `Bytes` function `name` with `args`."
   def call("len", [b]), do: len(b)
@@ -184,14 +184,16 @@ defmodule Glebe.Builtins.Bytes do
   end
 
   def call("hmac", [alg, key, b]) do
-    alg = algorithm!(alg, "Bytes.hmac")
-    key = part!(key, "Bytes.hmac")
-    data = part!(b, "Bytes.hmac")
-    Cost.charge("Bytes.hash", byte_size(key) + byte_size(data))
-    # An HMAC hashes the key and the data in an inner hash, then the key
-    # and the inner digest in an outer one.
-    Cost.charge("digest", 3)
-    {:bytes, :crypto.mac(:hmac, alg, key, data)}
+    {:bytes, hmac(alg, key, b, :sign, "Bytes.hmac")}
+  end
+
+  def call("hmac_verify", [alg, key, b, mac]) do
+    expected = hmac(alg, key, b, :verify, "Bytes.hmac_verify")
+    mac = part!(mac, "Bytes.hmac_verify")
+    # Compare in constant time, so the time taken shows nothing about how
+    # many leading bytes of `mac` are right. A MAC's length is public, so
+    # a wrong length returns false at once.
+    byte_size(mac) == byte_size(expected) and :crypto.hash_equals(mac, expected)
   end
 
   # Returns whether `signature` is `alg`'s signature of `message` under
@@ -406,6 +408,34 @@ defmodule Glebe.Builtins.Bytes do
           _ -> raise_error(:bad_value, "Bytes.verify takes a COSE key with x as 32 bytes")
         end
     end
+  end
+
+  # Returns the HMAC of `b` under `key`, a secret's value only when its
+  # record allows `use`.
+  defp hmac(alg, key, b, use, name) do
+    alg = algorithm!(alg, name)
+    {key, key_bytes} = hmac_key!(key, alg, use, name)
+    data = part!(b, name)
+    Cost.charge("Bytes.hash", key_bytes + byte_size(data))
+    # An HMAC hashes the key and the data in an inner hash, then the key
+    # and the inner digest in an outer one.
+    Cost.charge("digest", 3)
+    :crypto.mac(:hmac, alg, key, data)
+  end
+
+  # Returns the key and the number of bytes to charge for it. Charge a
+  # secret as one block of the hash, whatever its length, because the
+  # fuel a turn spends would otherwise show the secret's length.
+  defp hmac_key!({:secret, secret}, alg, use, name) do
+    case Secret.hmac_key(secret, use) do
+      {:ok, value} -> {value, if(alg == :sha512, do: 128, else: 64)}
+      {:error, message} -> raise_error(:type, "#{name} can't use this key: #{message}")
+    end
+  end
+
+  defp hmac_key!(key, _alg, _use, name) do
+    key = part!(key, name)
+    {key, byte_size(key)}
   end
 
   # Returns the binary of a bytes value or a string.

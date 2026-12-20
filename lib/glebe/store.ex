@@ -18,7 +18,7 @@ defmodule Glebe.Store do
       them. A scope of a scope adds the prefixes.
 
   Keys are strings. A value can be anything a message can hold except a
-  reference, a function or an actor definition, which raise
+  reference, a function, an actor definition or a secret, which raise
   `bad_value`, since they mean nothing once the runtime restarts.
 
   A backend is a module with the callbacks below. It runs in the store's
@@ -83,7 +83,8 @@ defmodule Glebe.Store do
         %{
           "name" => "put",
           "params" => ["key", "value"],
-          "doc" => "Stores `value` under `key`. Raises `bad_value` for a reference or function."
+          "doc" =>
+            "Stores `value` under `key`. Raises `bad_value` for a reference, function or secret."
         },
         %{"name" => "delete", "params" => ["key"], "doc" => "Removes `key`."},
         %{
@@ -158,6 +159,7 @@ defmodule Glebe.Store do
 
   defp storable(%Glebe.Ref{}), do: refuse("a reference")
   defp storable(%Glebe.Value.Opaque{}), do: refuse("a function or actor definition")
+  defp storable(%Glebe.Secret{}), do: refuse("a secret")
   defp storable(%Glebe.Value.Symbol{}), do: :ok
   defp storable(list) when is_list(list), do: all(list)
   defp storable(tuple) when is_tuple(tuple), do: all(Tuple.to_list(tuple))

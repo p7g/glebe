@@ -17,6 +17,7 @@ defmodule Glebe.Value do
   | map          | map                                             |
   | range        | `Range` with step 1                             |
   | reference    | `%Glebe.Ref{}`                                  |
+  | secret       | `%Glebe.Secret{}`, which holds no value          |
   | function, actor definition | `%Glebe.Value.Opaque{}`           |
 
   Converting never creates atoms. Elixir can't run an opaque function or
@@ -92,6 +93,7 @@ defmodule Glebe.Value do
 
   defp out({:ref, pid, gates}, _heap, _path), do: %Glebe.Ref{pid: pid, gates: gates}
   defp out({:bytes, data}, _heap, _path), do: %Glebe.Bytes{data: data}
+  defp out({:secret, secret}, _heap, _path), do: secret
 
   defp out(value, heap, _path) do
     {packed, _count} = pack(value, heap, @opaque_max)
@@ -134,6 +136,7 @@ defmodule Glebe.Value do
   def from_elixir(%Opaque{value: packed}, heap), do: unpack(packed, heap)
   def from_elixir(%Glebe.Ref{pid: pid, gates: gates}, heap), do: {{:ref, pid, gates}, heap}
   def from_elixir(%Glebe.Bytes{data: data}, heap) when is_binary(data), do: {{:bytes, data}, heap}
+  def from_elixir(%Glebe.Secret{} = secret, heap), do: {{:secret, secret}, heap}
 
   def from_elixir(%Range{first: first, last: last, step: 1}, heap),
     do: {{:range, first, last, true}, heap}

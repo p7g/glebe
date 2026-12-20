@@ -67,9 +67,17 @@ string's UTF-8 bytes.
 | `Bytes.hash(alg, b)` | the digest of `b` as bytes. `alg` is `:sha1`, `:sha256` or `:sha512`. |
 | `Bytes.hmac(alg, key, b)` | the HMAC of `b` under `key` as bytes, with `alg` as for `hash`. |
 | `Bytes.verify(alg, key, message, signature)` | whether `signature` is `alg`'s signature of `message` under the public key `key`. `alg` is `:ecdsa_p256` (ECDSA on P-256 with SHA-256) or `:ed25519`. See "Signatures". |
+| `Bytes.hmac_verify(alg, key, b, mac)` | whether `mac` is the HMAC of `b` under `key`, compared in constant time. |
 
 The decoding functions raise `bad_value` for text that isn't in their
 encoding. The encoding and hashing functions take bytes or a string.
+
+`key` may also be a secret from `glebe/secrets` whose record allows
+that use: `"verify"` for `Bytes.hmac_verify`, `"sign"` for both. Any
+other secret raises `type` in both. `glebe/secrets` documents secrets.
+
+A secret counts as one block of the hash (64 bytes, or 128 for
+`:sha512`) in the fuel charged, whatever its length.
 
 A WebSocket client's handshake, for example, checks the server's
 `Sec-WebSocket-Accept` header like this:
