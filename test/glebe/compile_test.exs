@@ -534,6 +534,24 @@ defmodule Glebe.CompileTest do
                 [1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 12, 13, "k", 14]}
     end
 
+    test "three or more values mix locals, constants and worked-out values" do
+      body = """
+      let log = []
+      let x = 1
+      let y = 2
+      let threes = [(x, note(log, 3), y), (note(log, 4), x, y), (x, y, note(log, 5)), (x, 7, y)]
+      let both_ends = (note(log, 6), 0, note(log, 8))
+      let four = [x, note(log, 9), 10, note(log, 11)]
+      let six = [note(log, 12), x, note(log, 13), y, 14, note(log, 15)]
+      let call = five(x, note(log, 16), y, 17, x)
+      return (threes, both_ends, four, six, call, log)
+      """
+
+      assert value(body, @note) ==
+               {[{1, 3, 2}, {4, 1, 2}, {1, 2, 5}, {1, 7, 2}], {6, 0, 8}, [1, 9, 10, 11],
+                [12, 1, 13, 2, 14, 15], [1, 16, 2, 17, 1], [3, 4, 5, 6, 8, 9, 11, 12, 13, 15, 16]}
+    end
+
     test "a waiting value survives loops, and a loop survives waiting values" do
       extra = """
       fn sum(n) {

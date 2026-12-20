@@ -93,6 +93,29 @@ defmodule Glebe.Compile.Shape do
   end
 
   @doc """
+  Expands to a call of a function defined with `defst/2`. `call` is the
+  call with the function's own arguments, and the fuel count `f`, the
+  locals and `k` are passed after them.
+  """
+  defmacro hand({name, meta, args}, f, k) do
+    {name, meta, args ++ [f | locals()] ++ [k]}
+  end
+
+  @doc """
+  Defines a private function that takes the arguments in `head`, then the
+  fuel count `f`, the locals and `k`, so its body can use `go/2,3,4`.
+  """
+  defmacro defst({name, meta, args}, do: body) do
+    quote generated: true do
+      defp unquote({name, meta, args ++ [fuel() | locals()] ++ [rest()]}) do
+        _ = unquote(fuel())
+        _ = unquote(rest())
+        unquote(body)
+      end
+    end
+  end
+
+  @doc """
   Expands to `body` once for each place the slot `slot` can name, chosen
   when the closure is built, so the closure itself tests nothing. In
   `body`, `get_slot()` is the local's value, and `put_slot(value)` gives
@@ -285,6 +308,38 @@ defmodule Glebe.Compile.Shape do
     quote generated: true do
       case {unquote(left), unquote(right)} do
         unquote(clauses)
+      end
+    end
+  end
+
+  @doc """
+  Expands to the value at `place`, which is looked at when the closure
+  runs: `{:reg, j}` for the local in argument `j`, `{:const, value}`,
+  `:value` for `value`, or `:waiting` for the head of the list `k`.
+  """
+  defmacro place_value(place, value, k) do
+    constant = Macro.var(:constant, __MODULE__)
+    in_regs = for j <- 0..(@regs - 1), do: clause({:reg, j}, reg(j))
+
+    others = [
+      clause({:const, constant}, constant),
+      clause(:value, value),
+      clause(:waiting, quote(do: :erlang.hd(unquote(k))))
+    ]
+
+    quote generated: true do
+      case unquote(place) do
+        unquote(in_regs ++ others)
+      end
+    end
+  end
+
+  @doc "Expands to `k` without the value that `place_value/3` read at `place`."
+  defmacro after_place(place, k) do
+    quote generated: true do
+      case unquote(place) do
+        :waiting -> :erlang.tl(unquote(k))
+        _ -> unquote(k)
       end
     end
   end

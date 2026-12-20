@@ -85,7 +85,8 @@ defmodule Glebe.Compile do
 
   # Expands to `body` with `f` bound to the fuel count after charging
   # `cost`. With the count in `f`, that is a subtraction unless the count
-  # runs out.
+  # runs out. With the count in the process dictionary, it is a read and
+  # a subtraction, and the count stays in `f` afterwards.
   #
   # `body` is expanded once for each way of charging, so the way that
   # calls a function joins no other (see "Expressions" below).
@@ -100,8 +101,19 @@ defmodule Glebe.Compile do
           unquote(body)
 
         other ->
-          var!(f) = pay(other, unquote(cost))
-          unquote(body)
+          # Reading the process dictionary calls no function. The count
+          # is there after any operation that could charge or raise, so
+          # this is the usual way to pay after a string `+` or a call of
+          # a built-in.
+          case :erlang.get(@left) do
+            left when not is_integer(other) and left >= unquote(cost) ->
+              var!(f) = left - unquote(cost)
+              unquote(body)
+
+            _ ->
+              var!(f) = pay(other, unquote(cost))
+              unquote(body)
+          end
       end
     end
   end
@@ -1378,6 +1390,25 @@ defmodule Glebe.Compile do
     end
   end
 
+  defp expr({:tuple, _, [_, _, _] = items}, to, ctx) do
+    # Build a tuple of three without a list of its elements, as the two
+    # clauses above do, because small tuples are common.
+    {[x, y, z], waiting} = places(items, ctx)
+
+    build =
+      st value do
+        c = place_value(z, value, k)
+        k = after_place(z, k)
+        b = place_value(y, value, k)
+        k = after_place(y, k)
+        a = place_value(x, value, k)
+        k = after_place(x, k)
+        pass_slow(Ops.tuple_of({a, b, c}))
+      end
+
+    chain(waiting, build, ctx)
+  end
+
   defp expr({:tuple, _, items}, to, ctx),
     do: gather(items, st(values, do: pass_slow(Ops.tuple(values))), ctx)
 
@@ -1398,12 +1429,12 @@ defmodule Glebe.Compile do
   end
 
   defp expr({:range, _, from, to_node, inclusive?}, to, ctx) do
-    slow = general(fn _, _ -> raise_error(:type, "a range's ends must be integers") end, to)
+    slow = fn _, _ -> raise_error(:type, "a range's ends must be integers") end
 
     binary operand(from, ctx), operand(to_node, ctx), ctx do
       if is_integer(a) and is_integer(b),
         do: pass({:range, a, b, inclusive?}),
-        else: go(slow, f, k, [a | b])
+        else: hand(general(slow, a, b, to), f, k)
     end
   end
 
@@ -1432,10 +1463,10 @@ defmodule Glebe.Compile do
   end
 
   defp expr({:binop, _, :is, left, right}, to, ctx) do
-    slow = general(&identical?/2, to)
+    slow = &identical?/2
 
     binary operand(left, ctx), operand(right, ctx), ctx do
-      go(slow, f, k, [a | b])
+      hand(general(slow, a, b, to), f, k)
     end
   end
 
@@ -1448,13 +1479,13 @@ defmodule Glebe.Compile do
 
     case {scalar(left), scalar(right)} do
       {nil, nil} ->
-        slow = general(fn a, b -> equal?(a, b) == same end, to)
+        slow = fn a, b -> equal?(a, b) == same end
 
         binary operand(left, ctx), operand(right, ctx), ctx do
           if is_number(a) and is_number(b) do
             if a == b, do: pass(same), else: pass(different)
           else
-            go(slow, f, k, [a | b])
+            hand(general(slow, a, b, to), f, k)
           end
         end
 
@@ -1475,41 +1506,45 @@ defmodule Glebe.Compile do
   for {op, accept} <- [<: [:lt], <=: [:lt, :eq], >: [:gt], >=: [:gt, :eq]] do
     defp expr({:binop, _, unquote(op), left, right}, to, ctx) do
       slow =
-        general(
-          fn a, b ->
-            Ops.compare(unquote(op), a, b, &Cost.charge_compare/1) in unquote(accept)
-          end,
-          to
-        )
+        fn a, b ->
+          Ops.compare(unquote(op), a, b, &Cost.charge_compare/1) in unquote(accept)
+        end
 
       binary operand(left, ctx), operand(right, ctx), ctx do
         if is_number(a) and is_number(b),
           do: pass(unquote(op)(a, b)),
-          else: go(slow, f, k, [a | b])
+          else: hand(general(slow, a, b, to), f, k)
       end
     end
   end
 
   for op <- [:+, :-, :*] do
     defp expr({:binop, _, unquote(op), left, right}, to, ctx) do
-      slow = general(&arithmetic(unquote(op), &1, &2), to)
+      slow =
+        unquote(
+          if op == :+, do: quote(do: &add/2), else: quote(do: &Ops.binary(unquote(op), &1, &2))
+        )
 
       binary operand(left, ctx), operand(right, ctx), ctx do
         if is_integer(a) and is_integer(b) do
           case unquote(op)(a, b) do
             # A result this large has a cap to check, which can raise.
-            n when n > @small_max or n < -@small_max -> go(slow, f, k, [a | b])
+            # `slow` works the result out again. Handing it `n` would
+            # save that, and it makes this closure capture one more
+            # value, which slows a loop that adds small integers by a
+            # tenth.
+            n when n > @small_max or n < -@small_max -> hand(general(slow, a, b, to), f, k)
             n -> pass(n)
           end
         else
-          go(slow, f, k, [a | b])
+          hand(general(slow, a, b, to), f, k)
         end
       end
     end
   end
 
   defp expr({:binop, _, :%, left, right}, to, ctx) do
-    slow = general(&Ops.binary(:%, &1, &2), to)
+    slow = &Ops.binary(:%, &1, &2)
 
     binary operand(left, ctx), operand(right, ctx), ctx do
       if is_integer(a) and is_integer(b) and b != 0 do
@@ -1521,7 +1556,7 @@ defmodule Glebe.Compile do
           n -> pass(n)
         end
       else
-        go(slow, f, k, [a | b])
+        hand(general(slow, a, b, to), f, k)
       end
     end
   end
@@ -1545,18 +1580,22 @@ defmodule Glebe.Compile do
   end
 
   defp expr({:index, _, target, index}, to, ctx) do
-    slow = general(&get/2, to)
+    slow = &get/2
 
     binary operand(target, ctx), operand(index, ctx), ctx do
       case a do
-        # Read a byte with a match, which calls nothing. It fails for an
-        # index that isn't an integer from 0 up to the last byte's.
+        # Read a byte with a match. It fails for an index that isn't an
+        # integer from 0 up to the last byte's. The match calls nothing,
+        # but the BEAM builds a 5-word match context for it, which is
+        # garbage straight away. `:binary.at/2` builds nothing, and as a
+        # call it makes this closure save every local on the stack: a
+        # loop that reads a byte per pass takes 1.3 to 2.3 ns longer.
         {:bytes, <<_::binary-size(b), byte, _::binary>>} ->
           pass(byte)
 
         _ ->
           case quick_get(a, b) do
-            @slow -> go(slow, f, k, [a | b])
+            @slow -> hand(general(slow, a, b, to), f, k)
             value -> pass(value)
           end
       end
@@ -1589,11 +1628,11 @@ defmodule Glebe.Compile do
 
       [x, y] ->
         quick = quick || fn _, _ -> @slow end
-        slow = general(fun, to)
+        slow = fun
 
         binary operand(x, ctx), operand(y, ctx), ctx do
           case quick.(a, b) do
-            @slow -> go(slow, f, k, [a | b])
+            @slow -> hand(general(slow, a, b, to), f, k)
             value -> pass(value)
           end
         end
@@ -1640,16 +1679,16 @@ defmodule Glebe.Compile do
     st(do: pass_slow({:fn, hash, index, Ops.tuple(slot_values(slots))}))
   end
 
-  # Returns the closure that takes two operands as `[a | b]`, writes the
-  # fuel count back, and calls the closure `to` with `fun.(a, b)`. An
-  # operation with two operands has one closure for each pair of places
-  # the operands can be. They all call this one for operands they can't
-  # handle themselves, which keeps each of them small.
-  defp general(fun, to) do
-    st [a | b] do
-      sync(f)
-      go(to, @in_dict, k, fun.(a, b))
-    end
+  # Calls the closure `to` with `fun.(a, b)`, after writing the fuel count
+  # back. An operation with two operands has one closure for each pair of
+  # places the operands can be. They all call this function for operands
+  # they can't handle themselves, which keeps each of them small. The
+  # operands come as arguments, because a list or tuple that held them
+  # would be built on every string concatenation and on every call of a
+  # built-in that has no function without a cost.
+  defst general(fun, a, b, to) do
+    sync(f)
+    go(to, @in_dict, k, fun.(a, b))
   end
 
   # Returns the closure that works out `nodes` in order and calls the
@@ -1669,53 +1708,93 @@ defmodule Glebe.Compile do
   end
 
   defp gather(nodes, to, ctx) do
-    # Put each value at the head of `k`, then take them all off. The last
-    # value comes off first, so the list is built from its end.
+    {places, waiting} = places(nodes, ctx)
+
+    # Read the places from the last to the first, because the values at
+    # the head of `k` come off in that order.
     collect =
-      case length(nodes) do
-        3 ->
-          st do
-            [c, b, a | k] = k
+      case places do
+        [x, y, z] ->
+          st value do
+            c = place_value(z, value, k)
+            k = after_place(z, k)
+            b = place_value(y, value, k)
+            k = after_place(y, k)
+            a = place_value(x, value, k)
+            k = after_place(x, k)
             go(to, f, k, [a, b, c])
           end
 
-        4 ->
-          st do
-            [d, c, b, a | k] = k
+        [w, x, y, z] ->
+          st value do
+            d = place_value(z, value, k)
+            k = after_place(z, k)
+            c = place_value(y, value, k)
+            k = after_place(y, k)
+            b = place_value(x, value, k)
+            k = after_place(x, k)
+            a = place_value(w, value, k)
+            k = after_place(w, k)
             go(to, f, k, [a, b, c, d])
           end
 
-        n ->
-          st do
-            {values, k} = take(k, n, [])
-            go(to, f, k, values)
-          end
+        _ ->
+          reversed = Enum.reverse(places)
+          st(value, do: hand(collect(reversed, [], value, to), f, k))
       end
 
-    nodes |> Enum.reverse() |> Enum.reduce(collect, &push(&1, &2, ctx))
+    chain(waiting, collect, ctx)
   end
 
-  # Returns the closure that puts the value of `node` at the head of `k`
-  # and runs `next`.
-  defp push(node, next, ctx) do
-    case {operand(node, ctx), node} do
-      {{:const, value}, _} ->
-        st(do: go(next, f, [value | k]))
+  # Returns a place for each of `nodes` (see `Shape.place_value/3`), and
+  # the nodes that `chain/3` has to work out. A local with an argument of
+  # its own and a constant are read where they are: because such a local
+  # can't change while an expression is worked out, we know that reading
+  # it late gives the value it had at its turn. The last of the other
+  # nodes hands its value to the closure that reads the places, and each
+  # one before it leaves its value at the head of `k`.
+  defp places(nodes, ctx) do
+    operands = Enum.map(nodes, &operand(&1, ctx))
+    waiting = for {:node, node} <- operands, do: node
 
-      {{:reg, _}, {:local, _, id}} ->
-        by_slot ctx.slots[id] do
-          st(do: go(next, f, [get_slot() | k]))
-        end
+    {places, _} =
+      Enum.map_reduce(operands, length(waiting), fn
+        {:node, _}, 1 -> {:value, 0}
+        {:node, _}, left -> {:waiting, left - 1}
+        operand, left -> {operand, left}
+      end)
 
-      {{:node, node}, _} ->
-        expr(node, st(value, do: go(next, f, [value | k])), ctx)
+    {places, waiting}
+  end
+
+  # Returns the closure that works out the nodes `waiting` in order, as
+  # `places/2` describes, and then calls the closure `collect`.
+  defp chain(waiting, collect, ctx) do
+    case Enum.reverse(waiting) do
+      [] ->
+        collect
+
+      [last | earlier] ->
+        Enum.reduce(earlier, expr(last, collect, ctx), fn node, next ->
+          expr(node, st(value, do: go(next, f, [value | k])), ctx)
+        end)
     end
   end
 
-  # Takes `n` values off the head of `k`. Returns them, the last one taken
-  # first, in front of `values`, and the rest of `k`.
-  defp take(k, 0, values), do: {values, k}
-  defp take([value | k], n, values), do: take(k, n - 1, [value | values])
+  # Calls the closure `to` with the values at `places`, a list whose last
+  # place comes first, in front of `values`. `value` is the value for the
+  # place `:value`.
+  defst collect(places, values, value, to) do
+    case places do
+      [] ->
+        go(to, f, k, values)
+
+      [place | places] ->
+        found = place_value(place, value, k)
+        k = after_place(place, k)
+        hand(collect(places, [found | values], value, to), f, k)
+    end
+  end
 
   # Returns the closure for a call of `callee` with the argument nodes
   # `args`. The arguments are worked out before a callee that isn't known
@@ -1783,10 +1862,6 @@ defmodule Glebe.Compile do
   # a bignum, as `Ops.int/1` does.
   defp small(n) when n > @small_max or n < -@small_max, do: Ops.int(n)
   defp small(n), do: n
-
-  # Returns the result of `+`, `-` or `*` on any two values.
-  defp arithmetic(:+, a, b), do: add(a, b)
-  defp arithmetic(op, a, b), do: Ops.binary(op, a, b)
 
   def equal?(a, b) when is_number(a) and is_number(b), do: a == b
   def equal?(a, b), do: Ops.equal?(a, b, &Cost.charge_compare/1)
