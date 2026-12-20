@@ -1,0 +1,119 @@
+// Loops that make one call per pass, for bench/calls.exs. Each kind of
+// call has a loop of its own, and `base` is the same loop without a call.
+
+fn base(n) {
+  let s = 0
+  for i in 0..n { s += i }
+  return s
+}
+
+fn zero() { return 1 }
+fn one(x) { return x }
+fn two(x, y) { return x }
+fn three(x, y, z) { return x }
+fn five(a, b, c, d, e) { return a }
+fn nothing(x) { }
+
+// A call with no arguments.
+fn call0(n) {
+  let s = 0
+  for i in 0..n { s += zero() }
+  return s
+}
+
+// Calls with one, two, three and five arguments that are locals.
+fn call1(n) {
+  let s = 0
+  for i in 0..n { s += one(i) }
+  return s
+}
+
+fn call2(n) {
+  let s = 0
+  for i in 0..n { s += two(i, n) }
+  return s
+}
+
+fn call3(n) {
+  let s = 0
+  for i in 0..n { s += three(i, n, s) }
+  return s
+}
+
+fn call5(n) {
+  let s = 0
+  for i in 0..n { s += five(i, n, s, i, n) }
+  return s
+}
+
+// A call whose argument needs working out.
+fn call_expr(n) {
+  let s = 0
+  for i in 0..n { s += one(i + 1) }
+  return s
+}
+
+// A call used as a statement, of a function that ends without `return`.
+fn call_stmt(n) {
+  for i in 0..n { nothing(i) }
+  return n
+}
+
+// A call in tail position, once per level.
+fn down(i, s) {
+  if i == 0 { return s }
+  return down(i - 1, s + i)
+}
+
+fn tail(n) { return down(n, 0) }
+
+// Two calls and an addition per call, as in a tree walk.
+fn fib(n) {
+  if n < 2 { return n }
+  return fib(n - 1) + fib(n - 2)
+}
+
+// A lambda that captures nothing.
+fn lambda(n) {
+  let f = fn(x) { return x }
+  let s = 0
+  for i in 0..n { s += f(i) }
+  return s
+}
+
+// A lambda that reads a captured local.
+fn capture(n) {
+  let k = 1
+  let f = fn(x) { return x + k }
+  let s = 0
+  for i in 0..n { s += f(i) }
+  return s
+}
+
+// A function passed by name and called as a value.
+fn by_name(n) {
+  let f = one
+  let s = 0
+  for i in 0..n { s += f(i) }
+  return s
+}
+
+// A built-in called directly.
+fn builtin(n) {
+  let s = 0
+  for i in 0..n { s += Int.shl(i, 1) }
+  return s
+}
+
+actor Walker {
+  total = 0
+
+  fn pick(x) { return x }
+
+  // A helper call on an actor.
+  on helper(n) {
+    let s = 0
+    for i in 0..n { s += pick(i) }
+    return s
+  }
+}
