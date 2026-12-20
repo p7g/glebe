@@ -56,6 +56,21 @@ fn registry(rt) {
   return call(rt, (:registry,))
 }
 
+/// Returns a reference to a code loader of the runtime `rt`, which the
+/// functions of glebe/code take: it loads code against the runtime's own
+/// registry without moving any name.
+fn code(rt) {
+  return call(rt, (:code,))
+}
+
+/// Waits until the runtime `rt` has ended, and returns the error that
+/// ended it, as `watch` appends it. Returns at once when it already has.
+/// The calling turn's deadline bounds the wait: `call(rt, (:wait,), 30)`
+/// raises `timeout` after 30 seconds while the runtime goes on.
+fn wait(rt) {
+  return call(rt, (:wait,))
+}
+
 /// Ends the runtime `rt` and every actor in it at once.
 fn stop(rt) {
   return call(rt, (:stop,))

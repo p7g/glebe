@@ -14,6 +14,7 @@ defmodule Glebe.RuntimesTest do
   @holder """
   import "glebe/runtimes"
   import "glebe/registry"
+  import "glebe/code"
 
   actor Holder {
     rt = nil
@@ -71,6 +72,14 @@ defmodule Glebe.RuntimesTest do
 
     on registry_load(sources) {
       return Map.keys(Registry.load(Runtimes.registry(this.rt), sources))
+    }
+
+    on code_load(sources) {
+      return Map.keys(Code.load(Runtimes.code(this.rt), sources))
+    }
+
+    on wait() {
+      return Runtimes.wait(this.rt)["kind"]
     }
   }
 
@@ -416,6 +425,36 @@ defmodule Glebe.RuntimesTest do
       # A limit below what it used ends it.
       assert {:ok, nil} = Runtime.call(ctx.rt, ctx.holder, {:limits, %{"fuel" => 1000}})
       assert ended_kind(ctx) == "fuel"
+    end
+  end
+
+  describe "code and waiting" do
+    test "the code loader loads against the child's registry and moves no name", ctx do
+      start_child(ctx)
+      probe = "import \"app\"\nactor Probe {\n  on which() { return App.which() }\n}\n"
+
+      # The load returns the module it imports, as the child has it.
+      assert {:ok, ["app.App", "app.Worker", "probe.Probe"]} =
+               Runtime.call(ctx.rt, ctx.holder, {:code_load, %{"probe" => probe}})
+
+      assert {:ok, ["app.App", "app.Worker"]} =
+               Runtime.call(ctx.rt, ctx.holder, {:registry_names})
+    end
+
+    test "waiting returns the error that ended the runtime, at once after it ended", ctx do
+      {child, _app, _} = start_child(ctx)
+      waiter = Task.async(fn -> Runtime.call(ctx.rt, ctx.holder, {:wait}, timeout: 5_000) end)
+      Process.sleep(20)
+      assert Task.yield(waiter, 0) == nil
+
+      assert {:ok, nil} = Runtime.call(ctx.rt, child, {:stop})
+      assert {:ok, "stopped"} = Task.await(waiter)
+      assert {:ok, "stopped"} = Runtime.call(ctx.rt, ctx.holder, {:wait})
+    end
+
+    test "a runtime that runs out of time ends the wait", ctx do
+      start_child(ctx, %{"seconds" => 1})
+      assert {:ok, "time"} = Runtime.call(ctx.rt, ctx.holder, {:wait}, timeout: 5_000)
     end
   end
 
