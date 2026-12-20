@@ -351,8 +351,16 @@ defmodule Glebe.Code do
     end
   end
 
-  @doc "Returns the tuple of the entry bodies of the module `hash`."
-  def bodies(hash), do: elem(found(hash), 1)
+  @doc """
+  Returns what `entry_bodies/1` returns for the registered module `hash`,
+  or nil when there is none.
+  """
+  def bodies(hash) do
+    case lookup(hash) do
+      {_, _, bodies} -> bodies
+      nil -> nil
+    end
+  end
 
   # Returns `{module, bodies}` for the registered module `hash`, and
   # raises as `fetch/1` does when there is none.
@@ -395,7 +403,7 @@ defmodule Glebe.Code do
   end
 
   defp run(hash, index, args, captures) do
-    bodies = bodies(hash)
+    {_, bodies} = found(hash)
     run(elem(bodies, index), args, captures, bodies)
   end
 
@@ -466,6 +474,14 @@ defmodule Glebe.Code do
     run(elem(bodies, index), args, {:tup, {}, 0}, bodies)
   end
 
-  defp entry_bodies(%Module{entries: entries}),
-    do: entries |> Tuple.to_list() |> Enum.map(& &1.body) |> List.to_tuple()
+  @doc """
+  Returns the tuple every closure of `module` takes as its last argument
+  (see `Glebe.Compile.Shape`): each entry's `body`, and after them one
+  tuple of each entry's arity.
+  """
+  def entry_bodies(%Module{entries: entries}) do
+    entries = Tuple.to_list(entries)
+    arities = entries |> Enum.map(& &1.arity) |> List.to_tuple()
+    List.to_tuple(Enum.map(entries, & &1.body) ++ [arities])
+  end
 end

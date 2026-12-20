@@ -6,7 +6,7 @@
 # Each `key=value` is a compile option, as in bench/core.exs. The runs of
 # the programs are interleaved, and each time is the median over the
 # rounds. `call_ns` is the time per pass less the time per pass of `base`,
-# the same loop without a call. `words` is the garbage per pass, in words
+# the same loop without a call (for `any`, less `push_base`). `words` is the garbage per pass, in words
 # reclaimed, which repeats exactly where a time doesn't.
 
 alias Glebe.{Code, Heap, Turn}
@@ -19,12 +19,17 @@ opts =
     {String.to_atom(key), String.to_atom(value)}
   end)
 
-source = File.read!(Path.join(__DIR__, "calls.glebe"))
+sources = %{
+  "main" => File.read!(Path.join(__DIR__, "calls.glebe")),
+  "calls_lib" => File.read!(Path.join(__DIR__, "calls_lib.glebe"))
+}
+
 n = 100_000
 
 # {name, arguments, passes}
 programs =
-  ~w(base call0 call1 call2 call3 call5 call_expr call_stmt tail lambda capture by_name builtin)
+  ~w(base call0 call1 call2 call3 call5 call_expr call_stmt tail lambda capture by_name builtin
+     cross callback push_base any)
   |> Enum.map(&{&1, [n], n})
   |> Kernel.++([{"fib", [24], 150_049}, {"helper", [n], n}])
 
@@ -38,7 +43,7 @@ rounds = 15
 {_, monitor} =
   :erlang.spawn_opt(
     fn ->
-      {:ok, %{"main" => module}} = Glebe.load(%{"main" => source}, opts)
+      {:ok, %{"main" => module}} = Glebe.load(sources, opts)
 
       runners =
         for {name, args, passes} <- programs do
@@ -91,7 +96,12 @@ rounds = 15
         {fuel, _} = run.()
         ns = median.(name) * 1000 / passes
         # `fib` and `tail` have no loop around the call.
-        call = if name in ["fib", "tail", "base"], do: ns, else: ns - base
+        call =
+          cond do
+            name in ["fib", "tail", "base", "push_base"] -> ns
+            name == "any" -> ns - median.("push_base") * 1000 / n
+            true -> ns - base
+          end
 
         IO.puts(
           Enum.join(

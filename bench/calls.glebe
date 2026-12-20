@@ -1,6 +1,8 @@
 // Loops that make one call per pass, for bench/calls.exs. Each kind of
 // call has a loop of its own, and `base` is the same loop without a call.
 
+import "calls_lib" as Lib
+
 fn base(n) {
   let s = 0
   for i in 0..n { s += i }
@@ -103,6 +105,32 @@ fn builtin(n) {
   let s = 0
   for i in 0..n { s += Int.shl(i, 1) }
   return s
+}
+
+// A call of a function in another module.
+fn cross(n) {
+  let s = 0
+  for i in 0..n { s += Lib.one(i) }
+  return s
+}
+
+// A lambda called from a loop in another module.
+fn callback(n) {
+  return Lib.sum_with(n, fn(x) { return x })
+}
+
+// A list of `n` integers, and the same with a built-in that calls a
+// lambda for each element.
+fn push_base(n) {
+  let xs = []
+  for i in 0..n { List.push(xs, i) }
+  return List.len(xs)
+}
+
+fn any(n) {
+  let xs = []
+  for i in 0..n { List.push(xs, i) }
+  return List.any(xs, fn(x) { return false })
 }
 
 actor Walker {

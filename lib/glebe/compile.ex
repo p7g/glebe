@@ -126,20 +126,13 @@ defmodule Glebe.Compile do
   end
 
   # Expands to the entry bodies of the module a call's callee is in.
-  # `key` is `:own` for the module the closure belongs to. For any other
-  # module it is `Code.key(hash)`, and the bodies are found as
-  # `Code.call/4` finds them.
-  defmacrop callee_bodies(key, hash) do
+  # `key` is `:own` for the module the closure belongs to, and the
+  # bodies themselves for a module it imports (see `run/2`).
+  defmacrop callee_bodies(key) do
     quote generated: true do
       case unquote(key) do
-        :own ->
-          bodies()
-
-        key ->
-          case :persistent_term.get(key, nil) do
-            {found, _, bodies} when found == unquote(hash) -> bodies
-            _ -> Code.bodies(unquote(hash))
-          end
+        :own -> bodies()
+        linked -> linked
       end
     end
   end
@@ -249,7 +242,42 @@ defmodule Glebe.Compile do
         true -> fuel_in
       end
 
-    Map.new(checked, fn {path, _} -> {path, module(layouts[path], layouts, metered?, mode)} end)
+    # Compile each module after the ones it imports, so a call into
+    # another module captures that module's entry bodies and finds its
+    # callee there without a lookup. Imports form no cycle. A module's
+    # stored code then holds a copy of the code of every module it
+    # imports, directly or not.
+    {modules, _linked} =
+      checked
+      |> order()
+      |> Enum.reduce({%{}, %{}}, fn path, {modules, linked} ->
+        module = module(layouts[path], layouts, linked, metered?, mode)
+        {Map.put(modules, path, module), Map.put(linked, path, Code.entry_bodies(module))}
+      end)
+
+    modules
+  end
+
+  # Returns the paths of `checked` with each module after the ones it
+  # imports.
+  defp order(checked) do
+    {order, _seen} = Enum.reduce(Map.keys(checked), {[], MapSet.new()}, &visit(&1, checked, &2))
+    Enum.reverse(order)
+  end
+
+  defp visit(path, checked, {order, seen}) do
+    if MapSet.member?(seen, path) do
+      {order, seen}
+    else
+      {order, seen} =
+        for {_alias, target} <- checked[path].imports,
+            target != path,
+            reduce: {order, MapSet.put(seen, path)} do
+          acc -> visit(target, checked, acc)
+        end
+
+      {[path | order], seen}
+    end
   end
 
   # ---------------------------------------------------------------------
@@ -362,7 +390,7 @@ defmodule Glebe.Compile do
   # ---------------------------------------------------------------------
   # Modules and entries
 
-  defp module(layout, layouts, metered?, mode) do
+  defp module(layout, layouts, linked, metered?, mode) do
     module = layout.module
 
     arities =
@@ -379,6 +407,7 @@ defmodule Glebe.Compile do
           ctx = %{
             layouts: layouts,
             layout: layout,
+            linked: linked,
             hash: module.hash,
             arities: arities,
             actor: actor && layout.actors[actor],
@@ -953,7 +982,7 @@ defmodule Glebe.Compile do
         # The result of a call of a function or helper is already the
         # pair to return (see `returning/1`).
         case callee(callee, ctx) do
-          {:entry, _, _, _} -> expr(expr, :return, ctx)
+          {:entry, _, _} -> expr(expr, :return, ctx)
           _ -> expr(expr, st(value, do: [value | f]), ctx)
         end
 
@@ -2025,33 +2054,33 @@ defmodule Glebe.Compile do
   # until the call.
   defp call(callee, args, to, ctx) do
     case callee(callee, ctx) do
-      {:entry, key, hash, index} when length(args) <= 2 ->
+      {:entry, key, index} when length(args) <= 2 ->
         # Put the arguments where the entry's parameters are, and pass
         # the fuel count in and take it back with the result.
         case args do
           [] ->
             st do
-              m = callee_bodies(key, hash)
+              m = callee_bodies(key)
               returning(enter(elem(m, index), f, [], @none, m))
             end
 
           [x] ->
             unary operand(x, ctx), ctx do
-              m = callee_bodies(key, hash)
+              m = callee_bodies(key)
               returning(enter(elem(m, index), f, [a], @none, m))
             end
 
           [x, y] ->
             binary operand(x, ctx), operand(y, ctx), ctx do
-              m = callee_bodies(key, hash)
+              m = callee_bodies(key)
               returning(enter(elem(m, index), f, [a, b], @none, m))
             end
         end
 
-      {:entry, key, hash, index} ->
+      {:entry, key, index} ->
         call =
           st values do
-            m = callee_bodies(key, hash)
+            m = callee_bodies(key)
             returning(Code.enter(elem(m, index), f, values, @none, m))
           end
 
@@ -2095,6 +2124,9 @@ defmodule Glebe.Compile do
                   [value | f] = enter(elem(bodies(), index), f, [b], captures, bodies())
                   go(to, f, k, value)
 
+                {:fn, _, _, _} ->
+                  hand(apply_other(a, [b], to), f, k)
+
                 _ ->
                   hand(general(slow, a, b, to), f, k)
               end
@@ -2112,6 +2144,9 @@ defmodule Glebe.Compile do
                     [value | f] = Code.enter(elem(m, index), f, values, captures, m)
                     go(to, f, k, value)
 
+                  {:fn, _, _, _} ->
+                    hand(apply_other(fun, values, to), f, k)
+
                   _ ->
                     pass_slow(Code.apply_value(fun, values))
                 end
@@ -2123,19 +2158,37 @@ defmodule Glebe.Compile do
     end
   end
 
-  # Returns `{:entry, key, hash, index}` for a function or helper, with
-  # `key` as `callee_bodies/2` takes it, `{:known, fun}` for a built-in,
+  # Calls the function value `fun`, which another module's code made,
+  # with the argument list `values`, and calls the closure `to` with the
+  # result. The fuel count stays in `f` when the module is registered and
+  # the function takes this many arguments. Otherwise
+  # `Code.apply_value/2` raises the error.
+  defst apply_other(fun, values, to) do
+    {:fn, hash, index, captures} = fun
+
+    case Code.bodies(hash) do
+      m when elem(elem(m, tuple_size(m) - 1), index) == length(values) ->
+        [value | f] = Code.enter(elem(m, index), f, values, captures, m)
+        go(to, f, k, value)
+
+      _ ->
+        sync(f)
+        go(to, @in_dict, k, Code.apply_value(fun, values))
+    end
+  end
+
+  # Returns `{:entry, key, index}` for a function or helper, with
+  # `key` as `callee_bodies/1` takes it, `{:known, fun}` for a built-in,
   # with a function from the argument values to the result, or `:value`
   # for a callee that is an expression.
   defp callee({:fn_ref, _, path, name}, ctx) do
     layout = ctx.layouts[path]
-    hash = layout.module.hash
-    key = if hash == ctx.hash, do: :own, else: Code.key(hash)
-    {:entry, key, hash, layout.functions[name]}
+    key = if layout.module.hash == ctx.hash, do: :own, else: Map.fetch!(ctx.linked, path)
+    {:entry, key, layout.functions[name]}
   end
 
   defp callee({:helper, _, name}, ctx),
-    do: {:entry, :own, ctx.hash, ctx.actor.helpers[name]}
+    do: {:entry, :own, ctx.actor.helpers[name]}
 
   defp callee({:builtin, _, module, name}, _ctx),
     do: {:known, fn args -> Glebe.Builtins.Impl.call(module, name, args) end}
