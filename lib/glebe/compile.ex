@@ -144,6 +144,25 @@ defmodule Glebe.Compile do
     end
   end
 
+  # Expands to what a call site does with `call`, the call of an entry's
+  # body, which returns `[value | f]`. When `to` is `:return`, the call is
+  # the value of a `return`, so the pair is the caller's own result and
+  # the BEAM keeps no stack frame of the caller's: a function that calls
+  # itself last runs in constant stack. Otherwise the closure `to` takes
+  # the value.
+  defmacrop returning(call) do
+    quote generated: true do
+      case var!(to) do
+        :return ->
+          unquote(call)
+
+        _ ->
+          [value | var!(f)] = unquote(call)
+          go(var!(to), var!(f), var!(k), value)
+      end
+    end
+  end
+
   # Expands to `yes` when `value` counts as true in a condition and to
   # `no` otherwise. Each is expanded more than once, as in `paying/2`.
   defmacrop if_truthy(value, do: yes, else: no) do
@@ -928,8 +947,20 @@ defmodule Glebe.Compile do
   # the count stays out of the process dictionary across a call.
   defp simple({:return, _, nil}, _next, %{try?: false}), do: st(do: [nil | f])
 
-  defp simple({:return, _, expr}, _next, %{try?: false} = ctx),
-    do: expr(expr, st(value, do: [value | f]), ctx)
+  defp simple({:return, _, expr}, _next, %{try?: false} = ctx) do
+    case expr do
+      {:call, _, callee, _} ->
+        # The result of a call of a function or helper is already the
+        # pair to return (see `returning/1`).
+        case callee(callee, ctx) do
+          {:entry, _, _, _} -> expr(expr, :return, ctx)
+          _ -> expr(expr, st(value, do: [value | f]), ctx)
+        end
+
+      _ ->
+        expr(expr, st(value, do: [value | f]), ctx)
+    end
+  end
 
   # Inside a `try`, the closures run under the try's closure, which runs
   # `finally` before the function returns. Return what ended the body to
@@ -2001,22 +2032,19 @@ defmodule Glebe.Compile do
           [] ->
             st do
               m = callee_bodies(key, hash)
-              [value | f] = enter(elem(m, index), f, [], @none, m)
-              go(to, f, k, value)
+              returning(enter(elem(m, index), f, [], @none, m))
             end
 
           [x] ->
             unary operand(x, ctx), ctx do
               m = callee_bodies(key, hash)
-              [value | f] = enter(elem(m, index), f, [a], @none, m)
-              go(to, f, k, value)
+              returning(enter(elem(m, index), f, [a], @none, m))
             end
 
           [x, y] ->
             binary operand(x, ctx), operand(y, ctx), ctx do
               m = callee_bodies(key, hash)
-              [value | f] = enter(elem(m, index), f, [a, b], @none, m)
-              go(to, f, k, value)
+              returning(enter(elem(m, index), f, [a, b], @none, m))
             end
         end
 
@@ -2024,8 +2052,7 @@ defmodule Glebe.Compile do
         call =
           st values do
             m = callee_bodies(key, hash)
-            [value | f] = Code.enter(elem(m, index), f, values, @none, m)
-            go(to, f, k, value)
+            returning(Code.enter(elem(m, index), f, values, @none, m))
           end
 
         gather(args, call, ctx)
@@ -2059,7 +2086,7 @@ defmodule Glebe.Compile do
         arity = length(args)
 
         case {operand(callee, ctx), args} do
-          {{:reg, _} = fun, [x]} ->
+          {fun, [x]} when elem(fun, 0) == :reg ->
             slow = fn fun, x -> Code.apply_value(fun, [x]) end
 
             binary fun, operand(x, ctx), ctx do
