@@ -7,7 +7,8 @@ defmodule Glebe.Ops do
   A value is one of:
 
     * an integer, a float, a string (a binary), `true`, `false` or `nil`;
-    * a symbol, `{:sym, name}`, with `name` a binary;
+    * a symbol, `{:sym, number, name}`, with `name` a binary and `number`
+      as `symbol_number/1` returns for it, built with `symbol/1`;
     * a tuple, `{:tup, elements, size}`, with `elements` an Elixir tuple
       and `size` as `size/1` returns, built with `tuple/1`;
     * a list or map, `{:obj, id}`, whose contents are in a `Glebe.Heap`;
@@ -83,6 +84,30 @@ defmodule Glebe.Ops do
   def size({:tup, _, size}), do: size
   def size({:fn, _, _, {:tup, _, size}}), do: size
   def size(_value), do: 0
+
+  @doc "Returns the symbol named `name`, a binary."
+  def symbol(name), do: {:sym, symbol_number(name), name}
+
+  @doc """
+  Returns the number a symbol named `name` carries. It depends only on
+  `name`, so the same name has the same number in every process and on
+  every node, and it is a small integer, which the BEAM compares without
+  a call.
+
+  Two names of at most 7 bytes never have the same number, and their
+  numbers aren't negative. A longer name has a negative number, and two
+  such names can have the same one. So two symbols are equal when their
+  numbers are equal and either the number isn't negative or the names
+  are equal too.
+  """
+  def symbol_number(name) when byte_size(name) <= 7 do
+    # The bytes as an integer take at most 56 bits, and the length 3
+    # more. The length tells apart names that differ only in leading zero
+    # bytes. 59 bits is the most the BEAM holds without a bignum.
+    :binary.decode_unsigned(name) * 8 + byte_size(name)
+  end
+
+  def symbol_number(name), do: -1 - :erlang.phash2(name, 4_294_967_296)
 
   @doc """
   Returns the integer `n`, the result of an operator. Raises `arithmetic`
@@ -395,7 +420,7 @@ defmodule Glebe.Ops do
   defp show(value, _seen, state) when is_binary(value),
     do: emit(Kernel.inspect(value), state)
 
-  defp show({:sym, name}, _seen, state), do: emit(":" <> name, state)
+  defp show({:sym, _, name}, _seen, state), do: emit(":" <> name, state)
 
   # Show at most the first 32 bytes, in hexadecimal.
   defp show({:bytes, data}, _seen, state) do
@@ -508,7 +533,7 @@ defmodule Glebe.Ops do
   def describe(value) when is_binary(value), do: "a string"
   def describe(value) when is_boolean(value), do: "a boolean"
   def describe(nil), do: "nil"
-  def describe({:sym, _}), do: "a symbol"
+  def describe({:sym, _, _}), do: "a symbol"
   def describe({:bytes, _}), do: "bytes"
   def describe({:tup, _, _}), do: "a tuple"
   def describe({:range, _, _, _}), do: "a range"

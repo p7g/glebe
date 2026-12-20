@@ -59,7 +59,7 @@ defmodule Glebe.Value do
        when is_nil(value) or is_boolean(value) or is_number(value) or is_binary(value),
        do: value
 
-  defp out({:sym, name}, _path) do
+  defp out({:sym, _, name}, _path) do
     String.to_existing_atom(name)
   rescue
     ArgumentError -> %Symbol{name: name}
@@ -130,8 +130,8 @@ defmodule Glebe.Value do
       else: raise_error(:bad_value, "a binary that isn't UTF-8 has no Glebe equivalent")
   end
 
-  def from_elixir(term) when is_atom(term), do: {:sym, Atom.to_string(term)}
-  def from_elixir(%Symbol{name: name}), do: {:sym, name}
+  def from_elixir(term) when is_atom(term), do: Glebe.Ops.symbol(Atom.to_string(term))
+  def from_elixir(%Symbol{name: name}), do: Glebe.Ops.symbol(name)
   def from_elixir(%Opaque{value: packed}), do: unpack(packed)
   def from_elixir(%Glebe.Ref{pid: pid, gates: gates}), do: {:ref, pid, gates}
   def from_elixir(%Glebe.Bytes{data: data}) when is_binary(data), do: {:bytes, data}

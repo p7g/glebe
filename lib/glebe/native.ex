@@ -631,7 +631,7 @@ defmodule Glebe.Native do
 
   # Returns the handler name and number of arguments of a packed message.
   defp tag({{:tup, elements, _}, _objects}) do
-    {:sym, name} = elem(elements, 0)
+    {:sym, _, name} = elem(elements, 0)
     {name, tuple_size(elements) - 1}
   end
 

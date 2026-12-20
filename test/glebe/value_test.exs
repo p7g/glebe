@@ -31,7 +31,7 @@ defmodule Glebe.ValueTest do
 
   test "values without lists, maps or boxes pack to themselves" do
     ref = {:ref, self(), []}
-    tuple = Ops.tuple([1, {:sym, "a"}, "s", ref, {:range, 1, 3, true}, nil])
+    tuple = Ops.tuple([1, Ops.symbol("a"), "s", ref, {:range, 1, 3, true}, nil])
     {packed, count} = Value.pack(tuple, Value.max_message())
     assert packed == {tuple, {}}
     assert count == 7

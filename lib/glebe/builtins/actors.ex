@@ -115,7 +115,7 @@ defmodule Glebe.Builtins.Actors do
   end
 
   # Revokes a reference to the running actor, as its loop would.
-  defp revoke_own(token, {:tup, {{:sym, "revoke"}}, 1}) do
+  defp revoke_own(token, {:tup, {{:sym, _, "revoke"}}, 1}) do
     Cost.charge("call", 1)
     Actor.revoke(token)
     nil
@@ -388,7 +388,7 @@ defmodule Glebe.Builtins.Actors do
 
     items
     |> Enum.map(fn
-      {:sym, name} -> name
+      {:sym, _, name} -> name
       _ -> names_error(names)
     end)
     |> Enum.uniq()
@@ -492,7 +492,7 @@ defmodule Glebe.Builtins.Actors do
 
   defp message!({:tup, elements, _} = msg, what) when tuple_size(elements) > 0 do
     case elem(elements, 0) do
-      {:sym, _} -> :ok
+      {:sym, _, _} -> :ok
       _ -> not_a_message(msg, what)
     end
   end

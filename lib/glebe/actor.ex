@@ -1001,7 +1001,7 @@ defmodule Glebe.Actor do
   defp tag(msg), do: elem(packed_tag(msg), 0)
 
   defp packed_tag({{:tup, elements, _}, _objects}) do
-    {:sym, name} = elem(elements, 0)
+    {:sym, _, name} = elem(elements, 0)
     {name, tuple_size(elements) - 1}
   end
 

@@ -1549,7 +1549,7 @@ defmodule Glebe.Compile do
   defp plain({:lit, _, value}, to, _ctx), do: st(do: pass(value))
 
   defp plain({:sym, _, name}, to, _ctx) do
-    value = {:sym, name}
+    value = Ops.symbol(name)
     st(do: pass(value))
   end
 
@@ -1720,24 +1720,58 @@ defmodule Glebe.Compile do
         slow = fn a, b -> equal?(a, b) == same end
 
         binary operand(left, ctx), operand(right, ctx), ctx do
-          if is_number(a) and is_number(b) do
-            if a == b, do: pass(same), else: pass(different)
-          else
-            hand(general(slow, a, b, to), f, k)
+          case a do
+            _ when is_number(a) and is_number(b) ->
+              if a == b, do: pass(same), else: pass(different)
+
+            # A symbol is equal only to a symbol with its number and,
+            # when the number is negative, its name (see
+            # `Ops.symbol_number/1`).
+            {:sym, number, name} ->
+              case b do
+                {:sym, ^number, other} when number >= 0 or other == name -> pass(same)
+                _ -> pass(different)
+              end
+
+            _ ->
+              hand(general(slow, a, b, to), f, k)
           end
         end
 
-      # A number compares by value with any number and is unequal to
-      # anything else, and Erlang's `==` does the same.
       {nil, {constant}} ->
-        unary operand(left, ctx), ctx do
-          if a == constant, do: pass(same), else: pass(different)
-        end
+        equals_constant(left, constant, same, to, ctx)
 
       {{constant}, _} ->
-        unary operand(right, ctx), ctx do
-          if a == constant, do: pass(same), else: pass(different)
-        end
+        equals_constant(right, constant, same, to, ctx)
+    end
+  end
+
+  # Returns the closure that passes `same` to `to` when the value of
+  # `node` is `==` to `constant`, a value from `scalar/1`, and
+  # `not same` otherwise.
+  defp equals_constant(node, {:sym, number, name}, same, to, ctx) do
+    different = not same
+
+    # Match the symbol's number, which is a small integer, so the BEAM
+    # compares it without a call. Comparing two whole symbols calls the
+    # runtime, as comparing two names does: 11 ns, where this takes 1.
+    # A number that isn't negative belongs to one name only (see
+    # `Ops.symbol_number/1`), so only a longer name is compared.
+    unary operand(node, ctx), ctx do
+      case a do
+        {:sym, ^number, other} when number >= 0 or other == name -> pass(same)
+        _ -> pass(different)
+      end
+    end
+  end
+
+  defp equals_constant(node, constant, same, to, ctx) do
+    different = not same
+
+    # A number compares by value with any number and is unequal to
+    # anything else, and Erlang's `==` does the same.
+    unary operand(node, ctx), ctx do
+      if a == constant, do: pass(same), else: pass(different)
     end
   end
 
@@ -2271,7 +2305,7 @@ defmodule Glebe.Compile do
   defp scalar({:lit, _, value}) when is_number(value) or is_boolean(value), do: {value}
   defp scalar({:lit, _, nil}), do: {nil}
   defp scalar({:lit, _, s}) when is_binary(s) and byte_size(s) < 256, do: {s}
-  defp scalar({:sym, _, name}), do: {{:sym, name}}
+  defp scalar({:sym, _, name}), do: {Ops.symbol(name)}
   defp scalar(_node), do: nil
 
   # Returns the operand for `node` (see `Glebe.Compile.Shape`): `{:reg,
@@ -2287,14 +2321,14 @@ defmodule Glebe.Compile do
 
   defp operand({:kept, j}, _ctx), do: {:reg, j}
   defp operand({:lit, _, value}, _ctx), do: {:const, value}
-  defp operand({:sym, _, name}, _ctx), do: {:const, {:sym, name}}
+  defp operand({:sym, _, name}, _ctx), do: {:const, Ops.symbol(name)}
 
   defp operand({:const, _, path, name} = node, ctx) do
     layout = ctx.layouts[path]
 
     case value_node(layout, layout.constants[name]) do
       {:lit, _, value} -> {:const, value}
-      {:sym, _, name} -> {:const, {:sym, name}}
+      {:sym, _, name} -> {:const, Ops.symbol(name)}
       _ -> {:node, node}
     end
   end

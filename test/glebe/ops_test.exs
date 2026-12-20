@@ -13,7 +13,7 @@ defmodule Glebe.OpsTest do
 
   defp op(op, a, b), do: run(fn -> Ops.binary(op, a, b) end)
 
-  defp sym(name), do: {:sym, name}
+  defp sym(name), do: Ops.symbol(name)
   defp tup(items), do: Ops.tuple(items)
 
   test "arithmetic on integers keeps integers, except /" do

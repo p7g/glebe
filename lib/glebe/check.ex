@@ -704,7 +704,7 @@ defmodule Glebe.Check do
   # it, allocating its lists and maps, or :unknown when it depends on a
   # constant in a cycle or one whose computing failed.
   defp value_of({:lit, _, value}, _env), do: {:ok, value}
-  defp value_of({:sym, _, name}, _env), do: {:ok, {:sym, name}}
+  defp value_of({:sym, _, name}, _env), do: {:ok, Glebe.Ops.symbol(name)}
 
   defp value_of({:const, _, path, name}, env) do
     case Map.fetch(env.exprs, {path, name}) do

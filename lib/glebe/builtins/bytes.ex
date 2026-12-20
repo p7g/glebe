@@ -259,7 +259,7 @@ defmodule Glebe.Builtins.Bytes do
 
   @algorithms %{"sha1" => :sha, "sha256" => :sha256, "sha512" => :sha512}
 
-  defp algorithm!({:sym, name} = alg, fun) do
+  defp algorithm!({:sym, _, name} = alg, fun) do
     case Map.fetch(@algorithms, name) do
       {:ok, alg} -> alg
       :error -> type_error(fun, "the algorithm :sha1, :sha256 or :sha512", alg)
@@ -270,7 +270,7 @@ defmodule Glebe.Builtins.Bytes do
 
   @signature_algorithms %{"ecdsa_p256" => :ecdsa_p256, "ed25519" => :ed25519}
 
-  defp signature_algorithm!({:sym, name} = alg) do
+  defp signature_algorithm!({:sym, _, name} = alg) do
     case Map.fetch(@signature_algorithms, name) do
       {:ok, alg} -> alg
       :error -> type_error("Bytes.verify", "the algorithm :ecdsa_p256 or :ed25519", alg)

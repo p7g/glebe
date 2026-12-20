@@ -99,6 +99,15 @@ defmodule Glebe.Heap do
   defguardp is_leaf(value)
             when not is_tuple(value) or (elem(value, 0) != :tup and elem(value, 0) != :fn)
 
+  @doc """
+  Returns true for a map key that is its own normalized form (see
+  `key/2`) and costs nothing to normalize: an integer, a string, nil, a
+  boolean or a symbol.
+  """
+  defguard is_plain_key(key)
+           when is_integer(key) or is_binary(key) or is_atom(key) or
+                  (is_tuple(key) and tuple_size(key) == 3 and elem(key, 0) == :sym)
+
   @doc "Returns the size allocated since the last collection."
   def allocated, do: counter(@allocated)
 
@@ -159,7 +168,7 @@ defmodule Glebe.Heap do
   @doc """
   Expands to the element or entry `key` of the object `id` when it is a
   short list and `key` is an integer from 0 up to its last index, or a
-  map that has `key`, an integer, a string, nil or a boolean. Expands to
+  map that has `key`, an integer, a string, nil, a boolean or a symbol. Expands to
   `default` otherwise. It calls no function, so compiled code can read a
   short list or a map without saving anything on the stack. `key` must
   be a variable.
@@ -172,7 +181,7 @@ defmodule Glebe.Heap do
           :erlang.element(unquote(key) + 1, items)
 
         {:map, %{^unquote(key) => {_, value, _}}, _, _}
-        when is_integer(unquote(key)) or is_binary(unquote(key)) or is_atom(unquote(key)) ->
+        when unquote(__MODULE__).is_plain_key(unquote(key)) ->
           value
 
         _ ->
@@ -541,7 +550,7 @@ defmodule Glebe.Heap do
           :array.get(key, array)
         end
 
-      {:map, entries, _, _} when is_integer(key) or is_binary(key) or is_atom(key) ->
+      {:map, entries, _, _} when is_plain_key(key) ->
         case entries do
           %{^key => {_key, value, _order}} -> value
           _ -> default
@@ -572,7 +581,7 @@ defmodule Glebe.Heap do
 
         true
 
-      {:map, _, _, _} = old when is_integer(key) or is_binary(key) or is_atom(key) ->
+      {:map, _, _, _} = old when is_plain_key(key) ->
         put_entry(old, id, key, value, nil)
         true
 
@@ -617,7 +626,7 @@ defmodule Glebe.Heap do
           slow
         end
 
-      {:map, entries, next, s} = old when is_integer(key) or is_binary(key) or is_atom(key) ->
+      {:map, entries, next, s} = old when is_plain_key(key) ->
         case entries do
           %{^key => {first, current, order}} ->
             case combine.(current, value) do
@@ -641,7 +650,7 @@ defmodule Glebe.Heap do
   """
   def try_map_get(id, key, default, none) do
     case :erlang.get(id) do
-      {:map, entries, _, _} when is_integer(key) or is_binary(key) or is_atom(key) ->
+      {:map, entries, _, _} when is_plain_key(key) ->
         case entries do
           %{^key => {_key, value, _order}} -> value
           _ -> default

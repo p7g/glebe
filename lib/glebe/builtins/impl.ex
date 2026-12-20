@@ -273,7 +273,7 @@ defmodule Glebe.Builtins.Impl do
   defp type(v) when is_integer(v), do: "int"
   defp type(v) when is_float(v), do: "float"
   defp type(v) when is_binary(v), do: "string"
-  defp type({:sym, _}), do: "symbol"
+  defp type({:sym, _, _}), do: "symbol"
   defp type({:tup, _, _}), do: "tuple"
   defp type({:bytes, _}), do: "bytes"
   defp type({:range, _, _, _}), do: "range"
