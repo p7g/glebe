@@ -987,7 +987,10 @@ defmodule Glebe.Compile do
         end
 
       _ ->
-        expr(expr, st(value, do: [value | f]), ctx)
+        # Read a local or a constant in the closure that returns it.
+        unary operand(expr, ctx), ctx do
+          [a | f]
+        end
     end
   end
 
