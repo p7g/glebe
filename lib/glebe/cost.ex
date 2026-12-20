@@ -16,7 +16,7 @@ defmodule Glebe.Cost do
 
   alias Glebe.Turn
 
-  @version 7
+  @version 8
 
   # Version 3 re-measures version 2's prices after the interpreter's calls
   # to functions passed to built-ins got faster. Version 4 adds measured
@@ -29,11 +29,13 @@ defmodule Glebe.Cost do
   # leaves the others as they were. Version 7 adds measured prices for the
   # Bytes and URL functions, from the builtins section, and re-measures
   # String.slice, which now walks a string only as far as its end
-  # position. It leaves the others as they were. Every version sets one unit
-  # of fuel to about 10 ns of built-in work, as measured by the builtins
-  # section of bench/micro.exs on an Apple M4 Max with OTP 28. Interpreted
-  # code gets 4 to 15 ns per unit of fuel there, so a unit of fuel never
-  # buys much more time in a built-in than in interpreted code.
+  # position. It leaves the others as they were. Version 8 adds measured
+  # prices for Bytes.verify, from the builtins section, and leaves the
+  # others as they were. Every version sets one unit of fuel to about 10
+  # ns of built-in work, as measured by the builtins section of
+  # bench/micro.exs on an Apple M4 Max with OTP 28. Interpreted code gets
+  # 4 to 15 ns per unit of fuel there, so a unit of fuel never buys much
+  # more time in a built-in than in interpreted code.
   #
   # Each price is the upper median of four runs' time per unit: the slower
   # of the two middle runs, which ignores one run slowed by other work on
@@ -131,6 +133,9 @@ defmodule Glebe.Cost do
     # Per byte hashed by Bytes.hash and Bytes.hmac, key included, besides
     # "digest".
     "Bytes.hash" => 100,
+    # Per call of Bytes.verify, besides the message's bytes at "Bytes.hash".
+    "Bytes.verify ecdsa_p256" => 3_580_780,
+    "Bytes.verify ed25519" => 3_346_480,
     # Per digest computed: one for Bytes.hash, three for Bytes.hmac. A
     # call into :crypto costs about as much as hashing 700 bytes.
     "digest" => 37_300,

@@ -297,6 +297,8 @@ defmodule Bench.Builtins do
   fn from_base64(s) { return Bytes.from_base64(s) }
   fn hash(b) { return Bytes.hash(:sha512, b) }
   fn digests(n) { for i in 0..n { Bytes.hmac(:sha512, "", "") } }
+  fn verify_p256(p) { for i in 0..p[0] { Bytes.verify(:ecdsa_p256, p[1], "", p[2]) } }
+  fn verify_ed25519(p) { for i in 0..p[0] { Bytes.verify(:ed25519, p[1], "", p[2]) } }
   fn url_encode(s) { return URL.encode(s) }
   fn url_decode(s) { return URL.decode(s) }
   fn encode_form(ps) { return URL.encode_form(ps) }
@@ -336,6 +338,20 @@ defmodule Bench.Builtins do
     # isn't timed on ASCII alone.
     mixed = fn n -> String.duplicate("abé日", div(n, 7)) end
     bytes = fn n -> %Glebe.Bytes{data: text.(n)} end
+
+    # Returns `{n, key, signature}` for a valid signature of "".
+    signed = fn
+      :ecdsa_p256, n ->
+        {pub, priv} = :crypto.generate_key(:ecdh, :secp256r1)
+        sig = :crypto.sign(:ecdsa, :sha256, "", [priv, :secp256r1])
+        {n, %Glebe.Bytes{data: pub}, %Glebe.Bytes{data: sig}}
+
+      :ed25519, n ->
+        {pub, priv} = :crypto.generate_key(:eddsa, :ed25519)
+        sig = :crypto.sign(:eddsa, :none, "", [priv, :ed25519])
+        {n, %Glebe.Bytes{data: pub}, %Glebe.Bytes{data: sig}}
+    end
+
     escaped = fn s -> URI.encode(s, &URI.char_unreserved?/1) end
     form_fields = fn n -> for i <- 1..n, do: {"name#{rem(i, 10)}", "a value & more"} end
 
@@ -414,6 +430,12 @@ defmodule Bench.Builtins do
       # Three digests per HMAC of nothing, each with a loop step around
       # it, so the per-call price errs high.
       "digests" => {"digest", &div(&1, 16), &(3 * div(&1, 16))},
+      # Verifying a signature of nothing, each with a loop step around it,
+      # so the per-call price errs high.
+      "verify_p256" =>
+        {"Bytes.verify ecdsa_p256", &signed.(:ecdsa_p256, div(&1, 1000)), &div(&1, 1000)},
+      "verify_ed25519" =>
+        {"Bytes.verify ed25519", &signed.(:ed25519, div(&1, 1000)), &div(&1, 1000)},
       # Mixed text, so about half its bytes need escaping.
       "url_encode" => {"URL.encode", mixed, &byte_size(mixed.(&1))},
       "url_decode" => {"URL.decode", &escaped.(mixed.(&1)), &byte_size(escaped.(mixed.(&1)))},

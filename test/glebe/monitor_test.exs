@@ -45,6 +45,30 @@ defmodule Glebe.MonitorTest do
       raise {"kind": "ended", "message": tag}
     }
 
+    // Takes the reason the actor ended as well.
+    on ended_why(tag, reason) {
+      raise {"kind": "ended", "message": tag + ":" + reason["kind"] + ":" + reason["message"]}
+    }
+
+    on ended_too_many(a, b, c) {
+      return nil
+    }
+
+    on watch_why(ref, tag) {
+      monitor(ref, (:ended_why, tag))
+    }
+
+    on watch_too_many(ref) {
+      monitor(ref, (:ended_too_many, 1))
+    }
+
+    // Spawns a store with a small memory limit and fills it.
+    on watch_grower() {
+      let grower = spawn(Store, {"memory": 2000000})[0]
+      monitor(grower, (:ended_why, "grower"))
+      send(grower, (:grow, 1000000), nil)
+    }
+
     on watch(ref, tag) {
       monitor(ref, (:ended, tag))
     }
@@ -188,6 +212,63 @@ defmodule Glebe.MonitorTest do
                         error: %{"message" => "undone"}
                       }},
                      50
+    end
+
+    test "gives a handler that takes one more argument the reason", %{
+      root: root,
+      store_ref: s
+    } do
+      assert Actor.call(root, {:watch_why, s, "store"}) == {:ok, nil}
+      {:ok, nil} = Actor.call(s, {:quit})
+
+      assert_receive {:glebe_event,
+                      %{
+                        actor: %Glebe.Ref{pid: ^root},
+                        error: %{
+                          "kind" => "ended",
+                          "message" => "store:stopped:the actor no longer exists"
+                        }
+                      }}
+    end
+
+    test "gives the reason for an actor that already ended", %{
+      root: root,
+      store: store,
+      store_ref: s
+    } do
+      :ok = Actor.stop(store)
+      assert Actor.call(root, {:watch_why, s, "gone"}) == {:ok, nil}
+
+      assert_receive {:glebe_event, %{error: %{"message" => "gone:stopped:" <> _}}}
+    end
+
+    test "gives memory for an actor that passed its memory limit", %{root: root} do
+      assert Actor.call(root, {:watch_grower}) == {:ok, nil}
+
+      assert_receive {:glebe_event,
+                      %{
+                        error: %{
+                          "message" => "grower:memory:the actor exceeded its memory limit"
+                        }
+                      }},
+                     5_000
+    end
+
+    test "gives internal for an actor that failed", %{root: root, store: store, store_ref: s} do
+      assert Actor.call(root, {:watch_why, s, "crashed"}) == {:ok, nil}
+      Process.exit(store, :boom)
+
+      assert_receive {:glebe_event, %{error: %{"message" => "crashed:internal:the actor failed"}}}
+    end
+
+    test "reports a handler that takes two or more extra arguments", %{
+      root: root,
+      store_ref: s
+    } do
+      assert Actor.call(root, {:watch_too_many, s}) == {:ok, nil}
+      :ok = Actor.stop(s.pid)
+
+      assert_receive {:glebe_event, %{error: %{"kind" => "no_handler"}}}
     end
 
     test "takes a message", %{root: root, store_ref: s} do
