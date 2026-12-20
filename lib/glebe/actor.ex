@@ -36,6 +36,12 @@ defmodule Glebe.Actor do
   `(:limits, map)` changes its limits, each at most its owner's when it
   was spawned.
 
+  `monitor(ref, msg)` runs `msg` in the monitoring actor when the actor
+  `ref` names ends. A handler that takes one more argument than `msg` has
+  gets an error map as the last one, with the `"kind"` and `"message"`
+  `down_error/1` gives for why the actor ended (see `monitor/2` in
+  `Glebe.Builtins.Actors`).
+
   An error that no guest code receives becomes an event, a map with:
 
     * `:error` - the error, a map with `"kind"` and `"message"`.
@@ -649,15 +655,24 @@ defmodule Glebe.Actor do
       {:DOWN, ref, :process, _, _} when ref == state.owner ->
         finish(state)
 
-      {:DOWN, ref, :process, _, _} when is_map_key(state.monitors, ref) ->
+      {:DOWN, ref, :process, _, reason} when is_map_key(state.monitors, ref) ->
         {msg, monitors} = Map.pop!(state.monitors, ref)
         state = %{state | monitors: monitors}
 
-        # Run `msg` as a send from this actor with no on_error.
+        # Run `msg` as a send from this actor with no on_error, with the
+        # reason the actor ended appended when the handler takes one more
+        # argument than `msg` has.
+        {name, arity} = packed_tag(msg)
+
         state =
-          case handler(state, packed_tag(msg)) do
-            {:ok, index} ->
-              case turn(state, tag(msg), send_run(state, index, msg), :packed, :infinity) do
+          case monitor_handler(state, name, arity) do
+            {:ok, index, with_reason} ->
+              run =
+                if with_reason,
+                  do: failed_run(state, index, msg, packed(down_error(reason))),
+                  else: send_run(state, index, msg)
+
+              case turn(state, name, run, :packed, :infinity) do
                 {{:ok, _}, state} -> state
                 {{:error, error}, state} -> unhandled_in(state, error, msg, :no_on_error)
               end
@@ -1035,6 +1050,20 @@ defmodule Glebe.Actor do
              {:no_handler,
               "#{actor}'s handler #{name} (version #{short(state.hash)}) takes #{expected} arguments, not #{arity}"}}
         end
+    end
+  end
+
+  # Returns `{:ok, index, with_reason}` for the handler a monitor's
+  # message `name` with `arity` arguments runs: one that takes one more
+  # argument, for the reason the actor ended, or one that takes `arity`.
+  # Otherwise returns `{:error, {kind, message}}`.
+  defp monitor_handler(state, name, arity) do
+    case handler(state, {name, arity + 1}) do
+      {:ok, index} ->
+        {:ok, index, true}
+
+      {:error, _} ->
+        with {:ok, index} <- handler(state, {name, arity}), do: {:ok, index, false}
     end
   end
 
