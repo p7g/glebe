@@ -6,7 +6,8 @@ defmodule Glebe.Compile do
   and lambda becomes a `Glebe.Code.Entry`.
 
   Every expression and every statement compiles to a closure that takes
-  a value, the fuel count `f`, the locals and `k`. A closure doesn't
+  a value, the fuel count `f`, the locals, `k`, and the entry bodies of
+  its module. A closure doesn't
   return to the one before it: it calls the closure for what runs next,
   passing the locals as they now are. An expression's closure calls the
   closure that takes its value. A statement's closure calls the closure
@@ -22,8 +23,16 @@ defmodule Glebe.Compile do
   code for `while` describes it. While an expression is worked out, `k`
   also holds the values that wait for another and found no local
   argument free; the code for expressions describes that. A `return`
-  returns its value from the closure it is in, which returns it from the
-  whole chain of calls.
+  returns `[value | f]`, its value and the fuel count, from the closure
+  it is in, which returns it from the whole chain of calls.
+
+  A call of a function, helper or lambda calls the callee's first
+  closure, its entry's `body`, with the arguments where the callee's
+  parameters are and the fuel count in `f`, and takes the pair back. The
+  callee is in the tuple of entry bodies that every closure gets as its
+  last argument, when it is in the same module, and in a tuple the call
+  site captured, when it is in an imported one. So a call looks nothing
+  up, and the fuel count stays out of the process dictionary across it.
 
   The fuel count lives in the process running the turn (see
   `Glebe.Turn`), and so do the heap and the fields. While only operations
@@ -32,7 +41,7 @@ defmodule Glebe.Compile do
   integer. Before an operation that can raise or charge, a closure writes
   the count back to the process and passes `:in_dict` as `f` from then
   on; the next charge reads the count from the process again. So code
-  that calls a function in every statement reads and writes the process
+  that calls a built-in in every statement reads and writes the process
   dictionary as often as if the count never left it.
 
   Language errors are thrown, as `Glebe.Error` describes, and `raise`
@@ -420,7 +429,7 @@ defmodule Glebe.Compile do
       else
         layout
         |> Glebe.Compile.Beam.entries(layouts, mode)
-        |> Enum.map(&%{&1 | body: adapt(&1.call)})
+        |> Enum.map(&%{&1 | body: adapt(&1.call, &1.arity)})
       end
 
     imports =
@@ -505,10 +514,10 @@ defmodule Glebe.Compile do
   # Returns a `body` closure for an entry of the spike back end, which
   # has only a function from the argument list and the captures to the
   # result.
-  defp adapt(call) do
+  defp adapt(call, arity) do
     st do
       sync(f)
-      args = Enum.take(reg_values(), :erlang.fun_info(call, :arity) |> elem(1))
+      args = Enum.take(reg_values(), arity)
       [call.(args ++ (spilled() || []), k) | @in_dict]
     end
   end

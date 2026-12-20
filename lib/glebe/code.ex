@@ -261,28 +261,29 @@ defmodule Glebe.Code do
   end
 
   # A module is stored under an integer made from the start of its hash,
-  # as `{hash, module, bodies}`, with `bodies` a tuple of each entry's
-  # `body`. Looking a term up by an integer takes about 4 ns, where a
-  # tuple holding the hash takes about 23 ns, because all of the hash is
-  # hashed again. That lookup is most of what a call of a small function
-  # costs.
+  # as `{hash, module, bodies}`, with `bodies` what `entry_bodies/1`
+  # returns. Looking a term up by an integer takes 5 to 15 ns, depending
+  # on what other keys the VM's table holds, where a tuple holding the
+  # hash takes about 23 ns, because all of the hash is hashed again. Only
+  # a call from outside compiled code, or of a function value that another
+  # module's code made, pays for the lookup (see `Glebe.Compile`).
   #
   # Two hashes can give the same integer, and so can a hash too short to
   # give one. The module that finds the integer taken is stored under
   # `{Glebe.Code, hash}` instead, and found there after the integer's
   # entry turns out to hold another hash.
   defp store(key, %Module{hash: hash} = module) do
-    calls = entry_bodies(module)
+    bodies = entry_bodies(module)
 
     if key != nil and :persistent_term.get(key, nil) == nil do
-      :persistent_term.put(key, {hash, module, calls})
+      :persistent_term.put(key, {hash, module, bodies})
     end
 
     # Check that the write above happened and wasn't replaced by another
     # process storing another hash under the same integer just then.
     case :persistent_term.get(key, nil) do
       {^hash, _, _} -> :ok
-      _ -> :persistent_term.put({__MODULE__, hash}, {hash, module, calls})
+      _ -> :persistent_term.put({__MODULE__, hash}, {hash, module, bodies})
     end
   end
 
