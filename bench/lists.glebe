@@ -1,0 +1,128 @@
+// Loops that do one list or map operation per pass, for bench/lists.exs.
+// `base` is the same loop with an assignment of a local in its place.
+
+fn base(xs, pos, n) {
+  let s = 0
+  for i in 0..n { s = i }
+  return s
+}
+
+fn read(xs, pos, n) {
+  let s = 0
+  for i in 0..n { s = xs[pos] }
+  return s
+}
+
+fn write(xs, pos, n) {
+  for i in 0..n { xs[pos] = i }
+  return xs[pos]
+}
+
+fn add(xs, pos, n) {
+  for i in 0..n { xs[pos] += 1 }
+  return xs[pos]
+}
+
+// A read and a write of the same element as two statements.
+fn read_write(xs, pos, n) {
+  let s = 0
+  for i in 0..n {
+    s = xs[pos]
+    xs[pos] = i
+  }
+  return s
+}
+
+fn len(xs, pos, n) {
+  let s = 0
+  for i in 0..n { s = List.len(xs) }
+  return s
+}
+
+fn push(xs, pos, n) {
+  for i in 0..n { List.push(xs, i) }
+  return List.len(xs)
+}
+
+// A push and a pop of the element just pushed.
+fn push_pop(xs, pos, n) {
+  let s = 0
+  for i in 0..n {
+    List.push(xs, i)
+    s = List.pop(xs)
+  }
+  return s
+}
+
+// A pop from a list that holds at least `n` elements and had none pushed
+// since it was last read by index.
+fn pop(xs, pos, n) {
+  let s = xs[0]
+  for i in 0..n { s = List.pop(xs) }
+  return s
+}
+
+// A push followed by a write by index, which a tape that grows does.
+fn push_write(xs, pos, n) {
+  for i in 0..n {
+    List.push(xs, i)
+    xs[pos] = i
+  }
+  return List.len(xs)
+}
+
+// One pass per element.
+fn each(xs, pos, n) {
+  let s = 0
+  for x in xs { s = x }
+  return s
+}
+
+// A walk over every element by index, `n` elements in all.
+fn walk(xs, pos, n) {
+  let s = 0
+  let size = List.len(xs)
+  let j = 0
+  for i in 0..n {
+    s = xs[j]
+    j += 1
+    if j == size { j = 0 }
+  }
+  return s
+}
+
+fn walk_base(xs, pos, n) {
+  let s = 0
+  let size = List.len(xs)
+  let j = 0
+  for i in 0..n {
+    s = j
+    j += 1
+    if j == size { j = 0 }
+  }
+  return s
+}
+
+fn walk_write(xs, pos, n) {
+  let size = List.len(xs)
+  let j = 0
+  for i in 0..n {
+    xs[j] = i
+    j += 1
+    if j == size { j = 0 }
+  }
+  return xs[0]
+}
+
+fn tuple_read(xs, pos, n) {
+  let t = (1, 2, 3, 4)
+  let s = 0
+  for i in 0..n { s = t[pos] }
+  return s
+}
+
+fn map_get(xs, pos, n) {
+  let s = 0
+  for i in 0..n { s = Map.get(xs, pos) }
+  return s
+}
