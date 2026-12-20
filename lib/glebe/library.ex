@@ -11,10 +11,16 @@ defmodule Glebe.Library do
       a `Glebe.HTTP`.
     * `glebe/files` - `append`, `read`, `size`, `write`, `delete` and
       `append_only`, over a `Glebe.Files`.
+    * `glebe/socket` - `connect`, `scope`, `write`, `next` and `close`,
+      over a `Glebe.Socket` and its connections.
+    * `glebe/websocket` - a WebSocket client written in Glebe on
+      `glebe/socket`: `open`, `write`, `ping` and `close`, and the actor
+      `Client` that `open` spawns.
 
-  Each function sends one message with `call` and returns the reply, so
-  a mistake in a message's name or arguments fails when the module that
-  uses it is loaded, not when the message arrives.
+  Each function of the modules over a native sends one message with
+  `call` and returns the reply, so a mistake in a message's name or
+  arguments fails when the module that uses it is loaded, not when the
+  message arrives.
   """
 
   @dir Path.expand("../../priv/library", __DIR__)

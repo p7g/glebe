@@ -1,0 +1,474 @@
+// A WebSocket client (RFC 6455), written on the socket native.
+//
+// `Websocket.open` spawns a Client, which owns its connection and ends
+// when the connection does. The actor that owns the client gets:
+//
+//   (:ws_open, ws)                 once the handshake succeeds
+//   (:ws_message, ws, data)        a string for a text message, bytes
+//                                  for a binary one
+//   (:ws_pong, ws, data)           bytes, for each pong the server sends
+//   (:ws_closed, ws, code, reason) once, at the end; code 1006 means the
+//                                  connection ended without a close frame
+//
+// `ws` is the reference `open` returned.
+
+import "glebe/socket"
+import "glebe/random"
+
+let GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+
+/// Connects to `url`, a ws:// or wss:// URL, and returns a reference to
+/// a new client, which takes `Websocket.write`, `Websocket.ping` and
+/// `Websocket.close`. The client is spawned by the calling actor, so it
+/// ends when that actor does. `net` is a socket reference that reaches
+/// the server and `random` a random reference, for the handshake's key
+/// and the masks. The owner, `owner`, gets (:ws_open, ws) when the
+/// handshake succeeds, then the messages the module comment lists.
+/// `opts` is a map that may give "headers" (a map of extra request
+/// headers, such as "authorization"), "timeout" (seconds to connect,
+/// default 10) and "max_message" (the most bytes of one message, default
+/// 1048576; a longer one closes the connection with code 1009). Raises
+/// `socket` when the connection fails, and `type` for a URL that isn't
+/// ws:// or wss://.
+fn open(net, random, url, owner, opts) {
+  let ws, control = spawn(Client)
+  try {
+    return call(ws, (:connect, net, random, url, owner, opts))
+  } catch err {
+    // Stop the client, which closes any connection it opened.
+    call(control, (:stop,))
+    raise err
+  }
+}
+
+/// Sends `data` as one message: a text message for a string, a binary
+/// one for bytes. Raises `websocket` when the connection isn't open.
+fn write(ws, data) {
+  return call(ws, (:write, data))
+}
+
+/// Sends a ping carrying `data`, a string or bytes of at most 125 bytes.
+/// The server's pong arrives as (:ws_pong, ws, data).
+fn ping(ws, data) {
+  return call(ws, (:ping, data))
+}
+
+/// Starts the closing handshake with `code` and the string `reason`. The
+/// owner gets (:ws_closed, ws, code, reason) once the server answers.
+fn close(ws, code, reason) {
+  return call(ws, (:close, code, reason))
+}
+
+/// Returns `(tls, host, port, target, host_header)` for a ws:// or
+/// wss:// URL. Raises `type` for any other.
+fn parse_url(url) {
+  let tls = false
+  let rest = nil
+  if String.starts_with(url, "ws://") {
+    rest = String.slice(url, 5, String.len(url))
+  } else if String.starts_with(url, "wss://") {
+    tls = true
+    rest = String.slice(url, 6, String.len(url))
+  } else {
+    raise {"kind": "type", "message": "a WebSocket URL starts with ws:// or wss://"}
+  }
+
+  // The authority ends at the first "/" or "?". The fragment is never sent.
+  let bytes = Bytes.from(String.split(rest, "#")[0])
+  let end = Bytes.len(bytes)
+  for mark in ["/", "?"] {
+    let i = Bytes.index_of(bytes, mark)
+    if i != nil && i < end {
+      end = i
+    }
+  }
+  let authority = Bytes.to_string(Bytes.slice(bytes, 0, end))
+  let target = Bytes.to_string(Bytes.slice(bytes, end, Bytes.len(bytes)))
+  if target == "" {
+    target = "/"
+  } else if String.starts_with(target, "?") {
+    target = "/" + target
+  }
+  if authority == "" || String.contains(authority, "@") {
+    raise {"kind": "type", "message": "a WebSocket URL names a host and no user"}
+  }
+
+  let host = authority
+  let port = nil
+  if String.starts_with(authority, "[") {
+    let parts = String.split(String.slice(authority, 1, String.len(authority)), "]")
+    host = parts[0]
+    if parts[1] != "" {
+      port = int(String.slice(parts[1], 1, String.len(parts[1])))
+    }
+  } else if String.contains(authority, ":") {
+    let parts = String.split(authority, ":")
+    host = parts[0]
+    port = int(parts[1])
+  }
+  if port == nil {
+    port = tls && 443 || 80
+  }
+  return (tls, host, port, target, authority)
+}
+
+/// Returns `payload` as one frame with `opcode`, masked with `mask`, as a
+/// client sends it: a list of bytes values to write one after another.
+fn frame(opcode, payload, mask) {
+  let n = Bytes.len(payload)
+  let head = nil
+  if n < 126 {
+    head = Bytes.from([128 + opcode, 128 + n])
+  } else if n < 65536 {
+    head = Bytes.concat([Bytes.from([128 + opcode, 128 + 126]), Bytes.from_uint(n, 2)])
+  } else {
+    head = Bytes.concat([Bytes.from([128 + opcode, 128 + 127]), Bytes.from_uint(n, 8)])
+  }
+  return [head, mask, Bytes.xor(payload, mask)]
+}
+
+/// One WebSocket connection. Spawn it with `Websocket.open`.
+actor Client {
+  conn = nil
+  random = nil
+  owner = nil
+  me = nil
+  // "idle", "handshake", "open", "closing" (we sent a close frame) or
+  // "closed".
+  state = "idle"
+  key = nil
+  max_message = 1048576
+  // Bytes received and not yet parsed, and how many of them the parser
+  // needs before it can go on.
+  pending = []
+  pending_len = 0
+  need = 1
+  // The fragments of the message being received, and its opcode, 0
+  // between messages.
+  parts = []
+  parts_len = 0
+  kind = 0
+
+  /// Connects and starts the handshake. Returns the reference the owner
+  /// uses.
+  on connect(net, random, url, owner, opts) {
+    if this.state != "idle" {
+      raise {"kind": "websocket", "message": "this client has already connected"}
+    }
+    let u = parse_url(url)
+    let headers = Map.get(opts, "headers", {})
+    this.max_message = Map.get(opts, "max_message", 1048576)
+    this.owner = owner
+    this.random = random
+    this.me = narrow(this, [:write, :ping, :close])
+    this.key = Bytes.to_base64(Random.bytes(random, 16))
+
+    let lines = [
+      "GET " + u[3] + " HTTP/1.1",
+      "Host: " + u[4],
+      "Upgrade: websocket",
+      "Connection: Upgrade",
+      "Sec-WebSocket-Key: " + this.key,
+      "Sec-WebSocket-Version: 13"
+    ]
+    for name, value in Map.items(headers) {
+      let line = name + ": " + value
+      if String.contains(line, "\r") || String.contains(line, "\n") {
+        raise {"kind": "type", "message": "a header can't hold CR or LF"}
+      }
+      List.push(lines, line)
+    }
+
+    let target = narrow(this, [:socket_data, :socket_closed])
+    let options = {"tls": u[0], "timeout": Map.get(opts, "timeout", 10)}
+    this.conn = Socket.connect(net, u[1], u[2], target, options)
+    this.state = "handshake"
+    Socket.write(this.conn, List.join(lines, "\r\n") + "\r\n\r\n")
+    Socket.next(this.conn)
+    return this.me
+  }
+
+  /// Sends `data` as a text message for a string, a binary one for bytes.
+  on write(data) {
+    require_open()
+    if type(data) == "string" {
+      write_frame(1, Bytes.from(data))
+    } else {
+      write_frame(2, Bytes.from(data))
+    }
+  }
+
+  /// Sends a ping carrying `data`, at most 125 bytes.
+  on ping(data) {
+    require_open()
+    let payload = Bytes.from(data)
+    if Bytes.len(payload) > 125 {
+      raise {"kind": "type", "message": "a ping carries at most 125 bytes"}
+    }
+    write_frame(9, payload)
+  }
+
+  /// Starts the closing handshake with `code` and `reason`.
+  on close(code, reason) {
+    if this.state == "open" {
+      write_frame(8, Bytes.concat([Bytes.from_uint(code, 2), Bytes.from(reason)]))
+      this.state = "closing"
+    } else if this.state == "handshake" {
+      finish(1006, "closed before the handshake finished")
+    }
+  }
+
+  on socket_data(conn, bytes) {
+    if conn != this.conn || this.state == "closed" {
+      return nil
+    }
+    List.push(this.pending, bytes)
+    this.pending_len = this.pending_len + Bytes.len(bytes)
+    if this.pending_len >= this.need {
+      let buffer = this.pending[0]
+      if List.len(this.pending) > 1 {
+        buffer = Bytes.concat(this.pending)
+      }
+      let used = 0
+      try {
+        used = parse(buffer)
+      } catch err {
+        fail(1002, err["message"])
+        return nil
+      }
+      let rest = Bytes.slice(buffer, used, Bytes.len(buffer))
+      this.pending = [rest]
+      this.pending_len = Bytes.len(rest)
+    }
+    if this.state != "closed" {
+      Socket.next(this.conn)
+    }
+  }
+
+  on socket_closed(conn, reason) {
+    if conn == this.conn && this.state != "closed" {
+      this.state = "closed"
+      finish(1006, "the connection ended without a close frame")
+    }
+  }
+
+  // Parses what it can of `buffer`, from its start, and returns how many
+  // bytes it used. Sets `need` to the bytes of what is left that it needs
+  // before it can go on.
+  fn parse(buffer) {
+    let at = 0
+    if this.state == "handshake" {
+      at = handshake(buffer)
+      if this.state == "handshake" {
+        return 0
+      }
+    }
+    let n = Bytes.len(buffer)
+    while this.state == "open" || this.state == "closing" {
+      if n - at < 2 {
+        this.need = 2
+        return at
+      }
+      let b0 = buffer[at]
+      let b1 = buffer[at + 1]
+      if Int.and(b1, 128) != 0 {
+        raise {"kind": "websocket", "message": "the server masked a frame"}
+      }
+      if Int.and(b0, 112) != 0 {
+        raise {"kind": "websocket", "message": "a frame sets a reserved bit"}
+      }
+      let len = Int.and(b1, 127)
+      let head = 2
+      if len == 126 {
+        head = 4
+      } else if len == 127 {
+        head = 10
+      }
+      if n - at < head {
+        this.need = head
+        return at
+      }
+      if len == 126 {
+        len = Bytes.uint(buffer, at + 2, 2)
+      } else if len == 127 {
+        len = Bytes.uint(buffer, at + 2, 8)
+      }
+      if len > this.max_message {
+        fail(1009, "a frame is over " + string(this.max_message) + " bytes")
+        return at
+      }
+      if n - at < head + len {
+        this.need = head + len
+        return at
+      }
+      let payload = Bytes.slice(buffer, at + head, at + head + len)
+      at = at + head + len
+      frame_in(Int.and(b0, 128) != 0, Int.and(b0, 15), payload)
+    }
+    return at
+  }
+
+  // Checks the server's response to the upgrade request. Returns the
+  // bytes it used, 0 until the whole head has arrived.
+  fn handshake(buffer) {
+    let end = Bytes.index_of(buffer, "\r\n\r\n")
+    if end == nil {
+      if Bytes.len(buffer) > 16384 {
+        raise {"kind": "websocket", "message": "the handshake's response head is over 16384 bytes"}
+      }
+      this.need = Bytes.len(buffer) + 1
+      return 0
+    }
+    let lines = String.split(Bytes.to_string(Bytes.slice(buffer, 0, end)), "\r\n")
+    let status = String.split(lines[0], " ")
+    if List.len(status) < 2 || status[0] != "HTTP/1.1" || status[1] != "101" {
+      raise {"kind": "websocket", "message": "the server refused the upgrade: " + lines[0]}
+    }
+    let fields = {}
+    for line in List.slice(lines, 1, List.len(lines)) {
+      let parts = String.split(line, ":")
+      let name = String.lower(String.trim(parts[0]))
+      fields[name] = String.trim(List.join(List.slice(parts, 1, List.len(parts)), ":"))
+    }
+    let expected = Bytes.to_base64(Bytes.hash(:sha1, this.key + GUID))
+    if String.lower(Map.get(fields, "upgrade", "")) != "websocket" {
+      raise {"kind": "websocket", "message": "the response's Upgrade isn't websocket"}
+    }
+    if !String.contains(String.lower(Map.get(fields, "connection", "")), "upgrade") {
+      raise {"kind": "websocket", "message": "the response's Connection doesn't name upgrade"}
+    }
+    if Map.get(fields, "sec-websocket-accept") != expected {
+      raise {"kind": "websocket", "message": "the response's Sec-WebSocket-Accept is wrong"}
+    }
+    if Map.get(fields, "sec-websocket-extensions") {
+      raise {"kind": "websocket", "message": "the server chose an extension the client didn't offer"}
+    }
+    this.state = "open"
+    send(this.owner, (:ws_open, this.me), nil)
+    return end + 4
+  }
+
+  // Handles one frame from the server.
+  fn frame_in(fin, opcode, payload) {
+    let len = Bytes.len(payload)
+    if opcode >= 8 {
+      if !fin || len > 125 {
+        raise {"kind": "websocket", "message": "a control frame is fragmented or over 125 bytes"}
+      }
+      if opcode == 9 {
+        if this.state == "open" {
+          write_frame(10, payload)
+        }
+      } else if opcode == 10 {
+        send(this.owner, (:ws_pong, this.me, payload), nil)
+      } else if opcode == 8 {
+        close_in(payload)
+      } else {
+        raise {"kind": "websocket", "message": "a frame has the unknown opcode " + string(opcode)}
+      }
+      return nil
+    }
+
+    if opcode == 0 {
+      if this.kind == 0 {
+        raise {"kind": "websocket", "message": "a continuation frame starts no message"}
+      }
+    } else if opcode == 1 || opcode == 2 {
+      if this.kind != 0 {
+        raise {"kind": "websocket", "message": "a message starts inside another"}
+      }
+      this.kind = opcode
+    } else {
+      raise {"kind": "websocket", "message": "a frame has the unknown opcode " + string(opcode)}
+    }
+    if this.parts_len + len > this.max_message {
+      fail(1009, "a message is over " + string(this.max_message) + " bytes")
+      return nil
+    }
+    List.push(this.parts, payload)
+    this.parts_len = this.parts_len + len
+    if fin {
+      let data = this.parts[0]
+      if List.len(this.parts) > 1 {
+        data = Bytes.concat(this.parts)
+      }
+      let kind = this.kind
+      this.parts = []
+      this.parts_len = 0
+      this.kind = 0
+      if kind == 1 {
+        if !Bytes.is_utf8(data) {
+          fail(1007, "a text message isn't UTF-8")
+          return nil
+        }
+        data = Bytes.to_string(data)
+      }
+      send(this.owner, (:ws_message, this.me, data), nil)
+    }
+  }
+
+  // Handles the server's close frame: answers it, unless we started the
+  // close, and ends.
+  fn close_in(payload) {
+    let code = 1005
+    let reason = ""
+    if Bytes.len(payload) == 1 {
+      raise {"kind": "websocket", "message": "a close frame holds one byte"}
+    }
+    if Bytes.len(payload) >= 2 {
+      code = Bytes.uint(payload, 0, 2)
+      let text = Bytes.slice(payload, 2, Bytes.len(payload))
+      if !Bytes.is_utf8(text) {
+        raise {"kind": "websocket", "message": "a close frame's reason isn't UTF-8"}
+      }
+      reason = Bytes.to_string(text)
+    }
+    if this.state == "open" {
+      let echo = Bytes.from("")
+      if code != 1005 {
+        echo = Bytes.from_uint(code, 2)
+      }
+      try {
+        write_frame(8, echo)
+      } catch err {
+        // The server may have closed already; the close goes on.
+      }
+    }
+    finish(code, reason)
+  }
+
+  // Fails the connection with `code`, sending a close frame when it is
+  // open.
+  fn fail(code, message) {
+    if this.state == "open" {
+      try {
+        write_frame(8, Bytes.concat([Bytes.from_uint(code, 2), Bytes.from(message)]))
+      } catch err {
+        // The connection is ending anyway.
+      }
+    }
+    finish(code, message)
+  }
+
+  // Closes the connection, tells the owner, and ends the client.
+  fn finish(code, reason) {
+    this.state = "closed"
+    try {
+      Socket.close(this.conn)
+    } catch err {
+      // The connection has ended already.
+    }
+    send(this.owner, (:ws_closed, this.me, code, reason), nil)
+    exit()
+  }
+
+  fn write_frame(opcode, payload) {
+    Socket.write(this.conn, frame(opcode, payload, Random.bytes(this.random, 4)))
+  }
+
+  fn require_open() {
+    if this.state != "open" {
+      raise {"kind": "websocket", "message": "the connection is " + this.state + ", not open"}
+    }
+  }
+}

@@ -160,6 +160,13 @@ limit of 1,024 bits raises `arithmetic`.
   `Files.write` and `Files.append` take bytes or a string.
 - `Http.request(http, req)` returns the body as bytes when `req` has
   `"bytes": true`, and takes bytes as `req["body"]`.
+- A connection from `Socket.connect` (`glebe/socket`, over
+  `Glebe.Socket`) delivers what it reads as bytes, one chunk at a time
+  in `(:socket_data, conn, bytes)` messages, and `Socket.write` takes
+  bytes, a string, or a list of them. Each byte written or delivered
+  costs a tenth of a unit of fuel. `glebe/websocket` is a WebSocket
+  client written in Glebe on top of it: a masked 64 KB message sent and
+  echoed back costs about 26,000 fuel in all.
 - A host's native actor can return bytes as `%Glebe.Bytes{}` (see the
   module `Glebe.Bytes`).
 

@@ -1,0 +1,44 @@
+// Functions over a socket reference, which a host makes with
+// Glebe.Socket.start, and over the connections it opens.
+
+/// Connects to `port` on `host` and returns the connection's reference.
+/// The actor `target` owns the connection: after each `Socket.next`, it
+/// gets the next bytes as `(:socket_data, conn, bytes)`, or
+/// `(:socket_closed, conn, reason)` once the server has closed, with
+/// `reason` "closed" or "error". The connection closes when its owner
+/// ends. `opts` is a map that may give "tls" (true to speak TLS, checking
+/// the server's certificate against `host`), "timeout" (seconds to
+/// connect, default 10) and "read_size" (the most bytes one message
+/// carries, default 65536). Raises `socket` with `err["reason"]`
+/// "forbidden" for a host or address this reference may not reach, and
+/// "resolve", "connect", "tls", "timeout" or "busy" when connecting fails.
+fn connect(net, host, port, target, opts) {
+  return call(net, (:connect, host, port, target, opts))
+}
+
+/// Returns a reference to the same socket native that connects only to
+/// `host`, and only to `port` unless it is nil. A scoped reference can
+/// only be scoped within its own scope.
+fn scope(net, host, port) {
+  return call(net, (:scope, host, port))
+}
+
+/// Writes `data`, a string, bytes, or a list of strings and bytes
+/// written one after another, to the connection `conn`. Raises
+/// `socket` with `err["reason"]` "closed", "stall" or "too_large" when the
+/// write fails, after which the connection is closed.
+fn write(conn, data) {
+  return call(conn, (:write, data))
+}
+
+/// Asks for the next bytes of `conn`, which arrive at its owner as
+/// `(:socket_data, conn, bytes)`. Nothing more arrives until the owner
+/// asks again.
+fn next(conn) {
+  return call(conn, (:next,))
+}
+
+/// Closes the connection `conn`. Nothing more arrives at its owner.
+fn close(conn) {
+  return call(conn, (:close,))
+}
