@@ -112,6 +112,8 @@ limit of 1,024 bits raises `arithmetic`.
   `Files.write` and `Files.append` take bytes or a string.
 - `Http.request(http, req)` returns the body as bytes when `req` has
   `"bytes": true`, and takes bytes as `req["body"]`.
+- A `Glebe.Listener` hands each request's body to guest code as bytes,
+  and a response's body may be bytes.
 - A host's native actor can return bytes as `%Glebe.Bytes{}` (see the
   module `Glebe.Bytes`).
 

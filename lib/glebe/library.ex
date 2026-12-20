@@ -11,6 +11,8 @@ defmodule Glebe.Library do
       a `Glebe.HTTP`.
     * `glebe/files` - `append`, `read`, `size`, `write`, `delete` and
       `append_only`, over a `Glebe.Files`.
+    * `glebe/listener` - `serve`, `address`, `respond` and `header`, over
+      a `Glebe.Listener`.
 
   Each function sends one message with `call` and returns the reply, so
   a mistake in a message's name or arguments fails when the module that
