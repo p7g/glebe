@@ -2,10 +2,9 @@
 #
 #     heavy --budget 10m -- mix run bench/core.exs [name ...] [key=value ...]
 #
-# Each `key=value` is a compile option passed to `Glebe.load/2`, such as
-# `backend=beam`, so one script measures every compiler under study. Times
-# are the median of several runs after a warm-up run, in nanoseconds per
-# pass of the loop.
+# Each `key=value` is a compile option passed to `Glebe.load/2`. Times are
+# the median of several runs after a warm-up run, in nanoseconds per pass
+# of the loop.
 
 defmodule Core do
   alias Glebe.{Code, Heap, Turn, Value}

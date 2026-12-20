@@ -184,30 +184,15 @@ defmodule Glebe.Compile do
   """
   def run(checked, opts \\ []) do
     metered? = Keyword.get(opts, :fuel, true)
-    # `:closures`, or `:beam` for the spike in `Glebe.Compile.Beam`. With
-    # `:beam`, `:fuel_in` is `:reg` (the default) or `:pdict`.
-    backend = Keyword.get(opts, :backend, Application.get_env(:glebe, :backend, :closures))
-    fuel_in = Keyword.get(opts, :fuel_in, Application.get_env(:glebe, :fuel_in, :reg))
-
-    suffix =
-      if(backend == :beam, do: "/beam-#{fuel_in}", else: "") <>
-        if metered?, do: "", else: "/unmetered"
 
     checked =
-      if suffix == "",
+      if metered?,
         do: checked,
-        else: Map.new(checked, fn {path, m} -> {path, %{m | hash: m.hash <> suffix}} end)
+        else: Map.new(checked, fn {path, m} -> {path, %{m | hash: m.hash <> "/unmetered"}} end)
 
     layouts = Map.new(checked, fn {path, module} -> {path, layout(module)} end)
 
-    mode =
-      cond do
-        backend == :closures -> :closures
-        not metered? -> :none
-        true -> fuel_in
-      end
-
-    Map.new(checked, fn {path, _} -> {path, module(layouts[path], layouts, metered?, mode)} end)
+    Map.new(checked, fn {path, _} -> {path, module(layouts[path], layouts, metered?)} end)
   end
 
   # ---------------------------------------------------------------------
@@ -320,26 +305,22 @@ defmodule Glebe.Compile do
   # ---------------------------------------------------------------------
   # Modules and entries
 
-  defp module(layout, layouts, metered?, mode) do
+  defp module(layout, layouts, metered?) do
     module = layout.module
 
     entries =
-      if mode == :closures do
-        Enum.map(layout.sources, fn {source, owner, actor} ->
-          ctx = %{
-            layouts: layouts,
-            layout: layout,
-            hash: module.hash,
-            actor: actor && layout.actors[actor],
-            boxed: boxed(owner),
-            metered?: metered?
-          }
+      Enum.map(layout.sources, fn {source, owner, actor} ->
+        ctx = %{
+          layouts: layouts,
+          layout: layout,
+          hash: module.hash,
+          actor: actor && layout.actors[actor],
+          boxed: boxed(owner),
+          metered?: metered?
+        }
 
-          entry(source, owner, ctx)
-        end)
-      else
-        Glebe.Compile.Beam.entries(layout, layouts, mode)
-      end
+        entry(source, owner, ctx)
+      end)
 
     imports =
       for {_alias, path} <- module.imports,
@@ -656,7 +637,7 @@ defmodule Glebe.Compile do
 
   # Returns the ids that need a box: those a lambda captures, and those
   # assigned anywhere inside a `try`.
-  def boxed(%Function{boxed: boxed, body: body}) do
+  defp boxed(%Function{boxed: boxed, body: body}) do
     MapSet.union(boxed, MapSet.new(try_assigned(body, false)))
   end
 
@@ -766,13 +747,13 @@ defmodule Glebe.Compile do
   end
 
   # Returns what a statement's run pays for it in advance.
-  def prepaid_cost({:if, _, [{cond, _} | _], _}), do: count(cond)
-  def prepaid_cost({:for, _, _, iterable, _}), do: count(iterable)
-  def prepaid_cost({:while, _, cond, _}), do: count(cond)
-  def prepaid_cost({:try, _, _, _, _, _}), do: 0
-  def prepaid_cost(stmt), do: cost(stmt)
+  defp prepaid_cost({:if, _, [{cond, _} | _], _}), do: count(cond)
+  defp prepaid_cost({:for, _, _, iterable, _}), do: count(iterable)
+  defp prepaid_cost({:while, _, cond, _}), do: count(cond)
+  defp prepaid_cost({:try, _, _, _, _, _}), do: 0
+  defp prepaid_cost(stmt), do: cost(stmt)
 
-  def compound?(stmt), do: elem(stmt, 0) in @compounds
+  defp compound?(stmt), do: elem(stmt, 0) in @compounds
 
   # Returns `cost` as the code charges it: nothing when it isn't metered.
   defp paid(cost, %{metered?: true}), do: cost
@@ -1313,7 +1294,7 @@ defmodule Glebe.Compile do
   def error_value({:glebe_error, kind, message}),
     do: Turn.alloc(Heap.new_map([{"kind", Atom.to_string(kind)}, {"message", message}]))
 
-  def check_error!({:obj, id} = error) do
+  defp check_error!({:obj, id} = error) do
     if Heap.kind(id) != :map or not is_binary(fetch(id, "kind")) do
       raise_error(
         :type,
@@ -1322,7 +1303,7 @@ defmodule Glebe.Compile do
     end
   end
 
-  def check_error!(error) do
+  defp check_error!(error) do
     raise_error(
       :type,
       ~s(raise takes a map with a "kind" string, not #{Ops.describe(error)})
@@ -1340,33 +1321,33 @@ defmodule Glebe.Compile do
   # keys as they were when the loop started, a tuple's elements, or
   # `{from, last}` for a range's integers. A `for` reads the bytes of a
   # bytes value itself.
-  def iteration({:obj, id}) do
+  defp iteration({:obj, id}) do
     case Heap.kind(id) do
       :list -> Heap.list_items(id)
       :map -> id |> Heap.map_entries() |> Enum.map(&elem(&1, 0))
     end
   end
 
-  def iteration({:tup, elements, _}), do: Tuple.to_list(elements)
-  def iteration({:range, from, to, true}), do: {from, to}
-  def iteration({:range, from, to, false}), do: {from, to - 1}
+  defp iteration({:tup, elements, _}), do: Tuple.to_list(elements)
+  defp iteration({:range, from, to, true}), do: {from, to}
+  defp iteration({:range, from, to, false}), do: {from, to - 1}
 
-  def iteration(value) do
+  defp iteration(value) do
     raise_error(
       :type,
       "for takes a list, map, tuple, range or bytes, not #{Ops.describe(value)}"
     )
   end
 
-  def elements({:tup, elements, _}), do: Tuple.to_list(elements)
+  defp elements({:tup, elements, _}), do: Tuple.to_list(elements)
 
-  def elements({:obj, id} = value) do
+  defp elements({:obj, id} = value) do
     if Heap.kind(id) == :list,
       do: Heap.list_items(id),
       else: raise_error(:type, "can't unpack #{Ops.describe(value)}")
   end
 
-  def elements(value), do: raise_error(:type, "can't unpack #{Ops.describe(value)}")
+  defp elements(value), do: raise_error(:type, "can't unpack #{Ops.describe(value)}")
 
   # ---------------------------------------------------------------------
   # Assignment
@@ -1386,19 +1367,19 @@ defmodule Glebe.Compile do
 
   # Charges for the bytes of a string `+` builds, so joining strings in a
   # loop can't build a large string for one unit of fuel per step.
-  def add(a, b) when is_integer(a) and is_integer(b), do: small(a + b)
+  defp add(a, b) when is_integer(a) and is_integer(b), do: small(a + b)
 
-  def add(a, b) when is_binary(a) and is_binary(b) do
+  defp add(a, b) when is_binary(a) and is_binary(b) do
     Cost.charge("+", byte_size(a) + byte_size(b))
     a <> b
   end
 
-  def add({:bytes, a}, {:bytes, b}) do
+  defp add({:bytes, a}, {:bytes, b}) do
     Cost.charge("+", byte_size(a) + byte_size(b))
     {:bytes, a <> b}
   end
 
-  def add(a, b), do: Ops.binary(:+, a, b)
+  defp add(a, b), do: Ops.binary(:+, a, b)
 
   # Returns whether `a is b`: the same object for lists and maps, and the
   # same value for anything else.
@@ -2061,7 +2042,7 @@ defmodule Glebe.Compile do
 
   defp callee(_expr, _ctx), do: :value
 
-  def value_node(layout, index) do
+  defp value_node(layout, index) do
     {%Function{body: [{:return, _, node}]}, _, _} = Enum.at(layout.sources, index)
     node
   end
@@ -2071,18 +2052,18 @@ defmodule Glebe.Compile do
   defp small(n) when n > @small_max or n < -@small_max, do: Ops.int(n)
   defp small(n), do: n
 
-  def equal?(a, b) when is_number(a) and is_number(b), do: a == b
-  def equal?(a, b), do: Ops.equal?(a, b, &Cost.charge_compare/1)
+  defp equal?(a, b) when is_number(a) and is_number(b), do: a == b
+  defp equal?(a, b), do: Ops.equal?(a, b, &Cost.charge_compare/1)
 
   # Returns the value of `node` when it is a literal or symbol that is `==`
   # only to the same Erlang term, or a number, which is `==` to the numbers
   # Erlang's `==` accepts. Strings of 256 bytes or more cost fuel to
   # compare, so they don't count. Returns nil for anything else.
-  def scalar({:lit, _, value}) when is_number(value) or is_boolean(value), do: {value}
-  def scalar({:lit, _, nil}), do: {nil}
-  def scalar({:lit, _, s}) when is_binary(s) and byte_size(s) < 256, do: {s}
-  def scalar({:sym, _, name}), do: {{:sym, name}}
-  def scalar(_node), do: nil
+  defp scalar({:lit, _, value}) when is_number(value) or is_boolean(value), do: {value}
+  defp scalar({:lit, _, nil}), do: {nil}
+  defp scalar({:lit, _, s}) when is_binary(s) and byte_size(s) < 256, do: {s}
+  defp scalar({:sym, _, name}), do: {{:sym, name}}
+  defp scalar(_node), do: nil
 
   # Returns the operand for `node` (see `Glebe.Compile.Shape`): `{:reg,
   # j}` for a local that isn't boxed and has an argument of its own,
@@ -2113,13 +2094,13 @@ defmodule Glebe.Compile do
 
   # Returns whether `node` always gives `true` or `false`, so a condition
   # can skip `truthy?/1`.
-  def boolean?({:binop, _, op, _, _}) when op in [:==, :!=, :<, :<=, :>, :>=, :is], do: true
-  def boolean?({:unop, _, :!, _}), do: true
+  defp boolean?({:binop, _, op, _, _}) when op in [:==, :!=, :<, :<=, :>, :>=, :is], do: true
+  defp boolean?({:unop, _, :!, _}), do: true
 
-  def boolean?({:binop, _, op, left, right}) when op in [:&&, :||],
+  defp boolean?({:binop, _, op, left, right}) when op in [:&&, :||],
     do: boolean?(left) and boolean?(right)
 
-  def boolean?(_node), do: false
+  defp boolean?(_node), do: false
 
   def truthy?(true), do: true
   def truthy?(false), do: false
@@ -2286,15 +2267,15 @@ defmodule Glebe.Compile do
 
   # Counts the expression nodes in `tree`. A lambda counts as 1, since its
   # body runs only when it is called and charges then.
-  def count({:fn, _, ids, _, captures}) when is_list(ids) and is_list(captures), do: 1
+  defp count({:fn, _, ids, _, captures}) when is_list(ids) and is_list(captures), do: 1
 
-  def count(tree) when is_tuple(tree) and tuple_size(tree) >= 2 do
+  defp count(tree) when is_tuple(tree) and tuple_size(tree) >= 2 do
     own = if is_atom(elem(tree, 0)) and expression?(elem(tree, 0)), do: 1, else: 0
     own + (tree |> Tuple.to_list() |> Enum.drop(1) |> Enum.map(&count/1) |> Enum.sum())
   end
 
-  def count(tree) when is_list(tree), do: tree |> Enum.map(&count/1) |> Enum.sum()
-  def count(_), do: 0
+  defp count(tree) when is_list(tree), do: tree |> Enum.map(&count/1) |> Enum.sum()
+  defp count(_), do: 0
 
   @expressions ~w(lit sym local field this const fn_ref def_ref helper builtin tuple list map
                   range binop unop index call)a

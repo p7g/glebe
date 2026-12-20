@@ -1,4 +1,4 @@
-# Measures what compiling a module costs with each back end.
+# Measures what checking and compiling a module costs.
 #
 #     heavy --budget 10m -- mix run bench/compile_time.exs [dir ...]
 #
@@ -27,11 +27,7 @@ defmodule CompileTime do
         varied = vary(sources)
         {check, {:ok, checked}} = :timer.tc(fn -> Glebe.Check.run(varied) end)
         {closures, _} = :timer.tc(fn -> Glebe.Compile.run(checked) end)
-        flush()
-        {beam, _} = :timer.tc(fn -> Glebe.Compile.run(checked, backend: :beam) end)
-        stats = flush()
-        sum = fn i -> stats |> Enum.map(&elem(&1, i)) |> Enum.sum() end
-        {check, closures, beam, sum.(2), sum.(3), sum.(4), sum.(5), length(stats)}
+        {check, closures}
       end
 
     col = fn i -> runs |> Enum.map(&elem(&1, i)) |> median() end
@@ -39,38 +35,18 @@ defmodule CompileTime do
 
     IO.puts(
       Enum.join(
-        [
-          label,
-          col.(7),
-          bytes,
-          ms.(col.(0)),
-          ms.(col.(1)),
-          ms.(col.(2)),
-          ms.(col.(3)),
-          ms.(col.(4)),
-          ms.(col.(5)),
-          col.(6)
-        ],
+        [label, map_size(sources), bytes, ms.(col.(0)), ms.(col.(1))],
         "\t"
       )
     )
   end
-
-  defp flush do
-    receive do
-      {:glebe_beam_stats, _, _, _, _, _} = stats -> [stats | flush()]
-    after
-      0 -> []
-    end
-  end
 end
 
-Application.put_env(:glebe, :beam_stats, true)
 dir = __DIR__
 
 IO.puts(
   Enum.join(
-    ~w(sources modules source_bytes check_ms closures_ms beam_ms forms_ms erl_compile_ms load_ms beam_bytes),
+    ~w(sources modules source_bytes check_ms compile_ms),
     "\t"
   )
 )
