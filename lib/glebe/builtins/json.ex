@@ -19,7 +19,7 @@ defmodule Glebe.Builtins.JSON do
 
   @doc "Returns the JSON text for `value`."
   def encode(value) do
-    value |> write(Turn.heap(), MapSet.new()) |> IO.iodata_to_binary()
+    value |> write(MapSet.new()) |> IO.iodata_to_binary()
   end
 
   @doc "Returns the value the JSON text `text` stands for."
@@ -38,65 +38,65 @@ defmodule Glebe.Builtins.JSON do
 
     unless blank?(rest), do: raise_error(:json, "the text continues after its JSON value")
 
-    Turn.alloc(&build(tree, &1))
+    Turn.alloc(build(tree))
   end
 
   def decode(other),
     do:
       raise_error(
         :type,
-        "JSON.decode takes a string, not #{Ops.show(other, Turn.heap(), limit: 200)}"
+        "JSON.decode takes a string, not #{Ops.show(other, limit: 200)}"
       )
 
   # ---------------------------------------------------------------------
   # Encoding
 
-  defp write(nil, _heap, _path), do: piece("null")
-  defp write(true, _heap, _path), do: piece("true")
-  defp write(false, _heap, _path), do: piece("false")
-  defp write(n, _heap, _path) when is_integer(n), do: piece(Integer.to_string(n))
-  defp write(f, _heap, _path) when is_float(f), do: piece(:erlang.float_to_binary(f, [:short]))
+  defp write(nil, _path), do: piece("null")
+  defp write(true, _path), do: piece("true")
+  defp write(false, _path), do: piece("false")
+  defp write(n, _path) when is_integer(n), do: piece(Integer.to_string(n))
+  defp write(f, _path) when is_float(f), do: piece(:erlang.float_to_binary(f, [:short]))
 
-  defp write(s, _heap, _path) when is_binary(s) do
+  defp write(s, _path) when is_binary(s) do
     # Escaping can lengthen a string, by at most six times for control
     # characters. Charge for the bytes going in, which bounds the work.
     Cost.charge("JSON.encode", byte_size(s) + 2)
     :json.encode_binary(s)
   end
 
-  defp write({:obj, id} = v, heap, path) do
+  defp write({:obj, id} = v, path) do
     if MapSet.member?(path, id),
       do: raise_error(:type, "JSON.encode can't write a list or map that contains itself")
 
     path = MapSet.put(path, id)
 
-    case Heap.kind(heap, id) do
+    case Heap.kind(id) do
       :list ->
-        items = Heap.list_items(heap, id)
+        items = Heap.list_items(id)
         Cost.charge("JSON.encode", length(items) + 2)
-        ["[", items |> Enum.map(&write(&1, heap, path)) |> Enum.intersperse(","), "]"]
+        ["[", items |> Enum.map(&write(&1, path)) |> Enum.intersperse(","), "]"]
 
       :map ->
-        entries = Heap.map_entries(heap, id)
+        entries = Heap.map_entries(id)
         Cost.charge("JSON.encode", 2 * length(entries) + 2)
 
         pairs =
           Enum.map(entries, fn
             {key, value} when is_binary(key) ->
-              [write(key, heap, path), ":", write(value, heap, path)]
+              [write(key, path), ":", write(value, path)]
 
             {key, _value} ->
-              refuse("a map key " <> Ops.show(key, heap, limit: 200))
+              refuse("a map key " <> Ops.show(key, limit: 200))
           end)
 
         ["{", Enum.intersperse(pairs, ","), "}"]
 
       _ ->
-        refuse(Ops.show(v, heap, limit: 200))
+        refuse(Ops.show(v, limit: 200))
     end
   end
 
-  defp write(v, heap, _path), do: refuse(Ops.show(v, heap, limit: 200))
+  defp write(v, _path), do: refuse(Ops.show(v, limit: 200))
 
   defp piece(text) do
     Cost.charge("JSON.encode", byte_size(text))
@@ -136,20 +136,9 @@ defmodule Glebe.Builtins.JSON do
 
   defp message({:unexpected_sequence, _}), do: "a number in the text is too large"
 
-  defp build({:json_object, pairs}, heap) do
-    {pairs, heap} =
-      Enum.map_reduce(pairs, heap, fn {k, v}, heap ->
-        {v, heap} = build(v, heap)
-        {{k, v}, heap}
-      end)
+  defp build({:json_object, pairs}),
+    do: Heap.new_map(Enum.map(pairs, fn {k, v} -> {k, build(v)} end))
 
-    Heap.new_map(heap, pairs)
-  end
-
-  defp build(items, heap) when is_list(items) do
-    {items, heap} = Enum.map_reduce(items, heap, &build/2)
-    Heap.new_list(heap, items)
-  end
-
-  defp build(term, heap), do: Glebe.Value.from_elixir(term, heap)
+  defp build(items) when is_list(items), do: Heap.new_list(Enum.map(items, &build/1))
+  defp build(term), do: Glebe.Value.from_elixir(term)
 end

@@ -291,5 +291,5 @@ defmodule Glebe.UpgradeTest do
     refute stored?(c.v1)
   end
 
-  defp stored?(hash), do: :persistent_term.get({Glebe.Code, hash}, nil) != nil
+  defp stored?(hash), do: Glebe.Code.registered?(hash)
 end

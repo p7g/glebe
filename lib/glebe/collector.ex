@@ -2,9 +2,9 @@ defmodule Glebe.Collector do
   @moduledoc """
   Erases compiled modules that nothing on this node can reach.
 
-  `Glebe.Code` stores each compiled module in `:persistent_term` under its
-  version hash, and a function or definition value names its code by
-  that hash. This process tracks the registered modules and, in a pass,
+  `Glebe.Code` stores each compiled module in `:persistent_term`, where its
+  version hash finds it, and a function or definition value names its code
+  by that hash. This process tracks the registered modules and, in a pass,
   erases those no value, actor or loaded module refers to.
 
   A module is kept when it is:

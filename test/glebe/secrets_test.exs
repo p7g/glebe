@@ -179,10 +179,7 @@ defmodule Glebe.SecretsTest do
 
       {packed, _count} =
         Glebe.Heap.scratch(fn ->
-          {value, heap} =
-            Value.from_elixir(%{"key" => secret, "list" => [secret]}, Glebe.Heap.new())
-
-          Value.pack(value, heap, 100)
+          Value.pack(Value.from_elixir(%{"key" => secret, "list" => [secret]}), 100)
         end)
 
       refute inspect(packed, limit: :infinity) =~ @value

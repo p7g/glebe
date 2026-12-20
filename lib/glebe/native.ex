@@ -665,8 +665,7 @@ defmodule Glebe.Native do
 
   defp pack(value, max) do
     Heap.scratch(fn ->
-      {value, heap} = Value.from_elixir(value, Heap.new())
-      {packed, _count} = Value.pack(value, heap, max)
+      {packed, _count} = value |> Value.from_elixir() |> Value.pack(max)
       packed
     end)
   end

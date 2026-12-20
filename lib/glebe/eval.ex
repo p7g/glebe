@@ -27,7 +27,7 @@ defmodule Glebe.Eval do
   """
 
   import Glebe.Error, only: [raise_error: 2]
-  alias Glebe.{Check, Code, Compile, Cost, Heap, Syntax, Turn}
+  alias Glebe.{Check, Code, Compile, Cost, Heap, Syntax}
 
   @depth :glebe_eval_depth
   @path "eval"
@@ -152,12 +152,10 @@ defmodule Glebe.Eval do
   # Returns the entries of the guest map `bindings`. Each key must be a
   # name a local could have.
   defp entries!({:obj, id} = value) do
-    heap = Turn.heap()
-
-    if Heap.kind(heap, id) != :map,
+    if Heap.kind(id) != :map,
       do: raise_error(:type, "eval's bindings must be a map, not #{describe(value)}")
 
-    entries = Heap.map_entries(heap, id)
+    entries = Heap.map_entries(id)
 
     for {name, _} <- entries, not (is_binary(name) and name =~ ~r/\A[a-z_][A-Za-z0-9_]*\z/) do
       shown = if is_binary(name), do: inspect(name), else: describe(name)
@@ -170,5 +168,5 @@ defmodule Glebe.Eval do
   defp entries!(other),
     do: raise_error(:type, "eval's bindings must be a map, not #{describe(other)}")
 
-  defp describe(value), do: Glebe.Ops.describe(value, Turn.heap())
+  defp describe(value), do: Glebe.Ops.describe(value)
 end

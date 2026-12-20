@@ -2,11 +2,11 @@ defmodule Glebe.Actor do
   @moduledoc """
   Runs Glebe actors, one per process, and carries messages between them.
 
-  Each message is a turn. A turn that returns makes its heap and fields
-  the actor's state. A turn that fails leaves the state as it was before
-  the turn, and the message is consumed. Between turns the actor drops
-  heap objects its fields no longer reach, when enough was allocated to
-  make tracing worth it (see `Glebe.Heap.collect?/1`).
+  Each message is a turn. A turn that returns keeps its changes to the
+  actor's fields and heap. A turn that fails leaves both as they were
+  before the turn, and the message is consumed. Between turns the actor
+  drops heap objects its fields no longer reach, when enough was allocated
+  to make tracing worth it (see `Glebe.Heap.collect?/0`).
 
   `Glebe.Runtime` is the entry point for Elixir. The functions here are
   what it, the built-ins and the tests use.
@@ -26,7 +26,7 @@ defmodule Glebe.Actor do
       hold, itself included. Past it `spawn` raises `limits`. Default
       10,000.
     * `:message` - the most values a message the actor sends, a reply or
-      an error it raises may hold (see `Glebe.Value.pack/4`). Past it the
+      an error it raises may hold (see `Glebe.Value.pack/3`). Past it the
       value raises `bad_value`. Default 100,000.
 
   An actor spawned by another gets its owner's limits, unless `spawn`
@@ -88,7 +88,7 @@ defmodule Glebe.Actor do
   alias Glebe.{Census, Code, Cost, Heap, Turn, Value, Watchdog}
 
   # Messages between processes. `msg` and `on_error` are packed by
-  # `Glebe.Value.pack/4`, and `reply_to` is an alias that is also a
+  # `Glebe.Value.pack/3`, and `reply_to` is an alias that is also a
   # monitor of the callee, so a late reply is dropped once the caller
   # stops waiting.
   #
@@ -372,8 +372,7 @@ defmodule Glebe.Actor do
   defp pack_message(message, max) do
     with :ok <- check_message(message) do
       Heap.scratch(fn ->
-        {value, heap} = Value.from_elixir(message, Heap.new())
-        {packed, _count} = Value.pack(value, heap, max)
+        {packed, _count} = message |> Value.from_elixir() |> Value.pack(max)
         {:ok, packed}
       end)
     end
@@ -396,9 +395,6 @@ defmodule Glebe.Actor do
 
   @doc "Returns the fuel the actor's last turn used."
   def last_fuel(pid), do: info(pid, :last_fuel)
-
-  @doc "Returns the actor's heap, for tests and debugging."
-  def heap(pid), do: info(pid, :heap)
 
   @doc false
   # Returns the actor's limits as `limits/1` returns them, for tests.
@@ -568,14 +564,13 @@ defmodule Glebe.Actor do
       |> Enum.each(fn {entry, i} -> Turn.set_field(i, Code.call(hash, entry, [])) end)
     end
 
-    {:ok, :ok, heap, fields, _} = Turn.run(Heap.new(), empty, context.limits.fuel, init)
+    {:ok, :ok, fields, _} = Turn.run(empty, context.limits.fuel, init)
 
     loop(%{
       hash: hash,
       context: context,
       definition: definition,
       owner: owner_ref,
-      heap: heap,
       fields: fields,
       last_fuel: 0,
       turns: 0,
@@ -863,7 +858,7 @@ defmodule Glebe.Actor do
       old = state.definition
 
       fields =
-        Turn.alloc(&Heap.new_map(&1, Enum.zip(old.field_names, Tuple.to_list(state.fields))))
+        Turn.alloc(Heap.new_map(Enum.zip(old.field_names, Tuple.to_list(state.fields))))
 
       # Run the chain one schema version at a time. A step with no
       # migration passes the map on unchanged.
@@ -894,7 +889,7 @@ defmodule Glebe.Actor do
 
     case result do
       {:obj, id} = map ->
-        if Heap.kind(Turn.heap(), id) == :map,
+        if Heap.kind(id) == :map,
           do: map,
           else:
             raise_error(
@@ -905,7 +900,7 @@ defmodule Glebe.Actor do
       other ->
         raise_error(
           :upgrade_failed,
-          "the migration from version #{from} returned #{Glebe.Ops.show(other, Turn.heap(), limit: 60)}, not a map"
+          "the migration from version #{from} returned #{Glebe.Ops.show(other, limit: 60)}, not a map"
         )
     end
   end
@@ -916,7 +911,7 @@ defmodule Glebe.Actor do
   # migration, whose author wrote against the declared fields, and is
   # dropped otherwise.
   defp match_fields(hash, definition, {:obj, id}, last_migrated?) do
-    entries = Heap.map_entries(Turn.heap(), id)
+    entries = Heap.map_entries(id)
     names = MapSet.new(definition.field_names)
 
     if last_migrated? do
@@ -925,7 +920,7 @@ defmodule Glebe.Actor do
           :ok
 
         {key, _} ->
-          shown = Glebe.Ops.show(key, Turn.heap(), limit: 60)
+          shown = Glebe.Ops.show(key, limit: 60)
 
           raise_error(
             :upgrade_failed,
@@ -1096,7 +1091,7 @@ defmodule Glebe.Actor do
     fn ->
       value = Code.call(state.hash, index, args(msg))
       max = state.context.limits.message
-      {packed, _count} = Value.pack(value, Turn.heap(), max, &Cost.charge("message", &1))
+      {packed, _count} = Value.pack(value, max, &Cost.charge("message", &1))
       packed
     end
   end
@@ -1110,7 +1105,7 @@ defmodule Glebe.Actor do
 
   defp failed_run(state, index, on_error, error) do
     fn ->
-      error = Turn.alloc(&Value.unpack(error, &1))
+      error = Turn.alloc(Value.unpack(error))
       Code.call(state.hash, index, args(on_error) ++ [error])
       nil
     end
@@ -1119,7 +1114,7 @@ defmodule Glebe.Actor do
   # Unpacks a message into the turn's heap and returns its arguments.
   defp args(msg) do
     turn_input(msg)
-    {:tup, elements, _} = Turn.alloc(&Value.unpack(msg, &1))
+    {:tup, elements, _} = Turn.alloc(Value.unpack(msg))
     [_tag | args] = Tuple.to_list(elements)
     args
   end
@@ -1146,7 +1141,7 @@ defmodule Glebe.Actor do
     started = state.context.turns && System.monotonic_time(:microsecond)
 
     result =
-      Turn.run(state.heap, state.fields, limits.fuel, run,
+      Turn.run(state.fields, limits.fuel, run,
         cpu: limits.cpu,
         self: {:ref, self(), []},
         errors: if(errors == :packed, do: {:packed, limits.message}, else: errors)
@@ -1163,7 +1158,7 @@ defmodule Glebe.Actor do
     state = %{state | turns: turns}
 
     case result do
-      {:ok, value, heap, fields, fuel} ->
+      {:ok, value, fields, fuel} ->
         monitors = Enum.into(added, state.monitors)
 
         state = %{
@@ -1174,8 +1169,8 @@ defmodule Glebe.Actor do
             monitors: monitors
         }
 
-        heap = if Heap.collect?(heap), do: Heap.collect(heap, Tuple.to_list(fields)), else: heap
-        {{:ok, value}, %{state | heap: heap}}
+        if Heap.collect?(), do: Heap.collect(Tuple.to_list(fields))
+        {{:ok, value}, state}
 
       {:error, error, fuel} ->
         Enum.each(added, fn {ref, _} -> Process.demonitor(ref, [:flush]) end)
@@ -1210,7 +1205,7 @@ defmodule Glebe.Actor do
     end
   end
 
-  defp outcome({:ok, _, _, _, _}), do: :ok
+  defp outcome({:ok, _, _, _}), do: :ok
   defp outcome({:error, %{"kind" => kind}, _}), do: {:error, kind}
 
   # Read the kind from a packed error without unpacking it. An error is

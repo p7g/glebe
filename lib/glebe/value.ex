@@ -25,7 +25,7 @@ defmodule Glebe.Value do
   `Glebe.Runtime.call/4`). A binary that isn't UTF-8 converts only inside
   `Glebe.Bytes`.
 
-  `pack/4` and `unpack/2` copy a value from one actor's heap to another's,
+  `pack/3` and `unpack/1` copy a value from one actor's heap to another's,
   for messages between actors.
   """
 
@@ -40,7 +40,7 @@ defmodule Glebe.Value do
   defmodule Opaque do
     @moduledoc """
     A function or actor definition, which Elixir can only pass back.
-    `:value` holds it packed, as `Glebe.Value.pack/4` packs it, so a
+    `:value` holds it packed, as `Glebe.Value.pack/3` packs it, so a
     function keeps the values it captured.
     """
     defstruct [:value]
@@ -50,53 +50,52 @@ defmodule Glebe.Value do
   @opaque_max 1_000_000
 
   @doc """
-  Returns `value` as an Elixir term, reading its lists and maps from
-  `heap`. Raises `bad_value` for a list or map that contains itself,
-  which an Elixir term can't represent.
+  Returns `value` as an Elixir term. Raises `bad_value` for a list or map
+  that contains itself, which an Elixir term can't represent.
   """
-  def to_elixir(value, heap), do: out(value, heap, MapSet.new())
+  def to_elixir(value), do: out(value, MapSet.new())
 
-  defp out(value, _heap, _path)
+  defp out(value, _path)
        when is_nil(value) or is_boolean(value) or is_number(value) or is_binary(value),
        do: value
 
-  defp out({:sym, name}, _heap, _path) do
+  defp out({:sym, name}, _path) do
     String.to_existing_atom(name)
   rescue
     ArgumentError -> %Symbol{name: name}
   end
 
-  defp out({:tup, elements, _}, heap, path) do
-    elements |> Tuple.to_list() |> Enum.map(&out(&1, heap, path)) |> List.to_tuple()
+  defp out({:tup, elements, _}, path) do
+    elements |> Tuple.to_list() |> Enum.map(&out(&1, path)) |> List.to_tuple()
   end
 
-  defp out({:range, from, to, true}, _heap, _path), do: from..to//1
-  defp out({:range, from, to, false}, _heap, _path), do: from..(to - 1)//1
+  defp out({:range, from, to, true}, _path), do: from..to//1
+  defp out({:range, from, to, false}, _path), do: from..(to - 1)//1
 
-  defp out({:obj, id}, heap, path) do
+  defp out({:obj, id}, path) do
     if MapSet.member?(path, id) do
       raise_error(:bad_value, "a list or map that contains itself can't leave the actor")
     end
 
     path = MapSet.put(path, id)
 
-    case Heap.kind(heap, id) do
+    case Heap.kind(id) do
       :list ->
-        Enum.map(Heap.list_items(heap, id), &out(&1, heap, path))
+        Enum.map(Heap.list_items(id), &out(&1, path))
 
       :map ->
-        Map.new(Heap.map_entries(heap, id), fn {k, v} ->
-          {out(k, heap, path), out(v, heap, path)}
+        Map.new(Heap.map_entries(id), fn {k, v} ->
+          {out(k, path), out(v, path)}
         end)
     end
   end
 
-  defp out({:ref, pid, gates}, _heap, _path), do: %Glebe.Ref{pid: pid, gates: gates}
-  defp out({:bytes, data}, _heap, _path), do: %Glebe.Bytes{data: data}
-  defp out({:secret, secret}, _heap, _path), do: secret
+  defp out({:ref, pid, gates}, _path), do: %Glebe.Ref{pid: pid, gates: gates}
+  defp out({:bytes, data}, _path), do: %Glebe.Bytes{data: data}
+  defp out({:secret, secret}, _path), do: secret
 
-  defp out(value, heap, _path) do
-    {packed, _count} = pack(value, heap, @opaque_max)
+  defp out(value, _path) do
+    {packed, _count} = pack(value, @opaque_max)
     %Opaque{value: packed}
   end
 
@@ -107,13 +106,13 @@ defmodule Glebe.Value do
   def definition(hash, index), do: %Opaque{value: {{:def, hash, index}, {}}}
 
   @doc """
-  Returns the Glebe value for the Elixir `term`, with any lists and maps
-  allocated in `heap`, as `{value, heap}`. Raises `bad_value` for a term
-  with no Glebe equivalent, such as a pid or a binary that isn't UTF-8.
+  Returns the Glebe value for the Elixir `term`, allocating its lists and
+  maps. Raises `bad_value` for a term with no Glebe equivalent, such as a
+  pid or a binary that isn't UTF-8.
   """
-  def from_elixir(term, heap) when is_integer(term) do
+  def from_elixir(term) when is_integer(term) do
     if Glebe.Ops.int_fits?(term),
-      do: {term, heap},
+      do: term,
       else:
         raise_error(
           :bad_value,
@@ -121,51 +120,47 @@ defmodule Glebe.Value do
         )
   end
 
-  def from_elixir(term, heap)
+  def from_elixir(term)
       when is_nil(term) or is_boolean(term) or is_number(term),
-      do: {term, heap}
+      do: term
 
-  def from_elixir(term, heap) when is_binary(term) do
+  def from_elixir(term) when is_binary(term) do
     if String.valid?(term),
-      do: {term, heap},
+      do: term,
       else: raise_error(:bad_value, "a binary that isn't UTF-8 has no Glebe equivalent")
   end
 
-  def from_elixir(term, heap) when is_atom(term), do: {{:sym, Atom.to_string(term)}, heap}
-  def from_elixir(%Symbol{name: name}, heap), do: {{:sym, name}, heap}
-  def from_elixir(%Opaque{value: packed}, heap), do: unpack(packed, heap)
-  def from_elixir(%Glebe.Ref{pid: pid, gates: gates}, heap), do: {{:ref, pid, gates}, heap}
-  def from_elixir(%Glebe.Bytes{data: data}, heap) when is_binary(data), do: {{:bytes, data}, heap}
-  def from_elixir(%Glebe.Secret{} = secret, heap), do: {{:secret, secret}, heap}
+  def from_elixir(term) when is_atom(term), do: {:sym, Atom.to_string(term)}
+  def from_elixir(%Symbol{name: name}), do: {:sym, name}
+  def from_elixir(%Opaque{value: packed}), do: unpack(packed)
+  def from_elixir(%Glebe.Ref{pid: pid, gates: gates}), do: {:ref, pid, gates}
+  def from_elixir(%Glebe.Bytes{data: data}) when is_binary(data), do: {:bytes, data}
+  def from_elixir(%Glebe.Secret{} = secret), do: {:secret, secret}
 
-  def from_elixir(%Range{first: first, last: last, step: 1}, heap),
-    do: {{:range, first, last, true}, heap}
+  def from_elixir(%Range{first: first, last: last, step: 1}),
+    do: {:range, first, last, true}
 
-  def from_elixir(term, heap) when is_tuple(term) do
-    {items, heap} = all(Tuple.to_list(term), heap)
-    {Glebe.Ops.tuple(items), heap}
-  end
+  def from_elixir(term) when is_tuple(term),
+    do: Glebe.Ops.tuple(all(Tuple.to_list(term)))
 
-  def from_elixir(term, heap) when is_list(term) do
-    {items, heap} = all(term, heap)
-    Heap.new_list(heap, items)
-  end
+  def from_elixir(term) when is_list(term), do: Heap.new_list(all(term))
 
-  def from_elixir(term, heap) when is_map(term) and not is_struct(term) do
-    {pairs, heap} =
-      Enum.map_reduce(term, heap, fn {k, v}, heap ->
-        {k, heap} = from_elixir(k, heap)
-        {v, heap} = from_elixir(v, heap)
-        {{k, v}, heap}
+  def from_elixir(term) when is_map(term) and not is_struct(term) do
+    # Convert each key before its value, in the map's order, so objects
+    # get the same ids on every run.
+    pairs =
+      Enum.map(term, fn {k, v} ->
+        k = from_elixir(k)
+        {k, from_elixir(v)}
       end)
 
-    Heap.new_map(heap, pairs)
+    Heap.new_map(pairs)
   end
 
-  def from_elixir(term, _heap),
+  def from_elixir(term),
     do: raise_error(:bad_value, "#{inspect(term)} has no Glebe equivalent")
 
-  defp all(terms, heap), do: Enum.map_reduce(terms, heap, &from_elixir/2)
+  defp all(terms), do: Enum.map(terms, &from_elixir/1)
 
   # ---------------------------------------------------------------------
   # Messages between actors
@@ -177,8 +172,8 @@ defmodule Glebe.Value do
   def max_message, do: 100_000
 
   @doc """
-  Returns `value`, whose lists, maps and boxes are in `heap`, packed for
-  `unpack/2` to copy into another heap, as `{packed, count}`.
+  Returns `value` packed for `unpack/1` to copy into another process's
+  heap, as `{packed, count}`.
 
   `packed` is `{root, objects}`. `objects` is an Elixir tuple holding each
   list, map and box reachable from `value` once, as `{:list, items}`,
@@ -194,9 +189,8 @@ defmodule Glebe.Value do
   pieces of 1024 as the walk goes, and with the rest at the end, so a walk
   stops when it throws.
   """
-  def pack(value, heap, max, charge \\ fn _count -> :ok end) do
+  def pack(value, max, charge \\ fn _count -> :ok end) do
     state = %{
-      heap: heap,
       charge: charge,
       max: max,
       count: 0,
@@ -292,20 +286,20 @@ defmodule Glebe.Value do
     contents(state, entries)
   end
 
-  defp object(id, %{heap: heap} = state) do
-    case Heap.kind(heap, id) do
+  defp object(id, state) do
+    case Heap.kind(id) do
       :list ->
-        items = Heap.list_items(heap, id)
+        items = Heap.list_items(id)
         {items, state} = walk_all(items, count(state, length(items)))
         {{:list, items}, state}
 
       :map ->
-        pairs = Heap.map_entries(heap, id)
+        pairs = Heap.map_entries(id)
         {pairs, state} = walk_pairs(pairs, count(state, 2 * length(pairs)))
         {{:map, pairs}, state}
 
       :box ->
-        {value, state} = walk(Heap.box_get(heap, id), count(state, 1))
+        {value, state} = walk(Heap.box_get(id), count(state, 1))
         {{:box, value}, state}
     end
   end
@@ -339,7 +333,7 @@ defmodule Glebe.Value do
 
   @doc """
   Returns the error map `{"kind": kind, "message": message}` packed as
-  `pack/4` would pack it.
+  `pack/3` would pack it.
   """
   def packed_error(kind, message),
     do: {{:obj, 0}, {{:map, [{"kind", Atom.to_string(kind)}, {"message", message}]}}}
@@ -358,15 +352,14 @@ defmodule Glebe.Value do
 
   @doc """
   Returns `{:ok, term}` with the value `packed` holds as an Elixir term,
-  as `to_elixir/2` converts it, or `{:error, error}` with a `bad_value`
+  as `to_elixir/1` converts it, or `{:error, error}` with a `bad_value`
   error map when it can't be converted.
   """
   def packed_to_elixir_result(packed) do
     # Unpack into objects that last only for the conversion, since the
     # calling process holds one heap (see `Glebe.Heap`).
     Heap.scratch(fn ->
-      {value, heap} = unpack(packed, Heap.new())
-      {:ok, to_elixir(value, heap)}
+      {:ok, to_elixir(unpack(packed))}
     end)
   catch
     {:glebe_error, kind, message} ->
@@ -374,32 +367,37 @@ defmodule Glebe.Value do
   end
 
   @doc """
-  Returns the value `packed` holds, as `pack/4` made it, with a fresh
-  object in `heap` for each object it holds, as `{value, heap}`.
+  Returns the value `packed` holds, as `pack/3` made it, with a fresh
+  object for each object it holds.
   """
-  def unpack({root, {}}, heap), do: {root, heap}
+  def unpack({root, {}}), do: root
 
-  def unpack({root, objects}, heap) do
+  def unpack({root, objects}) do
     # Reserve an id for every object first, so that objects can refer to
     # each other and to themselves, then build each object once. Object i
     # gets the id `base + i`.
     base = Heap.reserve(tuple_size(objects))
-    heap = fill(Tuple.to_list(objects), base, base, heap)
-    {relink(root, base), heap}
+    fill(Tuple.to_list(objects), base, base)
+    relink(root, base)
   end
 
-  defp fill([{:list, items} | rest], id, base, heap),
-    do: fill(rest, id + 1, base, Heap.fill_list(heap, id, relink_all(items, base)))
+  defp fill([{:list, items} | rest], id, base) do
+    Heap.fill_list(id, relink_all(items, base))
+    fill(rest, id + 1, base)
+  end
 
-  defp fill([{:map, pairs} | rest], id, base, heap) do
+  defp fill([{:map, pairs} | rest], id, base) do
     pairs = for {k, v} <- pairs, do: {relink(k, base), relink(v, base)}
-    fill(rest, id + 1, base, Heap.fill_map(heap, id, pairs))
+    Heap.fill_map(id, pairs)
+    fill(rest, id + 1, base)
   end
 
-  defp fill([{:box, value} | rest], id, base, heap),
-    do: fill(rest, id + 1, base, Heap.fill_box(heap, id, relink(value, base)))
+  defp fill([{:box, value} | rest], id, base) do
+    Heap.fill_box(id, relink(value, base))
+    fill(rest, id + 1, base)
+  end
 
-  defp fill([], _id, _base, heap), do: heap
+  defp fill([], _id, _base), do: :ok
 
   defp relink_all([item | items], base), do: [relink(item, base) | relink_all(items, base)]
   defp relink_all([], _base), do: []

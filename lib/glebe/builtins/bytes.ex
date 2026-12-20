@@ -25,9 +25,8 @@ defmodule Glebe.Builtins.Bytes do
   def call("from", [{:bytes, _} = b]), do: b
 
   def call("from", [{:obj, id} = v]) do
-    heap = Turn.heap()
-    if Heap.kind(heap, id) != :list, do: type_error("Bytes.from", "a string or a list", v)
-    items = Heap.list_items(heap, id)
+    if Heap.kind(id) != :list, do: type_error("Bytes.from", "a string or a list", v)
+    items = Heap.list_items(id)
     Cost.charge("Bytes.from", length(items))
 
     Enum.each(items, fn
@@ -52,13 +51,12 @@ defmodule Glebe.Builtins.Bytes do
   def call("to_list", [b]) do
     data = data!(b, "Bytes.to_list")
     Cost.charge("Bytes.to_list", byte_size(data))
-    Turn.alloc(&Heap.new_list(&1, :binary.bin_to_list(data)))
+    Turn.alloc(Heap.new_list(:binary.bin_to_list(data)))
   end
 
   def call("concat", [{:obj, id} = v]) do
-    heap = Turn.heap()
-    if Heap.kind(heap, id) != :list, do: type_error("Bytes.concat", "a list of bytes", v)
-    parts = Enum.map(Heap.list_items(heap, id), &part!(&1, "Bytes.concat"))
+    if Heap.kind(id) != :list, do: type_error("Bytes.concat", "a list of bytes", v)
+    parts = Enum.map(Heap.list_items(id), &part!(&1, "Bytes.concat"))
     Cost.charge("Bytes.concat", parts |> Enum.map(&byte_size/1) |> Enum.sum())
     {:bytes, IO.iodata_to_binary(parts)}
   end
@@ -313,13 +311,11 @@ defmodule Glebe.Builtins.Bytes do
   # Reads a COSE key from the map `id`, whose `alg` entry, when present,
   # must be the one asked for.
   defp cose_key(alg, id) do
-    heap = Turn.heap()
-
-    if Heap.kind(heap, id) != :map,
+    if Heap.kind(id) != :map,
       do: type_error("Bytes.verify", "a key as bytes or a COSE key map", {:obj, id})
 
     field = fn label ->
-      case Heap.map_fetch(heap, id, label) do
+      case Heap.map_fetch(id, label) do
         {:ok, value} -> value
         :error -> nil
       end
@@ -394,5 +390,5 @@ defmodule Glebe.Builtins.Bytes do
   defp part!(v, name), do: type_error(name, "bytes or a string", v)
 
   defp type_error(name, takes, got),
-    do: raise_error(:type, "#{name} takes #{takes}, not #{Ops.describe(got, Turn.heap())}")
+    do: raise_error(:type, "#{name} takes #{takes}, not #{Ops.describe(got)}")
 end

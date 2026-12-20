@@ -2,15 +2,16 @@ defmodule Glebe.Code do
   @moduledoc """
   Holds compiled modules and calls their functions.
 
-  A compiled module is stored under its version hash in `:persistent_term`,
-  so any process can call it without copying it. Function values name
+  A compiled module is stored in `:persistent_term`, where its version
+  hash finds it, so any process can call it without copying it. Function
+  values name
   their code by hash and index, `{:fn, hash, index, captures}` with
   `captures` a tuple value, so they stay valid in any process on the
   node, until `Glebe.Collector` erases a module nothing refers to.
   """
 
   import Glebe.Error, only: [raise_error: 2]
-  alias Glebe.{Ops, Syntax, Turn}
+  alias Glebe.{Ops, Syntax}
 
   @loads :glebe_code_loads
   @loads_kept 64
@@ -22,14 +23,11 @@ defmodule Glebe.Code do
 
       * `:name` - its name, for messages.
       * `:arity` - the number of parameters.
-      * `:start` - a function from the argument list and a lambda's
-        captures, a tuple value, to the frame the body starts with: the
-        arguments and captured boxes in their slots, with a new box for
-        each boxed parameter.
-      * `:body` - the compiled body, which charges for the call itself, a
-        function from a frame to a result (see `Glebe.Compile`).
+      * `:call` - a function from the argument list and a lambda's
+        captures, a tuple value, to the result, which is nil when the
+        body ends without `return`. It charges for the call itself.
     """
-    defstruct [:name, :arity, :start, :body]
+    defstruct [:name, :arity, :call]
   end
 
   defmodule Module do
@@ -191,9 +189,9 @@ defmodule Glebe.Code do
   # it was collected. Two paths can hold the same code, and so share a
   # hash and the module stored first.
   defp stored(path, hash) do
-    case :persistent_term.get({__MODULE__, hash}, nil) do
+    case lookup(hash) do
+      {_, module, _} -> %{module | path: path}
       nil -> nil
-      module -> %{module | path: path}
     end
   end
 
@@ -308,10 +306,45 @@ defmodule Glebe.Code do
   """
   def register(%Module{hash: hash} = module, holder \\ nil) do
     Glebe.Collector.registered(module, holder)
-    key = {__MODULE__, hash}
-    if :persistent_term.get(key, nil) == nil, do: :persistent_term.put(key, module)
+    if lookup(hash) == nil, do: store(key(hash), module)
     :ok
   end
+
+  # A module is stored under an integer made from the start of its hash,
+  # as `{hash, module, calls}`, with `calls` a tuple of each entry's
+  # `call`. Looking a term up by an integer takes about 4 ns, where a
+  # tuple holding the hash takes about 23 ns, because all of the hash is
+  # hashed again. That lookup is most of what a call of a small function
+  # costs.
+  #
+  # Two hashes can give the same integer, and so can a hash too short to
+  # give one. The module that finds the integer taken is stored under
+  # `{Glebe.Code, hash}` instead, and found there after the integer's
+  # entry turns out to hold another hash.
+  defp store(key, %Module{hash: hash, entries: entries} = module) do
+    calls = entries |> Tuple.to_list() |> Enum.map(& &1.call) |> List.to_tuple()
+
+    if key != nil and :persistent_term.get(key, nil) == nil do
+      :persistent_term.put(key, {hash, module, calls})
+    end
+
+    # Check that the write above happened and wasn't replaced by another
+    # process storing another hash under the same integer just then.
+    case :persistent_term.get(key, nil) do
+      {^hash, _, _} -> :ok
+      _ -> :persistent_term.put({__MODULE__, hash}, {hash, module, calls})
+    end
+  end
+
+  @doc """
+  Returns the integer that finds the module with version `hash` fastest,
+  for `call/4`, or nil when the hash is too short to have one.
+  """
+  def key(<<start::56, _::binary>> = hash), do: start + byte_size(hash)
+  def key(_hash), do: nil
+
+  @doc "Returns whether a module with version `hash` is registered."
+  def registered?(hash), do: lookup(hash) != nil
 
   @doc """
   Returns the registered module with version `hash`. Raises `internal`
@@ -319,15 +352,33 @@ defmodule Glebe.Code do
   something still refers to.
   """
   def fetch(hash) do
-    case :persistent_term.get({__MODULE__, hash}, nil) do
-      nil -> raise_error(:internal, "the code #{inspect(hash)} was collected while still in use")
-      module -> module
+    case lookup(hash) do
+      {_, module, _} -> module
+      nil -> collected(hash)
     end
   end
 
+  # Returns what `store/2` stored for `hash`, or nil.
+  defp lookup(hash) do
+    case :persistent_term.get(key(hash), nil) do
+      {^hash, _, _} = found -> found
+      _ -> :persistent_term.get({__MODULE__, hash}, nil)
+    end
+  end
+
+  defp collected(hash),
+    do: raise_error(:internal, "the code #{inspect(hash)} was collected while still in use")
+
   @doc false
   # Removes the module `hash`. Only `Glebe.Collector` calls it.
-  def erase(hash), do: :persistent_term.erase({__MODULE__, hash})
+  def erase(hash) do
+    key = key(hash)
+
+    case :persistent_term.get(key, nil) do
+      {^hash, _, _} -> :persistent_term.erase(key)
+      _ -> :persistent_term.erase({__MODULE__, hash})
+    end
+  end
 
   @doc """
   Erases the compiled modules nothing on this node refers to, and returns
@@ -336,7 +387,15 @@ defmodule Glebe.Code do
   def collect(timeout \\ :infinity), do: Glebe.Collector.collect(timeout)
 
   @doc "Calls entry `index` of the module `hash` with `args`."
-  def call(hash, index, args), do: invoke(elem(fetch(hash).entries, index), args, {:tup, {}, 0})
+  def call(hash, index, args), do: call(key(hash), hash, index, args)
+
+  @doc "As `call/3`, given `key(hash)` as `key`, which saves working it out."
+  def call(key, hash, index, args) do
+    case :persistent_term.get(key, nil) do
+      {^hash, _, calls} -> elem(calls, index).(args, {:tup, {}, 0})
+      _ -> invoke(elem(fetch(hash).entries, index), args, {:tup, {}, 0})
+    end
+  end
 
   @doc """
   Calls the function value `f` with `args`. Raises `type` when `f` isn't a
@@ -349,7 +408,7 @@ defmodule Glebe.Code do
       raise_error(:type, "the function takes #{entry.arity} arguments, not #{length(args)}")
     end
 
-    invoke(entry, args, captures)
+    entry.call.(args, captures)
   end
 
   def apply_value({:builtin, module, name}, args) do
@@ -365,7 +424,7 @@ defmodule Glebe.Code do
   end
 
   def apply_value(value, _args),
-    do: raise_error(:type, "#{Ops.describe(value, Turn.heap())} can't be called")
+    do: raise_error(:type, "#{Ops.describe(value)} can't be called")
 
   @doc """
   Returns a function from an argument list of `arity` values to the result
@@ -397,10 +456,5 @@ defmodule Glebe.Code do
   Runs `entry` with `args` and a lambda's `captures`, a tuple value, and
   returns its result, or nil when its body ends without `return`.
   """
-  def invoke(%Entry{start: start, body: body}, args, captures) do
-    case body.(start.(args, captures)) do
-      {:return, value} -> value
-      _ -> nil
-    end
-  end
+  def invoke(%Entry{call: call}, args, captures), do: call.(args, captures)
 end

@@ -64,13 +64,11 @@ defmodule Glebe.Builtins.Actors do
   defp limits!(nil), do: []
 
   defp limits!({:obj, id} = value) do
-    heap = Turn.heap()
-
-    if Heap.kind(heap, id) != :map do
+    if Heap.kind(id) != :map do
       raise_error(:type, "spawn's limits must be a map, not #{describe_value(value)}")
     end
 
-    for {key, n} <- Heap.map_entries(heap, id) do
+    for {key, n} <- Heap.map_entries(id) do
       unless key in @limit_keys do
         raise_error(
           :type,
@@ -151,15 +149,15 @@ defmodule Glebe.Builtins.Actors do
 
     case result do
       {:ok, packed} ->
-        Turn.alloc(&Value.unpack(packed, &1))
+        Turn.alloc(Value.unpack(packed))
 
       # A native actor's reply that charges for the work it did.
       {:ok, packed, fuel} ->
         Turn.charge(fuel)
-        Turn.alloc(&Value.unpack(packed, &1))
+        Turn.alloc(Value.unpack(packed))
 
       {:error, packed} ->
-        throw({:glebe_raise, Turn.alloc(&Value.unpack(packed, &1))})
+        throw({:glebe_raise, Turn.alloc(Value.unpack(packed))})
 
       {:down, reason} ->
         {kind, message} = Actor.down_error(reason)
@@ -382,8 +380,8 @@ defmodule Glebe.Builtins.Actors do
   # without repeats. Raises `type` for anything else.
   defp handler_names!({:obj, id} = names) do
     items =
-      if Heap.kind(Turn.heap(), id) == :list,
-        do: Heap.list_items(Turn.heap(), id),
+      if Heap.kind(id) == :list,
+        do: Heap.list_items(id),
         else: names_error(names)
 
     if items == [] or length(items) > @max_handlers, do: names_error(names)
@@ -440,7 +438,7 @@ defmodule Glebe.Builtins.Actors do
   was revoked.
   """
   def bindings({:obj, id}) do
-    pairs = Heap.list_items(Turn.heap(), id)
+    pairs = Heap.list_items(id)
     Cost.charge("bindings", length(pairs))
 
     pairs
@@ -455,7 +453,7 @@ defmodule Glebe.Builtins.Actors do
 
   defp type(value), do: Glebe.Builtins.Impl.call(nil, "type", [value])
 
-  defp guest(term), do: Turn.alloc(&Value.from_elixir(term, &1))
+  defp guest(term), do: Turn.alloc(Value.from_elixir(term))
 
   defp described(description) do
     Cost.charge("describe", values(description))
@@ -483,7 +481,7 @@ defmodule Glebe.Builtins.Actors do
 
   defp pack(value) do
     max = Actor.context().limits.message
-    {packed, _count} = Value.pack(value, Turn.heap(), max, &Cost.charge("message", &1))
+    {packed, _count} = Value.pack(value, max, &Cost.charge("message", &1))
     packed
   end
 
@@ -504,9 +502,9 @@ defmodule Glebe.Builtins.Actors do
   defp not_a_message(other, what) do
     raise_error(
       :type,
-      "#{what} must be a tuple whose first element is a symbol, not #{Ops.show(other, Turn.heap(), limit: 200)}"
+      "#{what} must be a tuple whose first element is a symbol, not #{Ops.show(other, limit: 200)}"
     )
   end
 
-  defp describe_value(value), do: Ops.describe(value, Turn.heap())
+  defp describe_value(value), do: Ops.describe(value)
 end

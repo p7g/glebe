@@ -51,7 +51,7 @@ defmodule Glebe.Builtins.URL do
         Ops.tuple([form_field(name), form_field(value)])
       end
 
-    Turn.alloc(&Heap.new_list(&1, fields))
+    Turn.alloc(Heap.new_list(fields))
   end
 
   defp form(s), do: URI.encode_www_form(s)
@@ -89,12 +89,10 @@ defmodule Glebe.Builtins.URL do
   # Returns the `{name, value}` strings of a map with string keys and
   # values, in its order, or of a list of `(name, value)` tuples.
   defp pairs!({:obj, id}) do
-    heap = Turn.heap()
-
     pairs =
-      case Heap.kind(heap, id) do
-        :map -> Heap.map_entries(heap, id)
-        :list -> Enum.map(Heap.list_items(heap, id), &pair!/1)
+      case Heap.kind(id) do
+        :map -> Heap.map_entries(id)
+        :list -> Enum.map(Heap.list_items(id), &pair!/1)
       end
 
     for {k, v} <- pairs do
@@ -119,5 +117,5 @@ defmodule Glebe.Builtins.URL do
   defp string!(v, name), do: type_error(name, "a string", v)
 
   defp type_error(name, takes, got),
-    do: raise_error(:type, "#{name} takes #{takes}, not #{Ops.describe(got, Turn.heap())}")
+    do: raise_error(:type, "#{name} takes #{takes}, not #{Ops.describe(got)}")
 end

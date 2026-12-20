@@ -47,7 +47,7 @@ defmodule Glebe.LoadCacheTest do
     {:ok, versions} = Code.load(rt, sources)
     Runtime.stop(rt)
     Code.collect()
-    assert :persistent_term.get({Code, versions["app"]}, nil) == nil
+    assert {:glebe_error, :internal, _} = catch_throw(Code.fetch(versions["app"]))
 
     rt = runtime()
     assert {:ok, ^versions} = Code.load(rt, sources)

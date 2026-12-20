@@ -101,7 +101,11 @@ defmodule Glebe.DocsTest do
     assert {:ok, text} = Runtime.call(c.rt, c.reader, {:docs_of_ref, greeter})
     assert {:ok, ^text} = Runtime.call(c.rt, c.reader, {:docs_of, "docs_test/greeter"})
 
-    assert String.starts_with?(text, ~s|// docs("docs_test/greeter"): the native actor Greeter.\n|)
+    assert String.starts_with?(
+             text,
+             ~s|// docs("docs_test/greeter"): the native actor Greeter.\n|
+           )
+
     assert text =~ "// Greets people. Everything here is for tests.\nactor Greeter {\n"
     assert text =~ "  /// Returns a greeting for `name`.\n  on hello(name)\n"
 
@@ -144,7 +148,15 @@ defmodule Glebe.DocsTest do
     assert sockets =~ "\nactor Connection {\n"
 
     assert {:ok, bytes} = Runtime.call(c.rt, c.reader, {:docs_of, "glebe/bytes"})
-    assert bytes == Enum.join(["// docs(\"glebe/bytes\"): the built-in module Bytes.\n", Glebe.Builtins.docs("glebe/bytes")], "\n")
+
+    assert bytes ==
+             Enum.join(
+               [
+                 "// docs(\"glebe/bytes\"): the built-in module Bytes.\n",
+                 Glebe.Builtins.docs("glebe/bytes")
+               ],
+               "\n"
+             )
 
     assert {:ok, globals} = Runtime.call(c.rt, c.reader, {:docs_of, "glebe"})
     assert globals =~ "\nfn docs(path)\n"
@@ -169,7 +181,9 @@ defmodule Glebe.DocsTest do
         do: assert(path in paths, path)
 
     assert "docs_test/greeter - the native actor Greeter. Greets people." in lines
-    assert "glebe/bytes - the built-in module Bytes. " <> _ = Enum.find(lines, &(&1 =~ "glebe/bytes -"))
+
+    assert "glebe/bytes - the built-in module Bytes. " <> _ =
+             Enum.find(lines, &(&1 =~ "glebe/bytes -"))
 
     for path <- paths, do: assert(is_binary(Docs.docs(path)), path)
   end
@@ -198,7 +212,8 @@ defmodule Glebe.DocsTest do
       assert {:error, [%{message: message}]} =
                Code.load(c.rt, %{"docs_test/greeter" => "fn f() { return 1 }"})
 
-      assert message == ~s(the path "docs_test/greeter" is declared by native code, so no module can take it)
+      assert message ==
+               ~s(the path "docs_test/greeter" is declared by native code, so no module can take it)
     end
 
     test "is refused by Registry.load with an eval issue", c do

@@ -35,7 +35,7 @@ defmodule Glebe.TestRun do
 
   # Runs Glebe code in a turn and returns its result as Elixir terms.
 
-  alias Glebe.{Code, Heap, Turn, Value}
+  alias Glebe.{Code, Turn, Value}
 
   @budget 1_000_000
 
@@ -65,22 +65,21 @@ defmodule Glebe.TestRun do
       |> Enum.each(fn {entry, i} -> Turn.set_field(i, Code.call(module.hash, entry, [])) end)
     end
 
-    {:ok, _, heap, fields, _} = Turn.run(Heap.new(), empty, @budget, init)
+    {:ok, _, fields, _} = Turn.run(empty, @budget, init)
     index = Map.fetch!(definition.handlers, handler)
 
     run = fn ->
       value = Code.call(module.hash, index, Enum.map(args, &from/1))
-      heap = Turn.heap()
       fields = Turn.field_values()
 
-      {Value.to_elixir(value, heap),
+      {Value.to_elixir(value),
        definition.field_names
        |> Enum.zip(Tuple.to_list(fields))
-       |> Map.new(fn {name, v} -> {name, Value.to_elixir(v, heap)} end)}
+       |> Map.new(fn {name, v} -> {name, Value.to_elixir(v)} end)}
     end
 
-    case Turn.run(heap, fields, @budget, run) do
-      {:ok, {value, fields}, _, _, _} -> {:ok, value, fields}
+    case Turn.run(fields, @budget, run) do
+      {:ok, {value, fields}, _, _} -> {:ok, value, fields}
       {:error, error, _} -> {:error, error}
     end
   end
@@ -91,7 +90,7 @@ defmodule Glebe.TestRun do
     index = Map.fetch!(module.functions, name)
 
     case turn({}, @budget, fn -> Code.call(module.hash, index, Enum.map(args, &from/1)) end) do
-      {:ok, value, _, _, fuel} -> {:ok, value, fuel}
+      {:ok, value, _, fuel} -> {:ok, value, fuel}
       other -> other
     end
   end
@@ -104,13 +103,13 @@ defmodule Glebe.TestRun do
   end
 
   defp turn(fields, budget, fun) do
-    Turn.run(Heap.new(), fields, budget, fn -> Value.to_elixir(fun.(), Turn.heap()) end)
+    Turn.run(fields, budget, fn -> Value.to_elixir(fun.()) end)
   end
 
-  defp result({:ok, value, _, _, _}), do: {:ok, value}
+  defp result({:ok, value, _, _}), do: {:ok, value}
   defp result({:error, error, _}), do: {:error, error}
 
-  defp from(term), do: Turn.alloc(&Value.from_elixir(term, &1))
+  defp from(term), do: Turn.alloc(Value.from_elixir(term))
 end
 
 # Collect code only when a test asks. Tests run turns in their own

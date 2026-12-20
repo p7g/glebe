@@ -1,7 +1,8 @@
 defmodule Glebe.Turn do
   @moduledoc """
-  Runs a turn and holds its state: the actor's heap, its fields, the fuel
-  used and the budget.
+  Runs a turn and holds its state: the actor's fields, the fuel used and
+  the budget. The actor's lists and maps are in the process's heap (see
+  `Glebe.Heap`).
 
   The state lives in the process dictionary of the process running the
   turn, which is the actor's own process. Compiled code reads and changes
@@ -15,7 +16,8 @@ defmodule Glebe.Turn do
   alias Glebe.{Heap, Value}
   require Logger
 
-  @heap :glebe_heap
+  # The heap's count of stored sizes as of the last charge for it.
+  @charged :glebe_stored_charged
   @fields :glebe_fields
   @left :glebe_left
   @reserve :glebe_reserve
@@ -28,7 +30,7 @@ defmodule Glebe.Turn do
   @cpu_interval 1024
 
   @doc """
-  Runs `fun` as a turn with `heap` and `fields`, and at most `budget` fuel.
+  Runs `fun` as a turn with `fields`, and at most `budget` fuel.
 
   Options:
 
@@ -40,22 +42,19 @@ defmodule Glebe.Turn do
       of the error returned when the turn fails, with `max` the most
       values a packed error may hold.
 
-  Returns `{:ok, value, heap, fields, fuel}` with what `fun` returned and
-  the state it left, or `{:error, error, fuel}`. With `errors: :elixir`,
+  Returns `{:ok, value, fields, fuel}` with what `fun` returned and the
+  fields it left, or `{:error, error, fuel}`. With `errors: :elixir`,
   `error` is an Elixir map with `"kind"` and `"message"`; with
-  `{:packed, max}`, it is the error value packed by `Glebe.Value.pack/4`
+  `{:packed, max}`, it is the error value packed by `Glebe.Value.pack/3`
   for another actor.
   Either is made from the heap as it was when the error was raised. An
   Elixir exception from a bug in the library is logged and becomes an
   error of kind `internal`. After an error, the heap's objects and
-  counters are as they were before the turn, so `heap` is still current.
-
-  `heap` must be the calling process's current heap: the one the last
-  turn in this process returned, or a new one.
+  counters are as they were before the turn.
   """
-  def run(heap, fields, budget, fun, opts \\ []) do
-    :erlang.put(@heap, heap)
+  def run(fields, budget, fun, opts \\ []) do
     checkpoint = Heap.begin()
+    :erlang.put(@charged, Heap.stored())
     :erlang.put(@fields, fields)
     :erlang.put(@budget, budget)
     fill(budget)
@@ -71,7 +70,7 @@ defmodule Glebe.Turn do
       value = fun.()
       check_cpu()
       Heap.commit()
-      {:ok, value, :erlang.get(@heap), :erlang.get(@fields), used()}
+      {:ok, value, :erlang.get(@fields), used()}
     catch
       # Build the error before rolling back, since it may read the heap.
       :throw, thrown ->
@@ -84,7 +83,10 @@ defmodule Glebe.Turn do
         Heap.rollback(checkpoint)
         {:error, error(form, {:glebe_error, :internal, "the runtime failed"}), used()}
     after
-      Enum.each([@heap, @fields, @left, @reserve, @budget, @self, @cpu], &Process.delete/1)
+      Enum.each(
+        [@charged, @fields, @left, @reserve, @budget, @self, @cpu],
+        &Process.delete/1
+      )
     end
   end
 
@@ -94,7 +96,7 @@ defmodule Glebe.Turn do
   # `raise` has checked that the value is a map with a "kind" string. If
   # it can't leave the actor, report that instead.
   defp error(:elixir, {:glebe_raise, value}) do
-    Value.to_elixir(value, heap())
+    Value.to_elixir(value)
   catch
     {:glebe_error, kind, message} -> error(:elixir, {:glebe_error, kind, message})
   end
@@ -103,7 +105,7 @@ defmodule Glebe.Turn do
     do: Value.packed_error(kind, message)
 
   defp error({:packed, max} = form, {:glebe_raise, value}) do
-    {packed, _count} = Value.pack(value, heap(), max)
+    {packed, _count} = Value.pack(value, max)
     packed
   catch
     {:glebe_error, kind, message} -> error(form, {:glebe_error, kind, message})
@@ -119,17 +121,21 @@ defmodule Glebe.Turn do
         {:glebe_error, :cpu, "the turn used far more CPU than its fuel accounts for"}
       )
 
-  @doc "Returns the current turn's heap."
-  def heap, do: :erlang.get(@heap)
-
   @doc """
-  Replaces the current turn's heap, and charges for the tuples and
-  functions stored since the heap it replaces (see `Glebe.Heap`).
+  Charges for the tuples and functions stored in the heap since the last
+  call, or since the turn began (see `Glebe.Heap`).
   """
-  def put_heap(heap) do
-    old = :erlang.put(@heap, heap)
-    if heap.stored != old.stored, do: Glebe.Cost.charge_store(heap.stored - old.stored)
-    :ok
+  def charge_stored do
+    stored = Heap.stored()
+
+    case :erlang.get(@charged) do
+      ^stored ->
+        :ok
+
+      charged ->
+        :erlang.put(@charged, stored)
+        Glebe.Cost.charge_store(stored - charged)
+    end
   end
 
   @doc "Returns field `index` of the actor running the turn."
@@ -178,6 +184,13 @@ defmodule Glebe.Turn do
   def left_key, do: @left
 
   @doc """
+  Returns the process dictionary key that holds the fields of the actor
+  running the turn, as a tuple, so compiled code can read a field as
+  `field/1` does without a call.
+  """
+  def fields_key, do: @fields
+
+  @doc """
   Moves fuel from the reserve to the count, after the count went below
   zero. Throws as `charge/1` does.
   """
@@ -212,15 +225,11 @@ defmodule Glebe.Turn do
   end
 
   @doc """
-  Allocates with `fun`, which takes the heap and returns `{value, heap}`,
-  and returns the value.
+  Returns `value` after charging as `charge_stored/0` does. Wrap an
+  allocation in it: `Turn.alloc(Heap.new_list(items))`.
   """
-  def alloc(fun) do
-    {value, heap} = fun.(heap())
-    put_heap(heap)
+  def alloc(value) do
+    charge_stored()
     value
   end
-
-  @doc "Returns the empty heap a new actor starts with."
-  def new_heap, do: Heap.new()
 end

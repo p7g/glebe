@@ -107,31 +107,31 @@ defmodule Glebe.RollbackTest do
   end
 
   test "Turn.run leaves the heap as it was after an error" do
-    {{:obj, id} = list, heap} = Heap.new_list(Heap.new(), [1])
-    {{:obj, box}, heap} = Heap.new_box(heap, list)
+    {:obj, id} = list = Heap.new_list([1])
+    {:obj, box} = Heap.new_box(list)
     ids = Heap.ids()
 
     assert {:error, %{"kind" => "k"}, _} =
-             Turn.run(heap, {}, 1000, fn ->
-               Turn.put_heap(Heap.list_push(Turn.heap(), id, 2))
-               Turn.alloc(&Heap.new_list(&1, [3]))
-               Turn.put_heap(Heap.box_set(Turn.heap(), box, nil))
+             Turn.run({}, 1000, fn ->
+               Heap.list_push(id, 2)
+               Heap.new_list([3])
+               Heap.box_set(box, nil)
                throw({:glebe_error, :k, "m"})
              end)
 
     assert Heap.ids() == ids
-    assert Heap.list_items(heap, id) == [1]
-    assert Heap.box_get(heap, box) == list
+    assert Heap.list_items(id) == [1]
+    assert Heap.box_get(box) == list
 
     # Ids freed by the failed turn are handed out again.
-    {{:obj, next}, _} = Heap.new_list(heap, [])
+    {:obj, next} = Heap.new_list([])
     assert next == List.last(ids) + 1
   end
 
   test "Heap.scratch erases what it allocated" do
-    {_, heap} = Heap.new_list(Heap.new(), [])
+    Heap.new_list([])
     ids = Heap.ids()
-    assert Heap.scratch(fn -> elem(Heap.new_map(heap, [{1, 2}]), 0) end) == {:obj, 1}
+    assert Heap.scratch(fn -> Heap.new_map([{1, 2}]) end) == {:obj, 1}
     assert Heap.ids() == ids
   end
 end

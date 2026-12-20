@@ -276,8 +276,7 @@ defmodule Glebe.Listener.Connection do
   defp report(c, req, error) do
     packed = fn term ->
       Heap.scratch(fn ->
-        {value, heap} = Value.from_elixir(term, Heap.new())
-        {packed, _count} = Value.pack(value, heap, c.config.max)
+        {packed, _count} = term |> Value.from_elixir() |> Value.pack(c.config.max)
         packed
       end)
     end

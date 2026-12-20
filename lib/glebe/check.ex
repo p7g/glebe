@@ -628,7 +628,7 @@ defmodule Glebe.Check do
       node = {:range, pos, from, to, inclusive?}
 
       case {value_of(from, env), value_of(to, env)} do
-        {{:ok, a, _}, {:ok, b, _}} when is_integer(a) and is_integer(b) -> {:ok, node}
+        {{:ok, a}, {:ok, b}} when is_integer(a) and is_integer(b) -> {:ok, node}
         {:unknown, _} -> {:ok, node}
         {_, :unknown} -> {:ok, node}
         _ -> {:error, pos, "raises `type`: a range's ends must be integers"}
@@ -638,9 +638,7 @@ defmodule Glebe.Check do
 
   defp compute({:unop, pos, op, operand}, env) do
     with {:ok, operand} <- compute(operand, env) do
-      operate({:unop, pos, op, operand}, [operand], env, fn [a], heap ->
-        Ops.unary(op, a, heap)
-      end)
+      operate({:unop, pos, op, operand}, [operand], env, fn [a] -> Ops.unary(op, a) end)
     end
   end
 
@@ -650,8 +648,8 @@ defmodule Glebe.Check do
   defp compute({:binop, pos, op, left, right}, env) when op in [:&&, :||] do
     with {:ok, left} <- compute(left, env) do
       case value_of(left, env) do
-        {:ok, a, heap} ->
-          if Ops.short_circuits?(op, a, heap), do: {:ok, left}, else: compute(right, env)
+        {:ok, a} ->
+          if Ops.short_circuits?(op, a), do: {:ok, left}, else: compute(right, env)
 
         :unknown ->
           with {:ok, right} <- compute(right, env), do: {:ok, {:binop, pos, op, left, right}}
@@ -662,8 +660,8 @@ defmodule Glebe.Check do
   defp compute({:binop, pos, op, left, right}, env) do
     with {:ok, left} <- compute(left, env),
          {:ok, right} <- compute(right, env) do
-      operate({:binop, pos, op, left, right}, [left, right], env, fn [a, b], heap ->
-        Ops.binary(op, a, b, heap)
+      operate({:binop, pos, op, left, right}, [left, right], env, fn [a, b] ->
+        Ops.binary(op, a, b)
       end)
     end
   end
@@ -689,10 +687,10 @@ defmodule Glebe.Check do
   defp operate(node, operands, env, fun) do
     pos = elem(node, 1)
 
-    case values_of(operands, env, Heap.new()) do
-      {:ok, values, heap} ->
+    case values_of(operands, env) do
+      {:ok, values} ->
         try do
-          {:ok, {:lit, pos, fun.(values, heap)}}
+          {:ok, {:lit, pos, fun.(values)}}
         catch
           {:glebe_error, kind, message} -> {:error, pos, "raises `#{kind}`: #{message}"}
         end
@@ -702,17 +700,15 @@ defmodule Glebe.Check do
     end
   end
 
-  # Returns `{:ok, value, heap}` with a computed node's value as Glebe.Ops
-  # takes it, its lists and maps allocated in `heap`, or :unknown when it
-  # depends on a constant in a cycle or one whose computing failed.
-  defp value_of(node, env, heap \\ Heap.new())
+  # Returns `{:ok, value}` with a computed node's value as Glebe.Ops takes
+  # it, allocating its lists and maps, or :unknown when it depends on a
+  # constant in a cycle or one whose computing failed.
+  defp value_of({:lit, _, value}, _env), do: {:ok, value}
+  defp value_of({:sym, _, name}, _env), do: {:ok, {:sym, name}}
 
-  defp value_of({:lit, _, value}, _env, heap), do: {:ok, value, heap}
-  defp value_of({:sym, _, name}, _env, heap), do: {:ok, {:sym, name}, heap}
-
-  defp value_of({:const, _, path, name}, env, heap) do
+  defp value_of({:const, _, path, name}, env) do
     case Map.fetch(env.exprs, {path, name}) do
-      {:ok, expr} -> value_of(expr, env, heap)
+      {:ok, expr} -> value_of(expr, env)
       :error -> :unknown
     end
   end
@@ -720,50 +716,45 @@ defmodule Glebe.Check do
   # Identify functions and definitions by name, since there are no
   # compiled ones yet. Each lambda expression makes a distinct function, so
   # identify one by where it is written.
-  defp value_of({kind, _, path, name}, _env, heap) when kind in [:fn_ref, :def_ref],
-    do: {:ok, {kind, path, name}, heap}
+  defp value_of({kind, _, path, name}, _env) when kind in [:fn_ref, :def_ref],
+    do: {:ok, {kind, path, name}}
 
-  defp value_of({:fn, pos, _, _, _}, env, heap), do: {:ok, {:lambda, env.path, pos}, heap}
+  defp value_of({:fn, pos, _, _, _}, env), do: {:ok, {:lambda, env.path, pos}}
 
-  defp value_of({:tuple, _, items}, env, heap) do
-    with {:ok, values, heap} <- values_of(items, env, heap),
-         do: {:ok, Ops.tuple(values), heap}
+  defp value_of({:tuple, _, items}, env) do
+    with {:ok, values} <- values_of(items, env), do: {:ok, Ops.tuple(values)}
   end
 
-  defp value_of({:list, _, items}, env, heap) do
-    with {:ok, values, heap} <- values_of(items, env, heap) do
-      {value, heap} = Heap.new_list(heap, values)
-      {:ok, value, heap}
-    end
+  defp value_of({:list, _, items}, env) do
+    with {:ok, values} <- values_of(items, env), do: {:ok, Heap.new_list(values)}
   end
 
-  defp value_of({:map, _, pairs}, env, heap) do
-    with {:ok, flat, heap} <- values_of(Enum.flat_map(pairs, &Tuple.to_list/1), env, heap) do
+  defp value_of({:map, _, pairs}, env) do
+    with {:ok, flat} <- values_of(Enum.flat_map(pairs, &Tuple.to_list/1), env) do
       pairs = flat |> Enum.chunk_every(2) |> Enum.map(&List.to_tuple/1)
-      {value, heap} = Heap.new_map(heap, pairs)
-      {:ok, value, heap}
+      {:ok, Heap.new_map(pairs)}
     end
   end
 
-  defp value_of({:range, _, from, to, inclusive?}, env, heap) do
-    with {:ok, a, heap} <- value_of(from, env, heap),
-         {:ok, b, heap} <- value_of(to, env, heap),
-         do: {:ok, {:range, a, b, inclusive?}, heap}
+  defp value_of({:range, _, from, to, inclusive?}, env) do
+    with {:ok, a} <- value_of(from, env),
+         {:ok, b} <- value_of(to, env),
+         do: {:ok, {:range, a, b, inclusive?}}
   end
 
   # Any other node is an operator left in place, or an expression that
   # already has an error.
-  defp value_of(_node, _env, _heap), do: :unknown
+  defp value_of(_node, _env), do: :unknown
 
-  defp values_of(nodes, env, heap) do
-    Enum.reduce_while(nodes, {:ok, [], heap}, fn node, {:ok, acc, heap} ->
-      case value_of(node, env, heap) do
-        {:ok, value, heap} -> {:cont, {:ok, [value | acc], heap}}
+  defp values_of(nodes, env) do
+    Enum.reduce_while(nodes, {:ok, []}, fn node, {:ok, acc} ->
+      case value_of(node, env) do
+        {:ok, value} -> {:cont, {:ok, [value | acc]}}
         :unknown -> {:halt, :unknown}
       end
     end)
     |> case do
-      {:ok, acc, heap} -> {:ok, Enum.reverse(acc), heap}
+      {:ok, acc} -> {:ok, Enum.reverse(acc)}
       :unknown -> :unknown
     end
   end
