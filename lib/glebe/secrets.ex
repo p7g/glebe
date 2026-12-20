@@ -11,30 +11,15 @@ defmodule Glebe.Secrets do
           }
         )
 
-  Guest code sends it these messages, or calls the functions of the
-  library module `glebe/secrets`, which send them:
+  Guest code reaches it through the library module `glebe/secrets`,
+  whose doc comments describe what guest code can do with a secret.
+  The messages are `(:get, name)`, `(:names,)` and `(:only, names)`.
 
-    * `(:get, name)` - returns the secret named `name`. Raises
-      `not_found` for a name the reference doesn't reach.
-    * `(:names,)` - returns the names the reference reaches, sorted.
-    * `(:only, names)` - returns a reference to the same actor that
-      reaches only the secrets in the list `names` that this reference
-      reaches. Nothing widens it.
-
-  A secret reaches guest code as a value of its own kind (see
-  `Glebe.Secret`). Guest code can store it in fields and send it, and
-  `inspect` shows only its name. Its value stays in an ETS table this
-  actor owns and never enters a guest heap, a message or a log. Two
-  things open it:
-
-    * `Glebe.HTTP` takes a secret as a header value and sends it only to
-      an origin the secret is bound to.
-    * `Bytes.hmac_verify(alg, key, data, mac)` takes a secret as `key`
-      when its record has `"hmac"` set to `"verify"` or `"sign"`, and
-      returns only whether `mac` matches. `Bytes.hmac(alg, key, data)`
-      returns a MAC made with the secret, which another server might
-      accept in place of the secret, so it takes one only when `"hmac"`
-      is `"sign"`.
+  A secret reaches guest code as a `Glebe.Secret`, a handle. Its value
+  stays in an ETS table this actor owns and never enters a guest heap, a
+  message or a log. `Glebe.HTTP` opens it for a header sent to a bound
+  origin, and `Bytes.hmac_verify` and `Bytes.hmac` open it as a key when
+  its `"hmac"` allows: `"verify"` for the first, `"sign"` for both.
 
   The values live as long as this actor, which lives as long as its
   runtime. A secret kept after that opens to nothing.
