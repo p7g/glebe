@@ -94,20 +94,39 @@ defmodule Glebe.Ops do
   every node, and it is a small integer, which the BEAM compares without
   a call.
 
-  Two names of at most 7 bytes never have the same number, and their
-  numbers aren't negative. A longer name has a negative number, and two
-  such names can have the same one. So two symbols are equal when their
-  numbers are equal and either the number isn't negative or the names
-  are equal too.
+  Two names of at most 11 characters, all lowercase letters, digits or
+  underscores, never have the same number, and their numbers aren't
+  negative. Any other name has a negative number, and two such names can
+  have the same one. So two symbols are equal when their numbers are
+  equal and either the number isn't negative or the names are equal too.
   """
-  def symbol_number(name) when byte_size(name) <= 7 do
-    # The bytes as an integer take at most 56 bits, and the length 3
-    # more. The length tells apart names that differ only in leading zero
-    # bytes. 59 bits is the most the BEAM holds without a bignum.
-    :binary.decode_unsigned(name) * 8 + byte_size(name)
+  def symbol_number(name) when byte_size(name) <= 11 do
+    case exact(name, 0) do
+      nil -> hashed(name)
+      number -> number
+    end
   end
 
-  def symbol_number(name), do: -1 - :erlang.phash2(name, 4_294_967_296)
+  def symbol_number(name), do: hashed(name)
+
+  # Returns `acc` followed by the characters of `name`, each as a digit
+  # from 1 to 37 of a number in base 38, or nil when `name` has a
+  # character that isn't a lowercase letter, a digit or an underscore.
+  # No digit is 0, so names of different lengths give different numbers.
+  # Eleven digits stay under 38^11, which is less than 2^58, and the BEAM
+  # holds an integer under 2^59 without a bignum. Bytes read as base 256
+  # would fit only 7 characters.
+  defp exact(<<c, rest::binary>>, acc) when c >= ?a and c <= ?z,
+    do: exact(rest, acc * 38 + c - ?a + 1)
+
+  defp exact(<<c, rest::binary>>, acc) when c >= ?0 and c <= ?9,
+    do: exact(rest, acc * 38 + c - ?0 + 27)
+
+  defp exact(<<?_, rest::binary>>, acc), do: exact(rest, acc * 38 + 37)
+  defp exact(<<>>, acc), do: acc
+  defp exact(_name, _acc), do: nil
+
+  defp hashed(name), do: -1 - :erlang.phash2(name, 4_294_967_296)
 
   @doc """
   Returns the integer `n`, the result of an operator. Raises `arithmetic`

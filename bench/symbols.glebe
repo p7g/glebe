@@ -8,17 +8,26 @@ fn base(k, m, n) {
   return s
 }
 
-// A comparison with a symbol of at most 7 bytes.
+// A comparison with a symbol whose number is exact (see
+// `Glebe.Ops.symbol_number/1`).
 fn eq(k, m, n) {
   let s = false
   for i in 0..n { s = k == :inc }
   return s
 }
 
-// A comparison with a longer symbol.
+// A comparison with a symbol of 10 characters.
 fn eq_long(k, m, n) {
   let s = false
   for i in 0..n { s = k == :initialize }
+  return s
+}
+
+// A comparison with a symbol of more than 11 characters, whose name is
+// compared when the numbers match.
+fn eq_longer(k, m, n) {
+  let s = false
+  for i in 0..n { s = k == :upgrade_failed }
   return s
 }
 

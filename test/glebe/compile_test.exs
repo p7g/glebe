@@ -1143,6 +1143,36 @@ defmodule Glebe.CompileTest do
     end
   end
 
+  describe "symbols" do
+    test "compare by name, whatever their length" do
+      assert value("return :ok == :ok")
+      assert value("return :upgrade_failed == :upgrade_failed")
+      refute value("return :upgrade_failed == :upgrade_failex")
+      refute value("return :ok == :okay")
+      assert value("let a = :upgrade_failed\nlet b = :upgrade_failed\nreturn a == b")
+      assert value("let a = :ok\nlet b = :no\nreturn a != b")
+      refute value(~s|return :ok == "ok"|)
+    end
+
+    test "two names with the same number are different symbols" do
+      {a, b} = Glebe.TestSymbols.colliding_names()
+
+      assert value("return :#{a} == :#{a}")
+      refute value("return :#{a} == :#{b}")
+      refute value("let a = :#{a}\nlet b = :#{b}\nreturn a == b")
+
+      assert value("let m = {}\nm[:#{a}] = 1\nm[:#{b}] = 2\nreturn m[:#{a}] + 10 * m[:#{b}]") ==
+               21
+    end
+
+    test "are map keys" do
+      source =
+        "let m = {}\nm[:a] = 1\nm[:b] = 2\nm[:a] += 5\nreturn (m[:a], m[:b], Map.get(m, :c))"
+
+      assert value(source) == {6, 2, nil}
+    end
+  end
+
   describe "values crossing to Elixir" do
     test "symbols become existing atoms, or Glebe.Value.Symbol" do
       assert value("return :ok") == :ok

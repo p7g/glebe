@@ -35,6 +35,8 @@ programs = [
   {"k == :inc, an integer", "eq", fn -> [5, nil] end},
   {"k == :initialize, equal", "eq_long", fn -> [sym.(:initialize), nil] end},
   {"k == :initialize, another symbol", "eq_long", fn -> [sym.(:unsubscribe), nil] end},
+  {"k == :upgrade_failed, equal", "eq_longer", fn -> [sym.(:upgrade_failed), nil] end},
+  {"k == :upgrade_failed, another symbol", "eq_longer", fn -> [sym.(:_retry_failed), nil] end},
   {"k == m, equal symbols", "eq_values", fn -> [sym.(:inc), sym.(:inc)] end},
   {"k == m, different symbols", "eq_values", fn -> [sym.(:inc), sym.(:move)] end},
   {"k == 1, equal", "eq_int", fn -> [1, nil] end},

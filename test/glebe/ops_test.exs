@@ -16,6 +16,44 @@ defmodule Glebe.OpsTest do
   defp sym(name), do: Ops.symbol(name)
   defp tup(items), do: Ops.tuple(items)
 
+  describe "a symbol's number" do
+    # Returns every name of `n` characters from `chars`.
+    defp names(_chars, 0), do: [""]
+    defp names(chars, n), do: for(name <- names(chars, n - 1), c <- chars, do: name <> <<c>>)
+
+    test "differs for any two names of lowercase letters, digits and underscores" do
+      chars = [?a, ?b, ?z, ?0, ?1, ?9, ?_]
+      all = Enum.flat_map(0..4, &names(chars, &1))
+      numbers = Enum.map(all, &Ops.symbol_number/1)
+
+      assert Enum.all?(numbers, &(&1 >= 0))
+      assert length(Enum.uniq(numbers)) == length(all)
+    end
+
+    test "is exact up to 11 characters, and stays a small integer" do
+      longest = Ops.symbol_number(String.duplicate("_", 11))
+      assert longest >= 0 and longest < Bitwise.bsl(1, 59)
+
+      assert Ops.symbol_number(String.duplicate("a", 11)) !=
+               Ops.symbol_number(String.duplicate("a", 10))
+
+      assert Ops.symbol_number(String.duplicate("a", 12)) < 0
+    end
+
+    test "is negative for a name with any other character" do
+      for name <- ["Inc", "a-b", "é", "a b", "ok?", <<0>>] do
+        assert Ops.symbol_number(name) < 0
+      end
+    end
+
+    test "symbols whose names share a negative number aren't equal" do
+      {a, b} = Glebe.TestSymbols.colliding_names()
+      assert a != b and Ops.symbol_number(a) == Ops.symbol_number(b)
+      refute Ops.equal?(sym(a), sym(b))
+      assert Ops.equal?(sym(a), sym(a))
+    end
+  end
+
   test "arithmetic on integers keeps integers, except /" do
     assert op(:+, 2, 3) == 5
     assert op(:*, 10 ** 20, 10 ** 20) == 10 ** 40
