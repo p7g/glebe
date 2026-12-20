@@ -11,7 +11,9 @@ defmodule Glebe.Code do
   """
 
   import Glebe.Error, only: [raise_error: 2]
-  alias Glebe.{Ops, Syntax}
+  alias Glebe.{Ops, Syntax, Turn}
+
+  @left Turn.left_key()
 
   defmodule Entry do
     @moduledoc """
@@ -20,11 +22,17 @@ defmodule Glebe.Code do
 
       * `:name` - its name, for messages.
       * `:arity` - the number of parameters.
-      * `:call` - a function from the argument list and a lambda's
-        captures, a tuple value, to the result, which is nil when the
-        body ends without `return`. It charges for the call itself.
+      * `:body` - the closure that runs it, which `Glebe.Compile` builds.
+        It takes what every closure there takes: the fuel count, the
+        arguments in the places of the first locals, and a lambda's
+        captures, a tuple value, as `k`. It charges for the call itself
+        and returns `[value | f]`, the result and the fuel count, with
+        nil as the result when the body ends without `return`. Call it
+        with `Glebe.Code.enter/4`.
+      * `:call` - only in the spike back end `Glebe.Compile.Beam`: a
+        function from the argument list and the captures to the result.
     """
-    defstruct [:name, :arity, :call]
+    defstruct [:name, :arity, :body, :call]
   end
 
   defmodule Module do
@@ -253,8 +261,8 @@ defmodule Glebe.Code do
   end
 
   # A module is stored under an integer made from the start of its hash,
-  # as `{hash, module, calls}`, with `calls` a tuple of each entry's
-  # `call`. Looking a term up by an integer takes about 4 ns, where a
+  # as `{hash, module, bodies}`, with `bodies` a tuple of each entry's
+  # `body`. Looking a term up by an integer takes about 4 ns, where a
   # tuple holding the hash takes about 23 ns, because all of the hash is
   # hashed again. That lookup is most of what a call of a small function
   # costs.
@@ -264,7 +272,7 @@ defmodule Glebe.Code do
   # `{Glebe.Code, hash}` instead, and found there after the integer's
   # entry turns out to hold another hash.
   defp store(key, %Module{hash: hash, entries: entries} = module) do
-    calls = entries |> Tuple.to_list() |> Enum.map(& &1.call) |> List.to_tuple()
+    calls = entries |> Tuple.to_list() |> Enum.map(& &1.body) |> List.to_tuple()
 
     if key != nil and :persistent_term.get(key, nil) == nil do
       :persistent_term.put(key, {hash, module, calls})
@@ -338,9 +346,42 @@ defmodule Glebe.Code do
   @doc "As `call/3`, given `key(hash)` as `key`, which saves working it out."
   def call(key, hash, index, args) do
     case :persistent_term.get(key, nil) do
-      {^hash, _, calls} -> elem(calls, index).(args, {:tup, {}, 0})
-      _ -> invoke(elem(fetch(hash).entries, index), args, {:tup, {}, 0})
+      {^hash, _, bodies} -> run(elem(bodies, index), args, {:tup, {}, 0})
+      _ -> run(body(hash, index), args, {:tup, {}, 0})
     end
+  end
+
+  @doc "Returns the `body` of entry `index` of the module `hash`."
+  def body(hash, index), do: elem(fetch(hash).entries, index).body
+
+  @regs Glebe.Compile.Shape.regs()
+
+  @doc """
+  Calls the entry body `body` with the fuel count `f`, the argument list
+  `args` and `captures`, and returns `[value | f]`, the result and the
+  fuel count after it (see `Glebe.Code.Entry`).
+  """
+  def enter(body, f, args, captures)
+
+  for n <- 0..@regs do
+    args = Macro.generate_arguments(n, __MODULE__)
+    unused = List.duplicate(nil, @regs - n)
+
+    def enter(body, f, unquote(args), captures),
+      do: body.(nil, f, unquote_splicing(args), unquote_splicing(unused), nil, captures)
+  end
+
+  def enter(body, f, args, captures) do
+    {first, rest} = Enum.split(args, @regs)
+    apply(body, [nil, f | first] ++ [rest, captures])
+  end
+
+  # Calls `body` as `enter/4` does, with the fuel count in the process
+  # dictionary before and after, and returns the result.
+  defp run(body, args, captures) do
+    [value | f] = enter(body, :in_dict, args, captures)
+    if is_integer(f), do: :erlang.put(@left, f)
+    value
   end
 
   @doc """
@@ -354,7 +395,7 @@ defmodule Glebe.Code do
       raise_error(:type, "the function takes #{entry.arity} arguments, not #{length(args)}")
     end
 
-    entry.call.(args, captures)
+    run(entry.body, args, captures)
   end
 
   def apply_value({:builtin, module, name}, args) do
@@ -402,5 +443,5 @@ defmodule Glebe.Code do
   Runs `entry` with `args` and a lambda's `captures`, a tuple value, and
   returns its result, or nil when its body ends without `return`.
   """
-  def invoke(%Entry{call: call}, args, captures), do: call.(args, captures)
+  def invoke(%Entry{body: body}, args, captures), do: run(body, args, captures)
 end

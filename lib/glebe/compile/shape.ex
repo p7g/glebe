@@ -93,6 +93,41 @@ defmodule Glebe.Compile.Shape do
   end
 
   @doc """
+  Expands to a call of `body`, the first closure of an entry (see
+  `Glebe.Code.Entry`), with the fuel count `f`, the argument values
+  `args`, a list of at most `regs/0` expressions, and `captures`.
+  """
+  defmacro enter(body, f, args, captures) when is_list(args) do
+    unused = List.duplicate(nil, @regs - length(args))
+
+    quote do
+      unquote(body).(nil, unquote(f), unquote_splicing(args ++ unused), nil, unquote(captures))
+    end
+  end
+
+  @doc """
+  As `go/2`, passing `over` as the tuple of the locals that have no
+  argument of their own.
+  """
+  defmacro begin(next, f, over) do
+    quote do
+      unquote(next).(
+        unquote(value()),
+        unquote(f),
+        unquote_splicing(regs_ast()),
+        unquote(over),
+        unquote(rest())
+      )
+    end
+  end
+
+  @doc "Expands to the tuple of the locals that have no argument of their own."
+  defmacro spilled, do: over()
+
+  @doc "Expands to the list of the locals that have an argument of their own."
+  defmacro reg_values, do: regs_ast()
+
+  @doc """
   Expands to a call of a function defined with `defst/2`. `call` is the
   call with the function's own arguments, and the fuel count `f`, the
   locals and `k` are passed after them.

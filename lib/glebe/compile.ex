@@ -62,8 +62,12 @@ defmodule Glebe.Compile do
   # The largest integer the 64-bit BEAM holds without a bignum.
   @small_max Bitwise.bsl(1, 59) - 1
 
+  @regs Shape.regs()
+
   # What `f` is while the fuel count is in the process dictionary.
   @in_dict :in_dict
+  # The captures of a function that isn't a lambda.
+  @none {:tup, {}, 0}
   # What a function that does an operation only when it has no cost
   # returns when it didn't do it. No Glebe value is this atom.
   @slow :"$glebe_slow"
@@ -117,6 +121,17 @@ defmodule Glebe.Compile do
               var!(f) = pay(other, unquote(cost))
               unquote(body)
           end
+      end
+    end
+  end
+
+  # Expands to the `body` closure of entry `index` of the module `hash`,
+  # found as `Code.call/4` finds it.
+  defmacrop entry_body(key, hash, index) do
+    quote do
+      case :persistent_term.get(unquote(key), nil) do
+        {found, _, bodies} when found == unquote(hash) -> elem(bodies, unquote(index))
+        _ -> Code.body(unquote(hash), unquote(index))
       end
     end
   end
@@ -338,7 +353,9 @@ defmodule Glebe.Compile do
           entry(source, owner, ctx)
         end)
       else
-        Glebe.Compile.Beam.entries(layout, layouts, mode)
+        layout
+        |> Glebe.Compile.Beam.entries(layouts, mode)
+        |> Enum.map(&%{&1 | body: adapt(&1.call)})
       end
 
     imports =
@@ -376,11 +393,7 @@ defmodule Glebe.Compile do
     ctx = declare(params ++ captures, ctx)
 
     # A body that ends without `return` returns nil.
-    finish =
-      st do
-        sync(f)
-        nil
-      end
+    finish = st(do: [nil | f])
 
     code = body(body, finish, ctx)
     # A call costs 1, and pays for the body's first run with it.
@@ -400,7 +413,7 @@ defmodule Glebe.Compile do
       |> Enum.with_index()
       |> Enum.reduce(code, fn {id, i}, next -> load_capture(slots[id], i, next) end)
 
-    %Entry{name: name, arity: length(params), call: start(length(params), spilled, code, cost)}
+    %Entry{name: name, arity: length(params), body: start(length(params), spilled, code, cost)}
   end
 
   defp box_param(slot, next) do
@@ -424,53 +437,36 @@ defmodule Glebe.Compile do
     end
   end
 
-  # Returns the entry's `call` function (see `Glebe.Code.Entry`) for
+  # Returns a `body` closure for an entry of the spike back end, which
+  # has only a function from the argument list and the captures to the
+  # result.
+  defp adapt(call) do
+    st do
+      sync(f)
+      args = Enum.take(reg_values(), :erlang.fun_info(call, :arity) |> elem(1))
+      [call.(args ++ (spilled() || []), k) | @in_dict]
+    end
+  end
+
+  # Returns the entry's `body` closure (see `Glebe.Code.Entry`) for
   # `arity` parameters and `spilled` locals kept in the tuple. It charges
-  # `cost`, then runs `code`. Parameter `i` is in argument `i`, so the
-  # common arities spread the argument list with one match.
-  for n <- 0..Shape.regs() do
-    args = Macro.generate_arguments(n, __MODULE__)
-    unused = List.duplicate(nil, Shape.regs() - n)
+  # `cost`, then runs `code`. Parameter `i` is in argument `i`, where the
+  # caller put it.
+  defp start(arity, spilled, code, cost) when arity <= @regs do
+    over = if spilled > 0, do: :erlang.make_tuple(spilled, nil)
 
-    defp start(unquote(n), spilled, code, cost) do
-      over = if spilled > 0, do: :erlang.make_tuple(spilled, nil)
-
-      fn unquote(args), captures ->
-        code.(
-          nil,
-          enter(cost),
-          unquote_splicing(args),
-          unquote_splicing(unused),
-          over,
-          captures
-        )
-      end
+    st do
+      paying(cost, do: begin(code, f, over))
     end
   end
 
+  # The caller passes the parameters past the last argument as a list, in
+  # the place of the tuple.
   defp start(_arity, spilled, code, cost) do
-    fn args, captures ->
-      {first, rest} = Enum.split(args, Shape.regs())
-      init = rest |> Enum.with_index(1) |> Enum.map(fn {value, i} -> {i, value} end)
+    st do
+      init = spilled() |> Enum.with_index(1) |> Enum.map(fn {value, i} -> {i, value} end)
       over = :erlang.make_tuple(spilled, nil, init)
-      apply(code, [nil, enter(cost) | first] ++ [over, captures])
-    end
-  end
-
-  # Returns the fuel count for a call's first closure, after charging
-  # `cost`. When a call starts, the count is in the process dictionary.
-  @compile {:inline, enter: 1}
-  defp enter(0), do: @in_dict
-
-  defp enter(cost) do
-    left = :erlang.get(@left) - cost
-
-    if left < 0 do
-      :erlang.put(@left, left)
-      Turn.refill()
-      @in_dict
-    else
-      left
+      paying(cost, do: begin(code, f, over))
     end
   end
 
@@ -911,22 +907,12 @@ defmodule Glebe.Compile do
     end
   end
 
-  defp simple({:return, _, nil}, _next, %{try?: false}) do
-    st do
-      sync(f)
-      nil
-    end
-  end
+  # A function returns its value with the fuel count, `[value | f]`, so
+  # the count stays out of the process dictionary across a call.
+  defp simple({:return, _, nil}, _next, %{try?: false}), do: st(do: [nil | f])
 
-  defp simple({:return, _, expr}, _next, %{try?: false} = ctx) do
-    return =
-      st value do
-        sync(f)
-        value
-      end
-
-    expr(expr, return, ctx)
-  end
+  defp simple({:return, _, expr}, _next, %{try?: false} = ctx),
+    do: expr(expr, st(value, do: [value | f]), ctx)
 
   # Inside a `try`, the closures run under the try's closure, which runs
   # `finally` before the function returns. Return what ended the body to
@@ -1252,7 +1238,7 @@ defmodule Glebe.Compile do
       case outcome do
         :ok -> go(next, @in_dict)
         {:thrown, thrown} -> throw(thrown)
-        {:return, value} -> if in_try?, do: outcome, else: value
+        {:return, value} -> if in_try?, do: outcome, else: [value | @in_dict]
         :break -> if in_loop?, do: go(elem(k, 1), @in_dict, elem(k, 2)), else: :break
         :continue -> if in_loop?, do: go(elem(k, 0), @in_dict), else: :continue
       end
@@ -1991,6 +1977,38 @@ defmodule Glebe.Compile do
   # until the call.
   defp call(callee, args, to, ctx) do
     case callee(callee, ctx) do
+      {:entry, key, hash, index} when length(args) <= 2 ->
+        # Put the arguments where the entry's parameters are, and pass
+        # the fuel count in and take it back with the result.
+        case args do
+          [] ->
+            st do
+              [value | f] = enter(entry_body(key, hash, index), f, [], @none)
+              go(to, f, k, value)
+            end
+
+          [x] ->
+            unary operand(x, ctx), ctx do
+              [value | f] = enter(entry_body(key, hash, index), f, [a], @none)
+              go(to, f, k, value)
+            end
+
+          [x, y] ->
+            binary operand(x, ctx), operand(y, ctx), ctx do
+              [value | f] = enter(entry_body(key, hash, index), f, [a, b], @none)
+              go(to, f, k, value)
+            end
+        end
+
+      {:entry, key, hash, index} ->
+        call =
+          st values do
+            [value | f] = Code.enter(entry_body(key, hash, index), f, values, @none)
+            go(to, f, k, value)
+          end
+
+        gather(args, call, ctx)
+
       {:known, fun} ->
         # Build the argument list of one or two arguments in the closure
         # that reads them.
@@ -2021,22 +2039,18 @@ defmodule Glebe.Compile do
     end
   end
 
-  # Returns `{:known, fun}`, with a function from the argument values to
-  # the result, or `:value` for a callee that is an expression.
+  # Returns `{:entry, key, hash, index}` for a function or helper, with
+  # `key` as `Code.key/1` returns it, `{:known, fun}` for a built-in, with
+  # a function from the argument values to the result, or `:value` for a
+  # callee that is an expression.
   defp callee({:fn_ref, _, path, name}, ctx) do
     layout = ctx.layouts[path]
     hash = layout.module.hash
-    key = Code.key(hash)
-    index = layout.functions[name]
-    {:known, fn args -> Code.call(key, hash, index, args) end}
+    {:entry, Code.key(hash), hash, layout.functions[name]}
   end
 
-  defp callee({:helper, _, name}, ctx) do
-    hash = ctx.hash
-    key = Code.key(hash)
-    index = ctx.actor.helpers[name]
-    {:known, fn args -> Code.call(key, hash, index, args) end}
-  end
+  defp callee({:helper, _, name}, ctx),
+    do: {:entry, Code.key(ctx.hash), ctx.hash, ctx.actor.helpers[name]}
 
   defp callee({:builtin, _, module, name}, _ctx),
     do: {:known, fn args -> Glebe.Builtins.Impl.call(module, name, args) end}
