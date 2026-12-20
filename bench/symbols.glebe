@@ -1,0 +1,103 @@
+// Loops that do one operation on a symbol per pass, for
+// bench/symbols.exs. `base` is the same loop with an assignment of a
+// local in its place.
+
+fn base(k, m, n) {
+  let s = 0
+  for i in 0..n { s = i }
+  return s
+}
+
+// A comparison with a symbol of at most 7 bytes.
+fn eq(k, m, n) {
+  let s = false
+  for i in 0..n { s = k == :inc }
+  return s
+}
+
+// A comparison with a longer symbol.
+fn eq_long(k, m, n) {
+  let s = false
+  for i in 0..n { s = k == :initialize }
+  return s
+}
+
+// A comparison of two values that are both symbols.
+fn eq_values(k, m, n) {
+  let s = false
+  for i in 0..n { s = k == m }
+  return s
+}
+
+fn eq_int(k, m, n) {
+  let s = false
+  for i in 0..n { s = k == 1 }
+  return s
+}
+
+fn chain(k, m, n) {
+  let s = 0
+  for i in 0..n {
+    if k == :inc {
+      s = 1
+    } else if k == :move {
+      s = 2
+    } else if k == :print {
+      s = 3
+    } else {
+      s = 4
+    }
+  }
+  return s
+}
+
+fn chain_int(k, m, n) {
+  let s = 0
+  for i in 0..n {
+    if k == 1 {
+      s = 1
+    } else if k == 2 {
+      s = 2
+    } else if k == 3 {
+      s = 3
+    } else {
+      s = 4
+    }
+  }
+  return s
+}
+
+fn map_read(k, m, n) {
+  let s = 0
+  for i in 0..n { s = m[k] }
+  return s
+}
+
+fn map_get(k, m, n) {
+  let s = 0
+  for i in 0..n { s = Map.get(m, k) }
+  return s
+}
+
+fn map_write(k, m, n) {
+  for i in 0..n { m[k] = i }
+  return m[k]
+}
+
+actor Counter {
+  count = 0
+
+  on inc(by) {
+    this.count += by
+    return this.count
+  }
+}
+
+// Calls a handler of another actor `n` times.
+actor Driver {
+  on run(n) {
+    let counter = spawn(Counter)[0]
+    for i in 0..n { call(counter, (:inc, 1)) }
+    return call(counter, (:inc, 0))
+  }
+}
