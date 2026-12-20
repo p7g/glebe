@@ -113,6 +113,7 @@ defmodule Glebe.BuiltinsTest do
     "revocable" => [1],
     "narrow" => [2],
     "describe" => [1],
+    "docs" => [1],
     "bindings" => [0],
     "eval" => [2],
     "exit" => [0],
@@ -151,7 +152,7 @@ defmodule Glebe.BuiltinsTest do
 
   test "every module and function has a doc" do
     for module <- [nil | Map.keys(@modules)] do
-      {doc, functions} = Builtins.declarations(module)
+      {_path, doc, functions} = Builtins.declarations(module)
       assert String.trim(doc) != "", inspect(module)
 
       for {name, _params, _arities, doc} <- functions do
@@ -160,8 +161,8 @@ defmodule Glebe.BuiltinsTest do
     end
   end
 
-  test "source renders a module's declarations as Glebe-shaped text" do
-    source = Builtins.source("glebe/builtins/map")
+  test "docs renders a path's declarations as Glebe-shaped text" do
+    source = Builtins.docs("glebe/map")
     assert source =~ ~r/\A\/\/ The built-in module Map\. /
     assert source =~ "\n// A map holds values under keys"
 
@@ -174,8 +175,14 @@ defmodule Glebe.BuiltinsTest do
       assert String.starts_with?(line, "//") or line =~ ~r/\Afn [a-z_]+\([a-z_?, ]*\)\z/, line
     end
 
-    assert Builtins.source("glebe/builtins") =~ "\nfn call(ref, msg, seconds?)\n"
-    assert Builtins.source("glebe/builtins/Map") == nil
-    assert Builtins.source("glebe/map") == nil
+    assert Builtins.docs("glebe") =~ "\nfn call(ref, msg, seconds?)\n"
+    assert Builtins.docs("glebe/Map") == nil
+    assert Builtins.docs("glebe/builtins/map") == nil
+  end
+
+  test "every group of built-ins declares a path of its own" do
+    paths = for module <- [nil | Map.keys(@modules)], do: elem(Builtins.declarations(module), 0)
+    assert Enum.sort(paths) == Builtins.paths()
+    assert "glebe" in paths and "glebe/bytes" in paths
   end
 end

@@ -185,6 +185,20 @@ defmodule Glebe.Builtins.Impl do
   defp global("send", [ref, msg, on_error]), do: Actors.send(ref, msg, on_error)
   defp global("exit", []), do: Actors.exit()
   defp global("describe", [v]), do: Actors.describe(v)
+
+  defp global("docs", [path]) when is_binary(path) do
+    case Glebe.Docs.docs(path) do
+      nil ->
+        nil
+
+      text ->
+        Cost.charge("docs", byte_size(text))
+        text
+    end
+  end
+
+  defp global("docs", [other]),
+    do: raise_error(:type, "docs takes a module path, a string, not #{Ops.describe(other, Turn.heap())}")
   defp global("eval", [source, bindings]), do: Glebe.Eval.run(source, bindings)
   defp global("bindings", [pairs]), do: Actors.bindings(pairs)
 

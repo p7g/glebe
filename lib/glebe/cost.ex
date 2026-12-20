@@ -16,7 +16,7 @@ defmodule Glebe.Cost do
 
   alias Glebe.Turn
 
-  @version 10
+  @version 11
 
   # Version 3 re-measures version 2's prices after the interpreter's calls
   # to functions passed to built-ins got faster. Version 4 adds measured
@@ -39,7 +39,8 @@ defmodule Glebe.Cost do
   # unit of fuel there, so a unit of fuel never buys much more time in a
   # built-in than in interpreted code. Version 10 adds "eval literal", the
   # price of "+" for the bytes inside a string literal of eval's source,
-  # and leaves the others as they were.
+  # and leaves the others as they were. Version 11 adds "docs" at the
+  # copy rate of "eval literal", and leaves the others as they were.
   #
   # Each price is the upper median of four runs' time per unit: the slower
   # of the two middle runs, which ignores one run slowed by other work on
@@ -184,7 +185,10 @@ defmodule Glebe.Cost do
     # Per value of the description built: each string, nil, list and map.
     "describe" => 7110,
     # Per name in scope. Each builds a small map, which is most of it.
-    "bindings" => 51_980
+    "bindings" => 51_980,
+    # Per byte of the text returned. The docs are rendered once and
+    # kept, so a call copies a string, priced as "eval literal" is.
+    "docs" => 100
   }
 
   @compare_fuel div(Map.fetch!(@prices, "compare") + 999, 1000)

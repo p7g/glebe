@@ -112,27 +112,11 @@ defmodule Glebe.RegistryTest do
     assert {:error, %{"kind" => "type"}} = Runtime.call(c.rt, c.registry, {:source, 3})
   end
 
-  test "source returns a standard library module's text", c do
-    assert {:ok, source} = Runtime.call(c.rt, c.registry, {:source, "glebe/http"})
-    assert source == Glebe.Library.sources()["glebe/http"]
-    assert source =~ "///"
-  end
-
-  test "source returns the built-ins' doc comments, which can't be imported", c do
-    assert {:ok, bytes} = Runtime.call(c.rt, c.registry, {:source, "glebe/builtins/bytes"})
-    assert bytes == Glebe.Builtins.source("glebe/builtins/bytes")
-    assert bytes =~ ~r/^\/\/ The built-in module Bytes\./
-
-    assert bytes =~
-             ~r/^\/\/\/ Returns the position of the first `part`.*\n(\/\/\/.*\n)*fn index_of\(b, part, from\?\)\n/m
-
-    assert {:ok, globals} = Runtime.call(c.rt, c.registry, {:source, "glebe/builtins"})
-    assert globals =~ "\nfn spawn(definition, limits?)\n"
-    assert globals =~ "glebe/builtins/url"
-    assert {:ok, nil} = Runtime.call(c.rt, c.registry, {:source, "glebe/builtins/nope"})
-
-    assert {:error, %{"kind" => "eval"}} =
-             Runtime.call(c.rt, c.agent, {:eval_import, ~s|import "glebe/builtins/bytes"\n1|})
+  test "source returns nil for library, built-in and native paths, which aren't registered",
+       c do
+    for path <- ["glebe/http", "glebe/bytes", "glebe", "glebe/registry", "glebe/builtins"] do
+      assert {:ok, nil} = Runtime.call(c.rt, c.registry, {:source, path}), path
+    end
   end
 
   test "a load through the code reference moves no names", c do

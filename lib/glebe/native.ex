@@ -24,6 +24,12 @@ defmodule Glebe.Native do
 
       {:ok, mailer} = Glebe.Native.start(rt, MyApp.Mailer, smtp: smtp_config)
 
+  A native actor that guest code reaches declares itself with
+  `use Glebe.Native` (see `__using__/1`): a module path, a doc, and each
+  handler as a signature with its doc. `describe(ref)` and `docs(path)`
+  return what it declares, and `Glebe.Docs` lists the declared paths,
+  which no Glebe module can take.
+
   A native actor handles one message at a time, like a guest actor. Its
   state is ordinary Elixir state, with no fuel, memory limit or turn
   rollback: its code is the host's, which the runtime trusts. It lives
@@ -91,12 +97,17 @@ defmodule Glebe.Native do
               {:noreply, term()} | {:stop, term()}
 
   @doc """
-  Returns what `describe` returns for this actor: a map with the string
-  keys `"name"`, `"doc"` and `"handlers"`, a list of maps with `"name"`,
-  `"params"` and `"doc"`, as `Glebe.Describe` lays out. Missing keys get
-  defaults. Without it, `describe` gives the module's last name and no
-  handlers. It runs in the process that calls `describe`, not in the
-  actor's.
+  Returns the actor's declaration, which `use Glebe.Native` defines from
+  its options. Without it, `docs` documents nothing for the actor.
+  """
+  @callback declaration() :: declaration()
+
+  @doc """
+  Returns what `describe` returns for this actor, as `Glebe.Describe`
+  lays it out. `use Glebe.Native` defines it from the declaration. A
+  module without a declaration may define it by hand; without either,
+  `describe` gives the module's last name and no handlers. It runs in
+  the process that calls `describe`, not in the actor's.
   """
   @callback describe() :: map()
 
@@ -113,24 +124,178 @@ defmodule Glebe.Native do
   """
   @callback references(state :: term()) :: term()
 
-  @optional_callbacks handle_info: 2, describe: 0, references: 1
+  @optional_callbacks handle_info: 2, declaration: 0, describe: 0, references: 1
+
+  @typedoc """
+  What a native actor declares about itself for guest code: the module
+  path it is documented at, its name, its doc, and each handler as
+  `{name, params, arities, doc}`, as `Glebe.Declaration.parse/1` returns
+  it, in the order declared.
+  """
+  @type declaration :: %{
+          path: String.t(),
+          name: String.t(),
+          doc: String.t(),
+          handlers: [{String.t(), [String.t()], [non_neg_integer()], String.t()}]
+        }
+
+  @doc """
+  Makes the calling module a native actor that declares its interface.
+  Sets `@behaviour Glebe.Native`, defines `declaration/0` from the
+  options and `describe/0` from the declaration, and appends the doc and the handlers to the module's
+  `@moduledoc`, so the Elixir docs and the guest's docs come from one
+  declaration. The `@moduledoc` itself says what the host needs: how to
+  start the actor and its options.
+
+      use Glebe.Native,
+        path: "glebe/clock",
+        doc: "Tells the time and sends messages later.",
+        handlers: [
+          {"now()", "Returns the seconds since the Unix epoch, as a float."},
+          {"after(seconds, target, msg, on_error)", "Sends `msg` to `target` ..."}
+        ]
+
+  Options:
+
+    * `:path` - the module path the actor is documented at, such as
+      `"glebe/clock"`: segments of lowercase letters, digits and
+      underscores, separated by `/`. Several actors may share a path,
+      and a standard library module may sit at it too. No Glebe module
+      can take it. Required.
+    * `:doc` - what the actor is for and what its handlers share.
+      Required.
+    * `:handlers` - each message the actor takes, as `{signature, doc}`,
+      where the signature is the handler's name and parameters, such as
+      `"keys(prefix?)"` (see `Glebe.Declaration`). A doc starts with a
+      verb and says what the handler returns and raises. Required.
+    * `:name` - the name `describe` gives the actor. The module's last
+      name by default.
+
+  A host whose own native actors guest code should find by path lists
+  them in the `:native_actors` setting of the `:glebe` application (see
+  `Glebe.Docs`).
+  """
+  defmacro __using__(opts) do
+    quote do
+      @behaviour Glebe.Native
+      @glebe_declaration Glebe.Native.declare(__MODULE__, unquote(opts))
+      @before_compile Glebe.Native
+
+      @impl Glebe.Native
+      def declaration, do: @glebe_declaration
+
+      @impl Glebe.Native
+      def describe, do: Glebe.Native.description(__MODULE__)
+    end
+  end
 
   @doc false
-  # Returns `module`'s description, with defaults for what it leaves out.
-  def description(module) do
-    own = if function_exported?(module, :describe, 0), do: module.describe(), else: %{}
+  defmacro __before_compile__(env) do
+    declaration = Module.get_attribute(env.module, :glebe_declaration)
 
-    handlers =
-      for handler <- Map.get(own, "handlers", []),
-          not String.starts_with?(handler["name"], "_"),
-          do: Map.merge(%{"params" => [], "doc" => nil}, handler)
+    case Module.get_attribute(env.module, :moduledoc) do
+      {line, text} when is_binary(text) ->
+        Module.put_attribute(env.module, :moduledoc, {line, text <> moduledoc(declaration)})
+
+      _ ->
+        :ok
+    end
+
+    nil
+  end
+
+  @doc false
+  # Returns the declaration `use Glebe.Native` makes for `module` from
+  # `opts`. Raises `ArgumentError` at compile time for a missing or
+  # malformed option.
+  def declare(module, opts) do
+    path = Keyword.get(opts, :path)
+    doc = Keyword.get(opts, :doc)
+
+    unless is_binary(path) and Regex.match?(~r{\A[a-z][a-z0-9_]*(/[a-z][a-z0-9_]*)*\z}, path),
+      do: raise(ArgumentError, "#{inspect(module)}: :path must be a module path, not #{inspect(path)}")
+
+    unless is_binary(doc) and String.trim(doc) != "",
+      do: raise(ArgumentError, "#{inspect(module)}: :doc must be a string that isn't empty")
 
     %{
-      "name" => Map.get(own, "name", module |> Module.split() |> List.last()),
-      "module" => inspect(module),
-      "doc" => Map.get(own, "doc"),
-      "handlers" => handlers
+      path: path,
+      name: Keyword.get_lazy(opts, :name, fn -> module |> Module.split() |> List.last() end),
+      doc: String.trim_trailing(doc),
+      handlers: Glebe.Declaration.parse_all(Keyword.fetch!(opts, :handlers))
     }
+  end
+
+  # Returns the moduledoc section that lists the handlers of `declaration`.
+  defp moduledoc(declaration) do
+    handlers =
+      for {name, _params, _arities, doc} = handler <- declaration.handlers,
+          not String.starts_with?(name, "_") do
+        "  * `#{message(handler)}` - " <> String.replace(doc, "\n", "\n    ")
+      end
+      |> Enum.join("\n")
+
+    """
+
+    ## Messages
+
+    Guest code reads what follows with `docs("#{declaration.path}")`.
+
+    #{declaration.doc}
+
+    #{declaration.name} takes:
+
+    #{handlers}
+    """
+  end
+
+  @doc false
+  # Returns the message a handler takes, as Glebe writes it, such as
+  # `(:keys, prefix?)` or `(:now,)`.
+  def message({name, [], _arities, _doc}), do: "(:#{name},)"
+  def message({name, params, _arities, _doc}), do: "(:#{name}, #{Enum.join(params, ", ")})"
+
+  @doc false
+  # Returns `module`'s declaration, or nil when it declares none.
+  def declaration(module) do
+    Code.ensure_loaded(module)
+    if function_exported?(module, :declaration, 0), do: module.declaration()
+  end
+
+  @doc false
+  # Returns `module`'s description, as `Glebe.Describe` lays it out:
+  # from its declaration, or else from a `describe/0` written by hand,
+  # with defaults for what that leaves out.
+  def description(module) do
+    case declaration(module) do
+      nil ->
+        own = if function_exported?(module, :describe, 0), do: module.describe(), else: %{}
+
+        %{
+          "name" => Map.get(own, "name", module |> Module.split() |> List.last()),
+          "module" => Map.get(own, "module"),
+          "doc" => Map.get(own, "doc"),
+          "handlers" =>
+            for(
+              handler <- Map.get(own, "handlers", []),
+              not String.starts_with?(handler["name"], "_"),
+              do: Map.merge(%{"params" => [], "doc" => nil}, handler)
+            )
+        }
+
+      d ->
+        %{
+          "name" => d.name,
+          "module" => d.path,
+          "doc" => d.doc,
+          "handlers" =>
+            for(
+              {name, params, _arities, doc} <- d.handlers,
+              not String.starts_with?(name, "_"),
+              do: %{"name" => name, "params" => params, "doc" => doc}
+            )
+        }
+    end
   end
 
   @doc """

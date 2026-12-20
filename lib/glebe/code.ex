@@ -156,15 +156,21 @@ defmodule Glebe.Code do
     key =
       :crypto.hash(:sha256, :erlang.term_to_binary({sources, registry, opts}, [:deterministic]))
 
-    case cached(key) do
-      {:ok, modules, moved} ->
-        {:ok, modules, moved}
-
-      :miss ->
-        with {:ok, modules, moved} <- build(sources, registry, opts) do
-          remember(key, modules, moved)
+    # Check the paths before the cache: the documented paths depend on
+    # the host's settings too, which can change between two loads.
+    with [] <- Glebe.Check.reserved(Map.keys(sources)) do
+      case cached(key) do
+        {:ok, modules, moved} ->
           {:ok, modules, moved}
-        end
+
+        :miss ->
+          with {:ok, modules, moved} <- build(sources, registry, opts) do
+            remember(key, modules, moved)
+            {:ok, modules, moved}
+          end
+      end
+    else
+      errors -> {:error, errors}
     end
   end
 
@@ -199,27 +205,21 @@ defmodule Glebe.Code do
   end
 
   defp build(sources, registry, opts) do
-    case Glebe.Check.reserved(Map.keys(sources)) do
-      [] ->
-        parsed = Map.new(sources, fn {path, text} -> {path, Syntax.parse_documented(text)} end)
-        {rebuilt, kept} = needed(parsed, registry)
-        added = Map.new(rebuilt ++ kept, &{&1, fetch(registry[&1]).source})
-        all = Map.merge(added, sources)
+    parsed = Map.new(sources, fn {path, text} -> {path, Syntax.parse_documented(text)} end)
+    {rebuilt, kept} = needed(parsed, registry)
+    added = Map.new(rebuilt ++ kept, &{&1, fetch(registry[&1]).source})
+    all = Map.merge(added, sources)
 
-        parsed =
-          Map.merge(
-            Map.new(added, fn {p, text} -> {p, Syntax.parse_documented(text)} end),
-            parsed
-          )
+    parsed =
+      Map.merge(
+        Map.new(added, fn {p, text} -> {p, Syntax.parse_documented(text)} end),
+        parsed
+      )
 
-        with {:ok, checked} <- Glebe.Check.run_parsed(parsed),
-             do:
-               {:ok, Glebe.with_sources(Glebe.Compile.run(checked, opts), all),
-                Map.keys(sources) ++ rebuilt}
-
-      errors ->
-        {:error, errors}
-    end
+    with {:ok, checked} <- Glebe.Check.run_parsed(parsed),
+         do:
+           {:ok, Glebe.with_sources(Glebe.Compile.run(checked, opts), all),
+            Map.keys(sources) ++ rebuilt}
   end
 
   # Returns the options every load passes to `Glebe.Compile.run/2`, from

@@ -5,79 +5,24 @@ defmodule Glebe.Socket do
 
       {:ok, net} = Glebe.Socket.start(rt)
 
-  Guest code sends it these messages, or calls the functions of the
-  library module `glebe/socket`, which send them:
-
-    * `(:connect, host, port, target, opts)` - connects to `port` on
-      `host` and returns a reference to the connection (see Connections).
-      The bytes that arrive are sent to the reference `target`, whose
-      actor owns the connection. `opts` is a map, which may be empty:
-        * `"tls"` - true to speak TLS (see TLS). False by default.
-        * `"timeout"` - seconds for resolving, connecting and the TLS
-          handshake together. 10 by default, at most the host's
-          `:max_connect_timeout`.
-        * `"read_size"` - the most bytes one `(:socket_data, ...)` message
-          carries, from 1 to the host's `:max_read`. 65,536 by default.
-      A key outside these raises `type`.
-    * `(:scope, host, port)` - returns a reference to the same actor that
-      connects only to `host`, and only to `port` unless `port` is nil.
-      A scoped reference can only be scoped within its own scope. Nothing
-      widens a scope.
-
-  `connect` must be called, not sent, since its reply is the connection.
-
   ## Addresses
 
-  Every connection passes two checks:
+  The address policy is the host's option `:addresses` (see
+  `Glebe.HTTP.Address`). The host resolves once, and the connection goes
+  only to an address that passed, so a name can't resolve to one
+  address for the check and another for the connection.
 
-    * The host and port must be within the reference's scope. A reference
-      from `start/2` allows every host and port.
-    * The host resolves once, and each address must be one the host's
-      `:addresses` policy allows (see `Glebe.HTTP.Address`). By default
-      that is the public internet: no loopback, private, link-local or
-      reserved address, IPv4 or IPv6. The connection goes only to an
-      address that passed, so a name that resolves to a private address
-      is refused, and a name can't resolve to one address for the check
-      and another for the connection.
-
-  These are the HTTP native's rules, and `Glebe.Net` applies them for
-  both.
+  These are `Glebe.HTTP`'s rules, and `Glebe.Net` applies them for both.
 
   ## Connections
 
-  A connection reference takes these messages:
-
-    * `(:write, data)` - writes `data`, a string, bytes, or a list of
-      strings and bytes written one after another, and returns nil once
-      the bytes are handed to the operating system. At most the host's
-      `:max_write` bytes at once. A list saves joining the parts first.
-    * `(:next,)` - asks for the next bytes, and returns nil at once. They
-      arrive at the owner as `(:socket_data, conn, bytes)`, where `conn`
-      is the connection's reference, with at most `"read_size"` bytes.
-      Nothing more arrives until the owner asks again, so a slow owner
-      is never flooded: the connection reads ahead at most `"read_size"`
-      bytes, and the server's writes wait in the network. When the server
-      has closed the connection and every byte has been delivered, the
-      request brings `(:socket_closed, conn, reason)` instead: `reason` is
-      `"closed"` for an orderly close and `"error"` for a failed
-      connection.
-    * `(:close,)` - closes the connection and returns nil. Nothing more
-      arrives at the owner.
-
-  `write` and `next` must be called, not sent, since they charge the
-  calling turn (see Fuel). A connection ends after `close`, after it
-  delivers `(:socket_closed, ...)`, when a write fails, and when its owner
-  ends. A message to an ended connection raises `stopped`.
-
-  The owner gets its messages as if it had sent them to itself. An error
-  in its handler goes to the runtime's `on_error`.
+  Each connection is a native actor of its own, `Glebe.Socket.Connection`,
+  so a write that waits on a slow server delays only that connection.
 
   ## TLS
 
-  With `"tls"` true, the connection runs a TLS 1.2 or 1.3 handshake. The
-  server's chain must lead to one of the host's `:cacerts`, the system's
-  by default, and its certificate must name `host`, as HTTPS checks it. A
-  failed check fails the connect with reason `"tls"`.
+  The server's chain must lead to one of the host's `:cacerts`, the
+  system's by default.
 
   ## Fuel
 
@@ -85,19 +30,49 @@ defmodule Glebe.Socket do
   from `Glebe.Cost`. `next` charges the same price per byte of the
   `(:socket_data, ...)` messages delivered since the previous `next`, so
   the turn that handles a chunk and asks for more pays for it.
-
-  ## Errors
-
-  A connection that fails raises an error of kind `socket` with the
-  extra field `"reason"`: `"forbidden"` (outside the scope or the address
-  policy), `"resolve"`, `"connect"`, `"tls"`, `"timeout"` and `"busy"`
-  (the host's `:max_connections` are open) for `connect`, and `"closed"`,
-  `"stall"` (the server stopped reading for the host's `:send_timeout`)
-  and `"too_large"` for `write`. Arguments of the wrong form raise
-  `type`.
   """
 
-  @behaviour Glebe.Native
+  use Glebe.Native,
+    path: "glebe/socket",
+    doc: """
+    Opens TCP connections, optionally over TLS, to the hosts and ports
+    its scope allows. The library module glebe/socket wraps these
+    messages and those of the connections, the native actor Connection.
+
+    Every connection goes only to a host and port within the
+    reference's scope, and only to an address the host's policy allows:
+    by default the public internet, with no loopback or private
+    address. With "tls" true, the server's certificate must lead to a
+    trusted authority and name `host`, as HTTPS checks it.
+
+    A connection that fails raises an error of kind `socket` whose
+    "reason" is "forbidden" (outside the scope or the address policy),
+    "resolve", "connect", "tls", "timeout" or "busy" (too many
+    connections open) for `connect`, and "closed", "stall" (the server
+    stopped reading) or "too_large" for a write. Arguments of the wrong
+    form raise `type`.
+    """,
+    handlers: [
+      {"connect(host, port, target, opts)",
+       """
+       Connects to `port` on `host` and returns a reference to the
+       connection, a Connection. The bytes that arrive go to the
+       reference `target`, whose actor owns the connection. `opts` is a
+       map, which may be empty, with any of "tls", true to speak TLS 1.2
+       or 1.3 (false by default); "timeout", the seconds for resolving,
+       connecting and the handshake together (10 by default, at most the
+       host's maximum); and "read_size", the most bytes one
+       `(:socket_data, ...)` message carries (65,536 by default). Must be
+       called, not sent, since its reply is the connection.
+       """},
+      {"scope(host, port)",
+       """
+       Returns a reference to the same actor that connects only to
+       `host`, and only to `port` unless `port` is nil. A scoped
+       reference can only be scoped within its own scope: nothing widens
+       a scope.
+       """}
+    ]
 
   alias Glebe.{Native, Ref, Runtime}
   alias Glebe.HTTP.Address
@@ -185,33 +160,6 @@ defmodule Glebe.Socket do
 
   @impl Native
   def references(state), do: Map.values(state.pending)
-
-  @impl Native
-  def describe do
-    %{
-      "name" => "Socket",
-      "doc" =>
-        "Opens TCP and TLS connections to the hosts and ports its scope allows. " <>
-          "The module glebe/socket wraps these messages.",
-      "handlers" => [
-        %{
-          "name" => "connect",
-          "params" => ["host", "port", "target", "opts"],
-          "doc" =>
-            "Connects to `port` on `host` and returns the connection's reference. Bytes " <>
-              "arrive at `target` as (:socket_data, conn, bytes) after each (:next,). `opts` " <>
-              "may give \"tls\", \"timeout\" and \"read_size\"."
-        },
-        %{
-          "name" => "scope",
-          "params" => ["host", "port"],
-          "doc" =>
-            "Returns a reference to this actor that connects only to `host`, and only to " <>
-              "`port` unless it is nil."
-        }
-      ]
-    }
-  end
 
   @impl Native
   def handle_message({:connect, host, port, target, opts}, from, state) do

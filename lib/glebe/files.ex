@@ -4,58 +4,77 @@ defmodule Glebe.Files do
 
       {:ok, files} = Glebe.Files.start(rt, dir: "data/log")
 
-  Guest code sends it these messages, or calls the functions of the
-  library module `glebe/files`, which send them:
-
-    * `(:append, name, data)` - adds `data`, a string or bytes, to the
-      end of the file `name`, creating it if it doesn't exist, and
-      returns the byte offset at which `data` begins.
-    * `(:read, name, offset, count)` - returns `(text, next)`: at most
-      `count` bytes of the file from byte `offset`, cut back to whole
-      UTF-8 characters, and the offset just after them. `text` is `""`
-      at or past the end. `count` is an integer from 4 to the host's
-      `:max_read`, so a read always takes at least one character.
-    * `(:read_bytes, name, offset, count)` - returns `(bytes, next)`: at
-      most `count` bytes of the file from byte `offset`, as a bytes
-      value whatever they hold, and the offset just after them. `count`
-      is an integer from 1 to the host's `:max_read`.
-    * `(:size, name)` - returns the file's size in bytes.
-    * `(:write, name, data)` - replaces the file's contents with `data`,
-      a string or bytes, atomically: a reader sees the old contents or
-      the new. Returns nil.
-    * `(:delete, name)` - removes the file. Returns nil.
-    * `(:append_only,)` - returns a reference to the same directory that
-      takes only `:append`, `:read`, `:read_bytes`, `:size`,
-      `:append_only` and `:only`, so it can't change what is already
-      written.
-    * `(:only, name)` - returns a reference to the same directory that
-      reaches only the file `name`, with the same messages as the
-      reference it came from. A reference that reaches one file can
-      only make another to that same file.
-
-  A file that doesn't exist has size 0 and reads as `""`. Deleting one
-  does nothing.
-
-  A name is one path segment: 1 to 255 bytes, with no `/`, `\\`, NUL or
-  other control character, and not starting with `.`, which also rules
-  out `.` and `..`. A name that is a symbolic link or anything but a
-  regular file is refused, so a name can't reach outside the directory.
   The host's own processes could still swap a file for a link between
   the check and the open; guest code can't make links.
-
-  A read that starts inside a character raises `bad_value`, since its
-  bytes aren't text. Offsets from `:append` and from a read's `next`
-  never do.
-
-  Errors: a malformed argument raises `type`; a refused name, a name a
-  reference doesn't reach, or a failure of the file system, raises
-  `file_failed` with the name and the system's reason.
 
   `:append` and `:write` wait until the data is on disk (`fsync`)
   before they reply, unless the host passes `sync: false`.
   """
 
-  @behaviour Glebe.Native
+  use Glebe.Native,
+    path: "glebe/files",
+    doc: """
+    Keeps files in one directory. The library module glebe/files wraps
+    these messages. A file that doesn't exist has size 0 and reads as
+    "", and deleting one does nothing.
+
+    A name is one path segment: 1 to 255 bytes, with no `/`, `\\`, NUL
+    or other control character, and not starting with `.`. A name that
+    is a symbolic link or anything but a regular file is refused, so a
+    name can't reach outside the directory.
+
+    Offsets count bytes. A read that starts inside a character raises
+    `bad_value`, since its bytes aren't text; offsets from `append` and
+    from a read's `next` never do. A malformed argument raises `type`; a
+    refused name, a name the reference doesn't reach, or a failure of
+    the file system raises `file_failed` with the name and the system's
+    reason. `append` and `write` reply once the data is on disk, unless
+    the host turned that off.
+    """,
+    handlers: [
+      {"append(name, data)",
+       """
+       Adds `data`, a string or bytes, to the end of the file `name`,
+       creating it if it doesn't exist, and returns the byte offset at
+       which `data` begins.
+       """},
+      {"read(name, offset, count)",
+       """
+       Returns `(text, next)`: at most `count` bytes of the file from
+       byte `offset`, cut back to whole UTF-8 characters, and the offset
+       just after them. `text` is "" at or past the end. `count` is an
+       integer from 4 to the host's largest read (1 MiB by default), so
+       a read always takes at least one character.
+       """},
+      {"read_bytes(name, offset, count)",
+       """
+       Returns `(bytes, next)`: at most `count` bytes of the file from
+       byte `offset`, as a bytes value whatever they hold, and the
+       offset just after them. `count` is an integer from 1 to the
+       host's largest read.
+       """},
+      {"size(name)", "Returns the file's size in bytes."},
+      {"write(name, data)",
+       """
+       Replaces the file's contents with `data`, a string or bytes,
+       atomically: a reader sees the old contents or the new. Returns
+       nil.
+       """},
+      {"delete(name)", "Removes the file. Returns nil."},
+      {"append_only()",
+       """
+       Returns a reference to the same directory that takes only
+       `append`, `read`, `read_bytes`, `size`, `append_only` and `only`,
+       so it can't change what is already written.
+       """},
+      {"only(name)",
+       """
+       Returns a reference to the same directory that reaches only the
+       file `name`, with the same messages as the reference it came
+       from. A reference that reaches one file can only make another to
+       that same file.
+       """}
+    ]
 
   alias Glebe.Native
 
@@ -90,60 +109,6 @@ defmodule Glebe.Files do
   # A files actor holds no guest values.
   @impl Native
   def references(_state), do: nil
-
-  @impl Native
-  def describe do
-    %{
-      "name" => "Files",
-      "doc" => "Keeps files in one directory. The module glebe/files wraps these messages.",
-      "handlers" => [
-        %{
-          "name" => "append",
-          "params" => ["name", "data"],
-          "doc" =>
-            "Adds `data`, a string or bytes, to the end of the file `name` and returns the byte offset where it begins."
-        },
-        %{
-          "name" => "read",
-          "params" => ["name", "offset", "count"],
-          "doc" =>
-            "Returns (text, next): at most `count` bytes from `offset`, in whole characters, and the offset after them."
-        },
-        %{
-          "name" => "read_bytes",
-          "params" => ["name", "offset", "count"],
-          "doc" =>
-            "Returns (bytes, next): at most `count` bytes from `offset` as a bytes value, and the offset after them."
-        },
-        %{
-          "name" => "size",
-          "params" => ["name"],
-          "doc" => "Returns the file's size in bytes, 0 if it doesn't exist."
-        },
-        %{
-          "name" => "write",
-          "params" => ["name", "data"],
-          "doc" =>
-            "Replaces the file's contents with `data`, a string or bytes. Not on an append-only reference."
-        },
-        %{
-          "name" => "delete",
-          "params" => ["name"],
-          "doc" => "Removes the file. Not on an append-only reference."
-        },
-        %{
-          "name" => "append_only",
-          "params" => [],
-          "doc" => "Returns a reference to this directory that only appends, reads and sizes."
-        },
-        %{
-          "name" => "only",
-          "params" => ["name"],
-          "doc" => "Returns a reference to this directory that reaches only the file `name`."
-        }
-      ]
-    }
-  end
 
   @impl Native
   def handle_message(message, from, state) do

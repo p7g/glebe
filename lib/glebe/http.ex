@@ -8,74 +8,12 @@ defmodule Glebe.HTTP do
           credentials: %{"https://api.example.com" => %{"x-api-key" => key}}
         )
 
-  Guest code sends it these messages, or calls the functions of the
-  library module `glebe/http`, which send them:
-
-    * `(:request, req)` - sends the request `req` and returns
-      `(status, headers, body)`: the status as an integer, the headers as
-      a list of `(name, value)` tuples in the order they arrived, names
-      lowercase, and the body as a string, or as bytes when the request
-      says `"bytes": true`.
-    * `(:scope, origin)` - returns a reference to the same actor that
-      reaches only `origin`, such as `"https://api.example.com"`. A
-      reference already scoped can only be scoped to its own origin.
-      Nothing widens a scope.
-
-  ## Requests
-
-  A request is a map with string keys:
-
-    * `"url"` - required, an `http` or `https` URL. User information
-      (`https://user:pw@host/`) and a `%` in the host are refused, and the
-      fragment is never sent.
-    * `"limit"` - required, the most bytes of response body to accept, an
-      integer from 0 to the host's `:max_body`. A longer body fails the
-      request.
-    * `"method"` - `"GET"` (the default), `"HEAD"`, `"POST"`, `"PUT"`,
-      `"PATCH"`, `"DELETE"` or `"OPTIONS"`.
-    * `"headers"` - a map from field name to value: a string, a secret
-      (see `Glebe.Secrets`), or a list of strings and secrets, which the
-      client joins, such as `["Bearer ", token]`. The client writes
-      `Host`, `Content-Length` and `Connection` itself, and refuses
-      those, `Transfer-Encoding` and the other fields that frame a
-      message or are hop-by-hop. A name must be a token, and a value
-      can't hold CR, LF, NUL or another control character other than tab,
-      or begin or end with a space or tab.
-    * `"body"` - a string, bytes, or nil (the default). GET and HEAD have
-      none.
-    * `"deadline"` - seconds for the whole exchange: resolving,
-      connecting, the TLS handshake, sending, reading the response and
-      every redirect. 30 by default, at most the host's `:max_deadline`.
-    * `"redirects"` - how many redirects to follow, from 0 (the default)
-      to 10. A redirect not followed comes back as the response.
-    * `"bytes"` - true to get the response body as bytes, whatever they
-      hold, instead of a string. False by default, and then a body that
-      isn't UTF-8 fails the request with reason `"not_text"`.
-
-  A key outside these raises `type`, so a misspelled field never passes
-  silently. So does a value of the wrong form. A message about a refused
-  header names the header but never quotes its value.
-
   ## Scope
 
-  Where a reference may send requests is its authority. Every request,
-  and every redirect it follows, passes two checks:
-
-    * The origin, scheme, host and port, must be one the reference's
-      scope allows. A reference from `start/2` allows every origin; one
-      from `(:scope, origin)` allows that origin only.
-    * The host resolves once, and each address must be one the host's
-      `:addresses` policy allows (see `Glebe.HTTP.Address`). By default
-      that is the public internet: no loopback, private, link-local or
-      reserved address, IPv4 or IPv6. The client connects only to the
-      addresses that passed, so a name can't resolve to one address for
-      the check and another for the connection.
-
-  A redirect from `https` to `http` is refused, and so is one whose
-  target holds user information. A redirect to another origin drops
-  `Authorization`, `Cookie` and `Proxy-Authorization`, and a 301, 302 or
-  303 after a method other than GET or HEAD becomes a GET without a body
-  or `Content-Type`.
+  The address policy is the host's option `:addresses` (see
+  `Glebe.HTTP.Address`). The host resolves once, and the client
+  connects only to the addresses that passed, so a name can't resolve
+  to one address for the check and another for the connection.
 
   ## Bound credentials
 
@@ -108,56 +46,104 @@ defmodule Glebe.HTTP do
 
   ## Secrets
 
-  A header value may hold secrets, which the guest can pass but never
-  read. The client opens them only for an origin every one of them is
-  bound to. A request whose first URL's origin isn't bound to one of its
-  secrets raises `http` with `"sent"` `"not_sent"` and `"reason"`
-  `"forbidden"`, naming the secret. A redirect to another origin drops
-  each field that holds a secret not bound to the new origin. A secret
-  no longer held, because the runtime of its `Glebe.Secrets` stopped,
-  fails the request the same way. No error quotes a secret's value.
-
-  ## Limits
-
-  Every response body is bounded by its request's `"limit"`, and one
-  deadline bounds the whole exchange. The stall limit fails a request on
-  which no byte has moved for that long, even with time left before the
-  deadline. It is the request's `"stall"`, at most the host's
-  `:max_stall`, or else the host's `:stall` (30 seconds by default). A
-  request whose server takes long to start answering, such as a model
-  that writes its whole reply before sending it, names a longer one. A
-  response head is at most 64 KiB and 100 fields.
-
-  ## Errors
-
-  A request that got no usable response raises an error of kind `http`
-  with the extra fields `"sent"` and `"reason"`. `"sent"` says what a
-  server may have seen of the request:
-
-    * `"not_sent"` - no byte of it was written: the scope refused it, or
-      resolving, connecting or the TLS handshake failed. Sending it again
-      can't repeat an effect.
-    * `"maybe_sent"` - some of it was written, and the connection failed
-      before any response arrived. The server may have acted on it.
-    * `"bad_response"` - a server responded, and the response was refused:
-      it broke HTTP/1.1's framing rules, was over its limit, wasn't UTF-8
-      text when a string was asked for, was cut off, timed out part-way, or was a redirect that can't
-      be followed. The server received the request.
-
-  `"reason"` is one of `"forbidden"`, `"resolve"`, `"connect"`, `"tls"`,
-  `"timeout"`, `"stall"`, `"closed"`, `"truncated"`, `"malformed"`,
-  `"too_large"`, `"not_text"`, `"redirect"`, `"busy"` and `"internal"`.
-
-  Each request uses a connection of its own, closed after the response,
-  so a request is never sent twice: there is no pool and no stale
-  connection to retry.
+  The client opens a header's secrets only for an origin every one of
+  them is bound to. A secret no longer held, because the runtime of its
+  `Glebe.Secrets` stopped, fails the request as an unbound one does. No
+  error quotes a secret's value, and a message about a refused header
+  names the header but never quotes its value.
 
   The actor handles each request in a process of its own, so a slow
   server delays only its own caller. A `call` that waits for a request
   should have a deadline longer than the request's.
   """
 
-  @behaviour Glebe.Native
+  use Glebe.Native,
+    path: "glebe/http",
+    doc: """
+    Sends HTTP requests to the origins its scope allows. The library
+    module glebe/http wraps these messages.
+
+    A request is a map with string keys:
+
+      * "url" - required, an http or https URL. User information
+        (https://user:pw@host/) and a `%` in the host are refused, and
+        the fragment is never sent.
+      * "limit" - required, the most bytes of response body to accept,
+        an integer from 0 to the host's maximum (16 MiB by default). A
+        longer body fails the request.
+      * "method" - "GET" (the default), "HEAD", "POST", "PUT", "PATCH",
+        "DELETE" or "OPTIONS".
+      * "headers" - a map from field name to value: a string, a secret,
+        or a list of strings and secrets, which the client joins, such
+        as `["Bearer ", token]`. The client writes Host, Content-Length
+        and Connection itself, and refuses those, Transfer-Encoding and
+        the other fields that frame a message or are hop-by-hop. A value
+        can't hold CR, LF, NUL or another control character other than
+        tab, or begin or end with a space or tab.
+      * "body" - a string, bytes, or nil (the default). GET and HEAD
+        have none.
+      * "deadline" - seconds for the whole exchange, every redirect
+        included: 30 by default, at most the host's maximum (600 by
+        default).
+      * "stall" - seconds with no byte moving before the request fails,
+        even with time left before the deadline: the host's default (30)
+        unless given. A server that sends nothing until its whole answer
+        is ready, such as a model API without streaming, needs one as
+        long as the deadline.
+      * "redirects" - how many redirects to follow, from 0 (the
+        default) to 10. A redirect not followed comes back as the
+        response.
+      * "bytes" - true to get the body as bytes, whatever they hold.
+        False by default, and then a body that isn't UTF-8 fails the
+        request with reason "not_text".
+
+    A key outside these, or a value of the wrong form, raises `type`.
+
+    Every request, and every redirect it follows, goes only to an origin
+    the reference's scope allows, and only to addresses the host's
+    policy allows: by default the public internet, with no loopback or
+    private address. A redirect from https to http is refused. A
+    redirect to another origin drops Authorization, Cookie and
+    Proxy-Authorization, and each field holding a secret not bound to
+    the new origin. A 301, 302 or 303 after a method other than GET or
+    HEAD becomes a GET without a body.
+
+    The host may bind header fields, such as an API key, to an origin:
+    the client adds them to that origin's requests, so guest code never
+    writes them. A secret is sent only to the origins it is bound to; a
+    request whose URL's origin isn't bound to one of its secrets raises
+    `http` with reason "forbidden".
+
+    A request that got no usable response raises an error of kind
+    `http` with "sent" and "reason". "sent" is "not_sent" when no byte
+    was written, so sending again can't repeat an effect; "maybe_sent"
+    when the connection failed after some of it was written; and
+    "bad_response" when the server answered and the response was
+    refused. "reason" is one of "forbidden", "resolve", "connect",
+    "tls", "timeout", "stall", "closed", "truncated", "malformed",
+    "too_large", "not_text", "redirect", "busy" and "internal". Retry
+    only a "not_sent" failure or an idempotent request. Each request
+    uses a connection of its own, so it is never sent twice. A response
+    head is at most 64 KiB and 100 fields.
+    """,
+    handlers: [
+      {"request(req)",
+       """
+       Sends the request map `req` and returns `(status, headers,
+       body)`: the status as an integer, the headers as a list of `(name,
+       value)` tuples in the order they arrived, names lowercase, and the
+       body as a string, or as bytes when `req` says "bytes": true.
+       Raises `http` when no usable response came, and `type` for a
+       malformed request. A `call` that waits for it needs a deadline
+       longer than the request's.
+       """},
+      {"scope(origin)",
+       """
+       Returns a reference to the same actor that reaches only `origin`,
+       such as "https://api.example.com". A reference already scoped can
+       only be scoped to its own origin: nothing widens a scope.
+       """}
+    ]
 
   alias Glebe.HTTP.{Address, Client, Request}
   alias Glebe.Native
@@ -299,30 +285,6 @@ defmodule Glebe.HTTP do
   # The pending map holds each waiting caller's `from`.
   @impl Native
   def references(state), do: Map.values(state.pending)
-
-  @impl Native
-  def describe do
-    %{
-      "name" => "HTTP",
-      "doc" =>
-        "Sends HTTP requests to the origins its scope allows. The module glebe/http wraps these messages.",
-      "handlers" => [
-        %{
-          "name" => "request",
-          "params" => ["req"],
-          "doc" =>
-            "Sends the request map `req` (\"url\", \"limit\", and optionally \"method\", " <>
-              "\"headers\", \"body\", \"deadline\", \"stall\" and \"redirects\") and returns (status, headers, body)."
-        },
-        %{
-          "name" => "scope",
-          "params" => ["origin"],
-          "doc" =>
-            "Returns a reference to this client that reaches only `origin`, such as \"https://api.example.com\"."
-        }
-      ]
-    }
-  end
 
   @impl Native
   def handle_message({:request, req}, from, state) do

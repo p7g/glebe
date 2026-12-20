@@ -6,22 +6,32 @@ defmodule Glebe.Random do
 
       {:ok, random} = Glebe.Random.start(rt)
 
-  Guest code sends it these messages, or calls the functions of the
-  library module `glebe/random`, which send them:
-
-    * `(:int, low, high)` - returns an integer from `low` to `high`,
-      both included.
-    * `(:float,)` - returns a float from 0.0 up to but not including 1.0.
-    * `(:bytes, n)` - returns `n` random bytes, at most 65,536, as a
-      bytes value.
-
   Without a seed, `:bytes` comes from `:crypto.strong_rand_bytes/1`, so
   it can make tokens. With the option `seed: integer`, every value comes
   from `:rand` seeded with it, so the same seed gives the same values in
   the same order, which tests can use.
   """
 
-  @behaviour Glebe.Native
+  use Glebe.Native,
+    path: "glebe/random",
+    doc: """
+    Returns random values. The library module glebe/random wraps these
+    messages. Unless the host seeded it for tests, its bytes come from a
+    cryptographically strong source, so they can make tokens.
+    """,
+    handlers: [
+      {"int(low, high)",
+       """
+       Returns an integer from `low` to `high`, both included. Raises
+       `type` unless both are integers with `low <= high`.
+       """},
+      {"float()", "Returns a float from 0.0 up to but not including 1.0."},
+      {"bytes(n)",
+       """
+       Returns `n` random bytes, at most 65,536, as a bytes value.
+       Raises `type` for any other `n`.
+       """}
+    ]
 
   alias Glebe.Native
 
@@ -42,31 +52,6 @@ defmodule Glebe.Random do
       :error ->
         {:ok, %{rand: :rand.seed_s(:exsss), seeded: false}}
     end
-  end
-
-  @impl Native
-  def describe do
-    %{
-      "name" => "Random",
-      "doc" => "Returns random values. The module glebe/random wraps these messages.",
-      "handlers" => [
-        %{
-          "name" => "int",
-          "params" => ["low", "high"],
-          "doc" => "Returns an integer from `low` to `high`, both included."
-        },
-        %{
-          "name" => "float",
-          "params" => [],
-          "doc" => "Returns a float from 0.0 up to but not including 1.0."
-        },
-        %{
-          "name" => "bytes",
-          "params" => ["n"],
-          "doc" => "Returns `n` random bytes, at most 65,536, as a bytes value."
-        }
-      ]
-    }
   end
 
   @impl Native

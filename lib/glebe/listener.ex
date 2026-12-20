@@ -5,76 +5,19 @@ defmodule Glebe.Listener do
 
       {:ok, listener} = Glebe.Listener.start(rt, ip: {127, 0, 0, 1}, port: 8080)
 
-  The host fixes the address when it starts the listener. No message
-  changes it, so guest code that holds the reference decides only which
-  actor answers.
-
-  Guest code sends it these messages, or calls the functions of the
-  library module `glebe/listener`, which send them:
-
-    * `(:serve, handler, options)` - hands every request from now on to
-      the reference `handler`, or to none when `handler` is nil, and
-      returns nil. `options` is a map with any of `"limit"`, the most
-      bytes of request body to accept (from 0 to the host's
-      `:max_body`, which is the default), and `"deadline"`, the seconds
-      the handler has to respond (more than 0 and at most the host's
-      `:max_deadline`, which is the default).
-    * `(:address,)` - returns `(ip, port)`, the address the listener is
-      bound to, with `ip` as text.
-
-  ## Requests
-
-  The listener sends the handler `(:request, req, respond)` with `call`.
-  `req` is a map:
-
-    * `"method"` - the method as sent, such as `"GET"`.
-    * `"path"` - the path of the request target, as sent: it starts with
-      `/` and is still percent-encoded (`URL.decode` decodes it).
-    * `"query"` - the text after the first `?`, or `""`
-      (`URL.decode_form` decodes it).
-    * `"headers"` - a list of `(name, value)` tuples in the order they
-      arrived, names lowercase.
-    * `"body"` - the body as bytes, empty when there is none.
-
-  The handler responds in one of two ways:
-
-    * It returns `(status, headers, body)`. `status` is an integer from
-      200 to 599, `headers` a map from name to value or a list of
-      `(name, value)` tuples, and `body` a string, bytes or nil.
-    * It returns nil, and it or any actor it passes `respond` to later
-      calls `(:respond, status, headers, body)` on `respond`, which
-      returns nil. That lets one actor route requests to others and go
-      on to the next request at once.
-
-  A response may not set `Content-Length`, `Transfer-Encoding`,
-  `Connection`, `Date` or the other fields that frame a message or
-  belong to one hop: the listener writes them. A malformed response
-  raises `type` in the actor that responds; one returned from the
-  handler is answered with 500. Only the first response counts. A later
-  `(:respond, ...)`, or one after the request has ended, raises
-  `request_ended`.
-
   ## Limits and failures
 
-  The listener answers some requests itself, without the handler:
+  Besides the answers the guest docs list, the listener answers 431 for
+  a head over 64 KiB or with more than 100 fields, 501 for a transfer
+  coding other than chunked, 505 for a version other than HTTP/1.0 and
+  1.1, 408 for a head and body that don't arrive within
+  `:read_timeout`, and 503 when `:max_connections` connections are
+  open. A `Content-Length` over the limit is refused before any of the
+  body is read, and a chunked body as soon as it passes the limit.
 
-    * 400 for a request it can't parse, 431 for a head over 64 KiB or
-      with more than 100 fields, 501 for a transfer coding other than
-      chunked, 505 for a version other than HTTP/1.0 and 1.1, and 408
-      for a head and body that don't arrive within `:read_timeout`.
-    * 413 for a body over the limit. A `Content-Length` over it is
-      refused before any of the body is read, and a chunked body as soon
-      as it passes the limit, so the body never reaches guest code.
-    * 503 when no handler is set, when the handler has ended or its
-      reference was revoked, and when `:max_connections` connections are
-      open.
-    * 504 when no response comes within the deadline.
-    * 500 when the handler raises, or returns something that isn't a
-      response or nil.
-
-  Each failure of the handler other than a timeout goes where the
-  runtime's unhandled errors go, with reason `:request_failed` and the
-  request's method and path as the message.
+  Each failure of the handler other than a timeout goes to the
+  runtime's `on_error` with reason `:request_failed` and the request's
+  method and path as the message.
 
   ## Connections
 
@@ -94,7 +37,66 @@ defmodule Glebe.Listener do
   string body counting as one value.
   """
 
-  @behaviour Glebe.Native
+  use Glebe.Native,
+    path: "glebe/listener",
+    doc: """
+    Accepts HTTP/1.1 requests on an address the host chose and hands
+    each to one actor. The library module glebe/listener wraps these
+    messages. No message changes the address, so code that holds the
+    reference decides only which actor answers.
+
+    The listener sends the handler `(:request, req, respond)` with
+    `call`. `req` is a map: "method", such as "GET"; "path", the path of
+    the request target as sent, starting with `/` and still
+    percent-encoded (`URL.decode` decodes it); "query", the text after
+    the first `?`, or "" (`URL.decode_form` decodes it); "headers", a
+    list of `(name, value)` tuples in the order they arrived, names
+    lowercase; and "body", the body as bytes, empty when there is none.
+
+    The handler either returns `(status, headers, body)`, or returns nil
+    and it or any actor it passes `respond` to later sends
+    `(:respond, status, headers, body)` to `respond`, so one actor can
+    route requests to others and go on at once. `status` is an integer
+    from 200 to 599, `headers` a map from name to value or a list of
+    `(name, value)` tuples, and `body` a string, bytes or nil. A
+    response may not set Content-Length, Transfer-Encoding, Connection,
+    Date or the other fields that frame a message or belong to one hop.
+    Only the first response counts.
+
+    The listener answers some requests itself: 400 for one it can't
+    parse, 413 for a body over the limit, which never reaches guest
+    code, 503 when no handler is set or it has ended, 504 when no
+    response comes within the deadline, and 500 when the handler raises
+    or returns something that isn't a response or nil. A failure of the
+    handler goes where the runtime's unhandled errors go. Streaming
+    bodies and protocol upgrades such as WebSocket aren't supported. A
+    request reaches the handler as a message from the host, which costs
+    it no fuel; its response costs what any reply costs.
+    """,
+    handlers: [
+      {"serve(handler, options)",
+       """
+       Hands every request from now on to the reference `handler`, or to
+       none when `handler` is nil, and returns nil. `options` is a map
+       with any of "limit", the most bytes of request body to accept
+       (from 0 to the host's maximum, which is the default), and
+       "deadline", the seconds the handler has to respond (more than 0
+       and at most the host's maximum, which is the default). Raises
+       `type` for anything else.
+       """},
+      {"address()",
+       """
+       Returns `(ip, port)`, the address the listener is bound to, with
+       `ip` as text.
+       """},
+      {"respond(status, headers, body)",
+       """
+       Answers the request whose `respond` reference this is, the only
+       reference that takes it, and returns nil. Raises `type` for a
+       malformed response and `request_ended` for a request already
+       answered or ended.
+       """}
+    ]
 
   alias Glebe.{Native, Runtime}
   alias Glebe.Listener.{Connection, Response}
@@ -192,37 +194,6 @@ defmodule Glebe.Listener do
 
   @impl Native
   def references(state), do: state.handler
-
-  @impl Native
-  def describe do
-    %{
-      "name" => "Listener",
-      "doc" =>
-        "Accepts HTTP requests on an address the host chose and hands each to one actor. " <>
-          "The module glebe/listener wraps these messages.",
-      "handlers" => [
-        %{
-          "name" => "serve",
-          "params" => ["handler", "options"],
-          "doc" =>
-            "Hands every request to `handler` as (:request, req, respond), or to none when it " <>
-              "is nil. `options` may set \"limit\", the most body bytes, and \"deadline\", " <>
-              "the seconds to respond."
-        },
-        %{
-          "name" => "address",
-          "params" => [],
-          "doc" => "Returns (ip, port), the address the listener is bound to."
-        },
-        %{
-          "name" => "respond",
-          "params" => ["status", "headers", "body"],
-          "doc" =>
-            "Through a request's `respond` reference only: answers that request. Returns nil."
-        }
-      ]
-    }
-  end
 
   @impl Native
   def handle_message(message, from, state) do

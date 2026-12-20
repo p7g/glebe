@@ -1,7 +1,9 @@
 defmodule Glebe.Library do
   @moduledoc """
-  Holds the standard library: Glebe modules whose paths start with
+  Holds the standard library: Glebe modules at paths that start with
   `glebe/`, which any module can import without loading them itself.
+  No other module can take their paths, and `docs(path)` returns their
+  doc comments (see `Glebe.Docs`).
 
     * `glebe/clock` - `now` and `after`, over a `Glebe.Clock`.
     * `glebe/store` - `get`, `put`, `delete`, `keys`, `keys_under` and
@@ -37,11 +39,8 @@ defmodule Glebe.Library do
 
   @sources Map.new(@files, &{"glebe/" <> Path.basename(&1, ".glebe"), File.read!(&1)})
 
-  @doc "Returns the path prefix the standard library reserves."
-  def prefix, do: "glebe/"
-
   @doc "Returns true when `path` names a module in the standard library."
-  def library?(path), do: String.starts_with?(path, prefix())
+  def library?(path), do: Map.has_key?(@sources, path)
 
   @doc "Returns a map from each standard library module's path to its source."
   def sources, do: @sources

@@ -1,4 +1,4 @@
-// A WebSocket client (RFC 6455), written on the socket native.
+// A WebSocket client (RFC 6455), written on glebe/socket.
 //
 // `Websocket.open` spawns a Client, which owns its connection and ends
 // when the connection does. The actor that owns the client gets:

@@ -4,93 +4,54 @@ defmodule Glebe.Runtimes do
 
       {:ok, runtimes} = Glebe.Runtimes.start(rt, limits: [fuel: 50_000_000, seconds: 600])
 
-  Guest code sends it these messages, or calls the functions of the
-  library module `glebe/runtimes`, which send them:
-
-    * `(:start, sources, limits)` - starts a runtime of its own, loads
-      `sources`, a map from module path to source text, into its empty
-      registry, and returns a reference to it (see below). `limits` is a
-      map with any of `"fuel"`, `"memory"`, `"actors"` and `"seconds"`
-      (see Limits). Raises `eval` for code that doesn't check, with the
-      problems in its `"issues"` list, and `limits` for a limit above
-      this reference's.
-    * `(:within, limits)` - returns a reference to the same actor that
-      starts runtimes with at most `limits`, a map as `:start` takes.
-      Raises `limits` for a limit above this reference's own.
-
-  ## What a runtime holds
-
-  A runtime starts with no references: no clock, store, network or
-  registry. Its code reaches the world only through the references its
-  holder passes to its actors, and it can't widen them, since a
-  reference carries its narrowing and revocation across runtimes as
-  anywhere else. The built-in functions it has are the pure ones every
-  module has: strings, lists, maps, numbers, bytes, JSON and the actor
-  primitives. Its `eval` and upgrades read its own registry, so nothing
-  it loads changes the registry of the runtime that started it.
-
-  ## Limits
-
-  The limits bound all the runtime's actors together, and the runtime
-  that started it enforces them. Going over the fuel, memory or seconds
-  ends the runtime: every actor in it ends at once, and its holder
-  learns why from `(:usage,)` and `(:watch, target, msg)`. A `spawn`
-  past the actors limit raises `limits` in the spawner, and the runtime
-  goes on.
-
-    * `"fuel"` - the fuel all its turns may use together.
-    * `"memory"` - the bytes all its actors may hold together.
-    * `"actors"` - the most live actors at once.
-    * `"seconds"` - how long it may run, from its start.
-
-  Each is a positive number, or nil for no limit where this reference
-  has none. A limit left out takes this reference's. See
-  `Glebe.Runtime` for when each is checked.
-
-  ## The runtime reference
-
-  `(:start, ...)` returns a reference to an actor in the starting
-  runtime that holds the new one. It takes:
-
-    * `(:spawn, name)` - starts the definition `name`, a module path, a
-      dot and an actor name, and returns `(ref, control)` as `spawn`
-      does. Runs no handler. Raises `not_found` when no module defines
-      `name`.
-    * `(:usage,)` - returns a map of what the runtime has used:
-      `"fuel"`, `"turns"`, `"actors"` (live now), `"memory"` (bytes held
-      now), `"seconds"`, its `"limits"`, and `"ended"`, nil while it runs
-      and then the error that ended it.
-    * `(:limits, limits)` - changes its limits, key by key, up to those
-      of the reference that started it. A fuel, memory or seconds limit
-      below what it has used ends it; an actors limit below its live
-      actors only refuses new ones.
-    * `(:watch, target, msg)` - sends `msg` with the error that ended the
-      runtime appended to the reference `target`, once it ends, as if
-      `target` had sent it to itself. Sends at once when it has already
-      ended. Returns nil.
-    * `(:registry,)` - returns a reference to the runtime's registry, as
-      `Glebe.Registry` gives one, to look up and load its code.
-    * `(:code,)` - returns a reference to a code loader of the runtime,
-      as `Glebe.CodeLoader` gives one, which loads code against its
-      registry without moving any name.
-    * `(:wait,)` - returns once the runtime has ended, with the error
-      that ended it; at once when it already has. The caller's deadline
-      bounds the wait.
-    * `(:stop,)` - ends the runtime and every actor in it. Returns nil.
-
-  The error that ends a runtime has the kind of the limit it went over,
-  `"fuel"`, `"memory"` or `"time"`, or `"stopped"` when its
-  holder stopped it. Calls waiting on its actors fail with `stopped`.
-
-  The runtime ends when the runtime that started it ends. The reference
-  goes on answering `(:usage,)` after its runtime ends, until then or
-  until the host stops it.
+  The guest's docs below say what a runtime holds and how its limits
+  work; `Glebe.Runtime` says when each limit is checked. The runtime
+  references are `Glebe.Runtimes.Child` actors.
 
   Errors that no guest code in the runtime receives go to the starting
   runtime's `on_error`.
   """
 
-  @behaviour Glebe.Native
+  use Glebe.Native,
+    path: "glebe/runtimes",
+    doc: """
+    Starts isolated runtimes, each with its own registry and limits. The
+    library module glebe/runtimes wraps these messages and those of the
+    runtime references, the native actor Runtime.
+
+    A runtime starts with no references: no clock, store, network or
+    registry. Its code reaches the world only through the references its
+    holder passes to its actors, and it can't widen them. It has the
+    built-in functions every module has. Its `eval` and upgrades read
+    its own registry, so nothing it loads changes the registry of the
+    runtime that started it.
+
+    Limits are a map with any of "fuel", the fuel all its turns may use
+    together; "memory", the bytes all its actors may hold together;
+    "actors", the most live actors at once; and "seconds", how long it
+    may run from its start. Each is a positive number, or nil for no
+    limit where this reference has none, and a limit left out takes
+    this reference's. Going over the fuel, memory or seconds ends the
+    runtime: every actor in it ends at once, and calls waiting on them
+    fail with `stopped`. A `spawn` past the actors limit raises `limits`
+    in the spawner, and the runtime goes on.
+    """,
+    handlers: [
+      {"start(sources, limits)",
+       """
+       Starts a runtime of its own, loads `sources`, a map from module
+       path to source text, into its empty registry, and returns a
+       reference to it, a Runtime. Raises `eval` for code that doesn't
+       check, with each problem in its "issues" list, and `limits` for a
+       limit above this reference's.
+       """},
+      {"within(limits)",
+       """
+       Returns a reference to the same actor that starts runtimes with at
+       most `limits`, a map as `start` takes. Raises `limits` for a limit
+       above this reference's own.
+       """}
+    ]
 
   alias Glebe.Native
 
@@ -129,30 +90,6 @@ defmodule Glebe.Runtimes do
 
   @impl Native
   def references(_state), do: nil
-
-  @impl Native
-  def describe do
-    %{
-      "name" => "Runtimes",
-      "doc" =>
-        "Starts isolated runtimes, each with its own registry and limits. " <>
-          "The module glebe/runtimes wraps these messages.",
-      "handlers" => [
-        %{
-          "name" => "start",
-          "params" => ["sources", "limits"],
-          "doc" =>
-            "Starts a runtime with `sources` loaded and returns a reference to it. " <>
-              "`limits` has any of \"fuel\", \"memory\", \"actors\" and \"seconds\"."
-        },
-        %{
-          "name" => "within",
-          "params" => ["limits"],
-          "doc" => "Returns a reference that starts runtimes with at most `limits`."
-        }
-      ]
-    }
-  end
 
   @impl Native
   def handle_message({:start, sources, limits}, from, state) do
@@ -268,12 +205,69 @@ defmodule Glebe.Runtimes do
 
   defmodule Child do
     @moduledoc """
-    A native actor that holds one runtime started by `Glebe.Runtimes`,
-    and answers the messages its moduledoc lists for the runtime
-    reference.
+    A native actor that holds one runtime started by `Glebe.Runtimes`:
+    the runtime reference guest code gets from `(:start, ...)`.
     """
 
-    @behaviour Glebe.Native
+    use Glebe.Native,
+      path: "glebe/runtimes",
+      name: "Runtime",
+      doc: """
+      Holds an isolated runtime that `start` returned, in the runtime
+      that started it. The runtime ends when the one that started it
+      ends, or when this reference stops it. The error that ends it has
+      the kind of the limit it went over, "fuel", "memory" or "time", or
+      "stopped" when its holder stopped it. The reference goes on
+      answering `usage` after its runtime ends.
+      """,
+      handlers: [
+        {"spawn(name)",
+         """
+         Starts the definition `name`, a module path, a dot and an actor
+         name, in the runtime and returns `(ref, control)` as `spawn`
+         does. Runs no handler. Raises `not_found` when no module
+         defines `name`, and `stopped` once the runtime has ended.
+         """},
+        {"usage()",
+         """
+         Returns a map of what the runtime has used: "fuel", "turns",
+         "actors" (live now), "memory" (bytes held now), "seconds", its
+         "limits", and "ended", nil while it runs and then the error
+         that ended it.
+         """},
+        {"limits(limits)",
+         """
+         Changes its limits, key by key, up to those of the reference
+         that started it. A fuel, memory or seconds limit below what it
+         has used ends it; an actors limit below its live actors only
+         refuses new ones. Returns nil.
+         """},
+        {"watch(target, msg)",
+         """
+         Sends `msg` with the error that ended the runtime appended to
+         the reference `target`, once it ends, as if `target` had sent
+         it to itself. Sends at once when it has already ended. Returns
+         nil.
+         """},
+        {"registry()",
+         """
+         Returns a reference to the runtime's own registry, a Registry
+         (see glebe/registry), to look up and load its code.
+         """},
+        {"code()",
+         """
+         Returns a reference to a code loader of the runtime (see
+         glebe/code), which loads code against its registry without
+         moving any name.
+         """},
+        {"wait()",
+         """
+         Returns once the runtime has ended, with the error that ended
+         it; at once when it already has. The caller's deadline bounds
+         the wait.
+         """},
+        {"stop()", "Ends the runtime and every actor in it. Returns nil."}
+      ]
 
     alias Glebe.{Actor, Code, Native, Runtime, Runtimes}
 
@@ -321,58 +315,6 @@ defmodule Glebe.Runtimes do
     # Each watcher holds a reference and a message.
     @impl Native
     def references(state), do: state.watchers
-
-    @impl Native
-    def describe do
-      %{
-        "name" => "Runtime",
-        "doc" =>
-          "An isolated runtime with its own registry and limits. " <>
-            "The module glebe/runtimes wraps these messages.",
-        "handlers" => [
-          %{
-            "name" => "spawn",
-            "params" => ["name"],
-            "doc" => "Starts the definition `name` in the runtime and returns (ref, control)."
-          },
-          %{
-            "name" => "usage",
-            "params" => [],
-            "doc" =>
-              "Returns the fuel, turns, actors, memory and seconds the runtime has used, " <>
-                "its limits, and the error that ended it, or nil."
-          },
-          %{
-            "name" => "limits",
-            "params" => ["limits"],
-            "doc" => "Changes the runtime's limits, up to those it was started under."
-          },
-          %{
-            "name" => "watch",
-            "params" => ["target", "msg"],
-            "doc" =>
-              "Sends `msg`, with the error that ended the runtime appended, to `target` " <>
-                "once the runtime ends."
-          },
-          %{
-            "name" => "registry",
-            "params" => [],
-            "doc" => "Returns a reference to the runtime's registry."
-          },
-          %{
-            "name" => "code",
-            "params" => [],
-            "doc" => "Returns a reference to a code loader of the runtime."
-          },
-          %{
-            "name" => "wait",
-            "params" => [],
-            "doc" => "Returns the error that ended the runtime, once it has ended."
-          },
-          %{"name" => "stop", "params" => [], "doc" => "Ends the runtime and every actor in it."}
-        ]
-      }
-    end
 
     @impl Native
     def handle_message(message, from, %{ended: ended} = state)

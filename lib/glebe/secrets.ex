@@ -11,10 +11,6 @@ defmodule Glebe.Secrets do
           }
         )
 
-  Guest code reaches it through the library module `glebe/secrets`,
-  whose doc comments describe what guest code can do with a secret.
-  The messages are `(:get, name)`, `(:names,)` and `(:only, names)`.
-
   A secret reaches guest code as a `Glebe.Secret`, a handle. Its value
   stays in an ETS table this actor owns and never enters a guest heap, a
   message or a log. `Glebe.HTTP` opens it for a header sent to a bound
@@ -25,7 +21,28 @@ defmodule Glebe.Secrets do
   runtime. A secret kept after that opens to nothing.
   """
 
-  @behaviour Glebe.Native
+  use Glebe.Native,
+    path: "glebe/secrets",
+    doc: """
+    Hands out secrets: values code can hold and pass on but never read,
+    each bound by the host to the origins it may be sent to. The library
+    module glebe/secrets wraps these messages, and its `get` says what
+    code can do with a secret.
+    """,
+    handlers: [
+      {"get(name)",
+       """
+       Returns the secret named `name`, which code can pass on but not
+       read. Raises `not_found` for a name this reference doesn't reach.
+       """},
+      {"names()", "Returns the names of the secrets this reference reaches, sorted."},
+      {"only(names)",
+       """
+       Returns a reference to the same actor that reaches only the
+       secrets named in the list `names`, of those this reference
+       reaches. Nothing widens it.
+       """}
+    ]
 
   alias Glebe.{Native, Secret}
   alias Glebe.HTTP.Request
@@ -110,29 +127,6 @@ defmodule Glebe.Secrets do
   # The state holds no guest values.
   @impl Native
   def references(_state), do: nil
-
-  @impl Native
-  def describe do
-    %{
-      "name" => "Secrets",
-      "doc" =>
-        "Hands out secrets, which guest code can pass on but not read. " <>
-          "The module glebe/secrets wraps these messages.",
-      "handlers" => [
-        %{
-          "name" => "get",
-          "params" => ["name"],
-          "doc" => "Returns the secret named `name`, which code can pass on but not read."
-        },
-        %{"name" => "names", "params" => [], "doc" => "Returns the names reached, sorted."},
-        %{
-          "name" => "only",
-          "params" => ["names"],
-          "doc" => "Returns a reference to this actor that reaches only the secrets in `names`."
-        }
-      ]
-    }
-  end
 
   @impl Native
   def handle_message(message, from, state) do
