@@ -1,51 +1,75 @@
-// Functions over a runtimes reference, which a host makes with
-// Glebe.Runtimes.start, and over the runtime references it returns.
+// Starts isolated runtimes, each with its own registry and limits,
+// through a runtimes reference, and works on the runtime references
+// `start` returns. An actor gets a runtimes reference in a message,
+// from the host or from an actor that holds one.
+//
+// A runtime starts with no references: no clock, store, network or
+// registry. Its code reaches the world only through the references its
+// holder passes to its actors, and it can't widen them. It has the
+// built-in functions every module has. Its `eval` and upgrades read its
+// own registry, so nothing it loads changes the registry of the runtime
+// that started it.
+//
+// Limits are a map with any of "fuel", the fuel all its turns may use
+// together; "memory", the bytes all its actors may hold together;
+// "actors", the most live actors at once; and "seconds", how long it may
+// run from its start. Each is a positive number, or nil for no limit
+// where the runtimes reference has none. A limit left out takes the
+// reference's. Going over the fuel, memory or seconds ends the runtime:
+// every actor in it ends at once, and calls waiting on them fail with
+// `stopped`. A `spawn` past the actors limit raises `limits` in the
+// spawner, and the runtime goes on.
+//
+// A runtime ends when its limits end it, when its holder stops it, or
+// when the runtime that started it ends. The error that ends it has the
+// kind of the limit it went over, "fuel", "memory" or "time", or
+// "stopped". A runtime reference goes on answering `usage` after its
+// runtime ends.
 
-/// Starts a runtime of its own with `sources`, a map from module path to
-/// source text, loaded into its empty registry, and returns a reference
-/// to it. The runtime holds no references until its holder passes them
-/// to its actors. `limits` is a map with any of "fuel", "memory",
-/// "actors" and "seconds", which bound all its actors together, or nil;
-/// a limit left out takes the most `runtimes` allows. Going over the
-/// fuel, memory or seconds ends the runtime; a `spawn` past the actors
-/// limit raises `limits` and the runtime goes on. Raises `eval` for code
-/// that doesn't check, and `limits` for a limit above what `runtimes`
+/// Starts a runtime of its own, loads `sources`, a map from module path
+/// to source text, into its empty registry, and returns a reference to
+/// it. `limits` is a map of limits, or nil for the most `runtimes`
+/// allows. Raises `eval` for code that doesn't check, with each problem
+/// in its "issues" list, and `limits` for a limit above what `runtimes`
 /// allows.
 fn start(runtimes, sources, limits) {
   return call(runtimes, (:start, sources, limits))
 }
 
 /// Returns a reference to the same runtimes actor that starts runtimes
-/// with at most `limits`, a map as `start` takes.
+/// with at most `limits`, a map as `start` takes. Raises `limits` for a
+/// limit above what `runtimes` allows.
 fn within(runtimes, limits) {
   return call(runtimes, (:within, limits))
 }
 
-/// Starts the definition `name`, such as "app.App", in the runtime `rt`
-/// and returns `(ref, control)` as `spawn` does. Runs no handler.
+/// Starts the definition `name`, a module path, a dot and an actor name
+/// such as "app.App", in the runtime `rt` and returns `(ref, control)`
+/// as `spawn` does. Runs no handler. Raises `not_found` when no module
+/// defines `name`, and `stopped` once the runtime has ended.
 fn spawn(rt, name) {
   return call(rt, (:spawn, name))
 }
 
 /// Returns a map of what the runtime `rt` has used: "fuel", "turns",
-/// "actors" and "memory" (live now), "seconds", its "limits", and
-/// "ended", nil while it runs and then the error that ended it.
+/// "actors" (live now), "memory" (bytes held now), "seconds", its
+/// "limits", and "ended", nil while it runs and then the error that
+/// ended it.
 fn usage(rt) {
   return call(rt, (:usage,))
 }
 
 /// Changes the limits of the runtime `rt`, key by key, up to those of
-/// the reference that started it. A fuel, memory or seconds limit below
-/// what it has used ends it; an actors limit below its live actors only
-/// refuses new ones.
+/// the reference that started it, and returns nil. A fuel, memory or
+/// seconds limit below what it has used ends it; an actors limit below
+/// its live actors only refuses new ones.
 fn limits(rt, limits) {
   return call(rt, (:limits, limits))
 }
 
 /// Sends `msg`, with the error that ended the runtime `rt` appended, to
-/// `target` once `rt` ends, or at once when it has already ended. The
-/// error's kind is the limit it went over, "fuel", "memory" or "time",
-/// or "stopped".
+/// the reference `target` once `rt` ends, as if `target` had sent it to
+/// itself, and returns nil. Sends at once when `rt` has already ended.
 fn watch(rt, target, msg) {
   return call(rt, (:watch, target, msg))
 }
@@ -71,7 +95,7 @@ fn wait(rt) {
   return call(rt, (:wait,))
 }
 
-/// Ends the runtime `rt` and every actor in it at once.
+/// Ends the runtime `rt` and every actor in it at once, and returns nil.
 fn stop(rt) {
   return call(rt, (:stop,))
 }

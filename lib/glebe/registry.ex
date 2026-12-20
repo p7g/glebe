@@ -9,41 +9,16 @@ defmodule Glebe.Registry do
   use Glebe.Native,
     path: "glebe/registry",
     doc: """
-    Maps module paths to the versions registered at them. The library
-    module glebe/registry wraps these messages. A read-only registry
-    takes only lookup, names and source. Looking up code grants no
-    authority, since a module acts only on the references passed to it.
-    Moving names does: it changes what every later lookup, spawn by name
-    and upgrade gets.
+    Maps module paths to the versions registered at them. Guest code
+    reaches it through the functions of the library module
+    glebe/registry.
     """,
     handlers: [
-      {"lookup(name)",
-       """
-       Returns the definition `name`, a module path, a dot and an actor
-       name such as "tasks.TaskList", at its registered version, or nil.
-       """},
-      {"names()", "Returns the names of the registered definitions, sorted."},
-      {"source(path)",
-       """
-       Returns the source text of the module registered at `path`, or
-       nil. The standard library and native code aren't registered:
-       `docs(path)` returns their docs.
-       """},
-      {"load(sources)",
-       """
-       Loads `sources`, a map from module path to source text, and moves
-       the registry's names to the new versions, with those of the
-       registered modules that import them. Returns a map from
-       definition name to definition for every module compiled. Raises
-       `eval` for code that doesn't check, with each problem in its
-       "issues" list, including a path that native code or the standard
-       library holds.
-       """},
-      {"read_only()",
-       """
-       Returns a reference to the same registry that takes only
-       `lookup`, `names` and `source`.
-       """}
+      {"lookup(name)", "Returns a registered definition; see `Registry.lookup`."},
+      {"names()", "Returns the registered names; see `Registry.names`."},
+      {"source(path)", "Returns a module's source text; see `Registry.source`."},
+      {"load(sources)", "Loads code and moves names; see `Registry.load`."},
+      {"read_only()", "Returns a read-only reference; see `Registry.read_only`."}
     ]
 
   alias Glebe.{Code, Native}

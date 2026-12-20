@@ -60,89 +60,13 @@ defmodule Glebe.HTTP do
   use Glebe.Native,
     path: "glebe/http",
     doc: """
-    Sends HTTP requests to the origins its scope allows. The library
-    module glebe/http wraps these messages.
-
-    A request is a map with string keys:
-
-      * "url" - required, an http or https URL. User information
-        (https://user:pw@host/) and a `%` in the host are refused, and
-        the fragment is never sent.
-      * "limit" - required, the most bytes of response body to accept,
-        an integer from 0 to the host's maximum (16 MiB by default). A
-        longer body fails the request.
-      * "method" - "GET" (the default), "HEAD", "POST", "PUT", "PATCH",
-        "DELETE" or "OPTIONS".
-      * "headers" - a map from field name to value: a string, a secret,
-        or a list of strings and secrets, which the client joins, such
-        as `["Bearer ", token]`. The client writes Host, Content-Length
-        and Connection itself, and refuses those, Transfer-Encoding and
-        the other fields that frame a message or are hop-by-hop. A value
-        can't hold CR, LF, NUL or another control character other than
-        tab, or begin or end with a space or tab.
-      * "body" - a string, bytes, or nil (the default). GET and HEAD
-        have none.
-      * "deadline" - seconds for the whole exchange, every redirect
-        included: 30 by default, at most the host's maximum (600 by
-        default).
-      * "stall" - seconds with no byte moving before the request fails,
-        even with time left before the deadline: the host's default (30)
-        unless given. A server that sends nothing until its whole answer
-        is ready, such as a model API without streaming, needs one as
-        long as the deadline.
-      * "redirects" - how many redirects to follow, from 0 (the
-        default) to 10. A redirect not followed comes back as the
-        response.
-      * "bytes" - true to get the body as bytes, whatever they hold.
-        False by default, and then a body that isn't UTF-8 fails the
-        request with reason "not_text".
-
-    A key outside these, or a value of the wrong form, raises `type`.
-
-    Every request, and every redirect it follows, goes only to an origin
-    the reference's scope allows, and only to addresses the host's
-    policy allows: by default the public internet, with no loopback or
-    private address. A redirect from https to http is refused. A
-    redirect to another origin drops Authorization, Cookie and
-    Proxy-Authorization, and each field holding a secret not bound to
-    the new origin. A 301, 302 or 303 after a method other than GET or
-    HEAD becomes a GET without a body.
-
-    The host may bind header fields, such as an API key, to an origin:
-    the client adds them to that origin's requests, so guest code never
-    writes them. A secret is sent only to the origins it is bound to; a
-    request whose URL's origin isn't bound to one of its secrets raises
-    `http` with reason "forbidden".
-
-    A request that got no usable response raises an error of kind
-    `http` with "sent" and "reason". "sent" is "not_sent" when no byte
-    was written, so sending again can't repeat an effect; "maybe_sent"
-    when the connection failed after some of it was written; and
-    "bad_response" when the server answered and the response was
-    refused. "reason" is one of "forbidden", "resolve", "connect",
-    "tls", "timeout", "stall", "closed", "truncated", "malformed",
-    "too_large", "not_text", "redirect", "busy" and "internal". Retry
-    only a "not_sent" failure or an idempotent request. Each request
-    uses a connection of its own, so it is never sent twice. A response
-    head is at most 64 KiB and 100 fields.
+    Sends HTTP requests to the origins its scope allows. Guest code
+    reaches it through the functions of the library module glebe/http,
+    whose docs describe requests, scopes and errors.
     """,
     handlers: [
-      {"request(req)",
-       """
-       Sends the request map `req` and returns `(status, headers,
-       body)`: the status as an integer, the headers as a list of `(name,
-       value)` tuples in the order they arrived, names lowercase, and the
-       body as a string, or as bytes when `req` says "bytes": true.
-       Raises `http` when no usable response came, and `type` for a
-       malformed request. A `call` that waits for it needs a deadline
-       longer than the request's.
-       """},
-      {"scope(origin)",
-       """
-       Returns a reference to the same actor that reaches only `origin`,
-       such as "https://api.example.com". A reference already scoped can
-       only be scoped to its own origin: nothing widens a scope.
-       """}
+      {"request(req)", "Sends a request; see `Http.request`."},
+      {"scope(origin)", "Returns a reference with a narrower scope; see `Http.scope`."}
     ]
 
   alias Glebe.HTTP.{Address, Client, Request}

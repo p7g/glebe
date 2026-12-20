@@ -1,7 +1,10 @@
-// Functions over a random source reference, which a host makes with
-// Glebe.Random.start.
+// Returns random values through a random source reference. An actor
+// gets one in a message, from the host or from an actor that holds one.
+// A host may seed a source for tests, so that it returns the same
+// values in the same order.
 
-/// Returns an integer from `low` to `high`, both included.
+/// Returns an integer from `low` to `high`, both included. Raises `type`
+/// unless both are integers with `low <= high`.
 fn int(random, low, high) {
   return call(random, (:int, low, high))
 }
@@ -11,8 +14,9 @@ fn float(random) {
   return call(random, (:float,))
 }
 
-/// Returns `n` random bytes, at most 65,536, as a bytes value. Unless
-/// the host gave the source a seed, they are strong enough for tokens:
+/// Returns `n` random bytes, at most 65,536, as a bytes value. Raises
+/// `type` for any other `n`. Unless the host seeded the source, the
+/// bytes are strong enough for tokens:
 /// `Bytes.to_hex(Random.bytes(random, 16))`.
 fn bytes(random, n) {
   return call(random, (:bytes, n))

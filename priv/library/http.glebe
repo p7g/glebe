@@ -1,37 +1,96 @@
-// Functions over an HTTP client reference, which a host makes with
-// Glebe.HTTP.start.
+// Sends HTTP requests through an HTTP client reference. An actor gets
+// one in a message, from the host or from an actor that holds one.
+//
+// A client sends requests only to the origins its reference's scope
+// allows (see `scope`), and only to addresses the host's policy allows:
+// by default the public internet, with no loopback or private address.
+// The same rules hold for every redirect a request follows. A redirect
+// from https to http is refused. A redirect to another origin drops
+// Authorization, Cookie and Proxy-Authorization, and each field holding
+// a secret not bound to the new origin. A 301, 302 or 303 after a
+// method other than GET or HEAD becomes a GET without a body.
+//
+// The host may bind header fields, such as an API key, to an origin.
+// The client adds them to that origin's requests, so guest code never
+// writes them. A secret from glebe/secrets is sent only to the origins
+// the host bound it to.
 
-/// Sends the request map `req` and returns `(status, headers, body)`.
-/// `req` needs "url" and "limit", the most bytes of response body to
-/// accept, and may give "method" (default "GET"), "headers" (a map from
-/// name to value), "body" (a string or bytes), "deadline" (seconds for
-/// the whole exchange, default 30), "stall" (seconds with no byte moving
-/// before it fails, default the host's, usually 30), "redirects" (how
-/// many to follow, default 0) and "bytes" (true to get the body as
-/// bytes rather than a string that must be UTF-8). `headers` in the
-/// result is a list of `(name, value)` tuples with lowercase names.
-/// Raises `http` when no usable response came back:
-/// `err["sent"]` is "not_sent", "maybe_sent" or "bad_response", and
-/// `err["reason"]` says why. Raises `type` for a malformed request.
+/// Sends the request map `req` and returns `(status, headers, body)`:
+/// the status as an integer, the headers as a list of `(name, value)`
+/// tuples in the order they arrived, names lowercase, and the body as a
+/// string, or as bytes when `req` sets "bytes" to true. Each request
+/// uses a connection of its own, so it is never sent twice.
+///
+/// `req` is a map with string keys:
+///
+///   * "url" - required, an http or https URL. User information
+///     (https://user:pw@host/) and a `%` in the host are refused, and
+///     the fragment is never sent.
+///   * "limit" - required, the most bytes of response body to accept,
+///     an integer from 0 to the host's maximum (16 MiB by default). A
+///     longer body fails the request.
+///   * "method" - "GET" (the default), "HEAD", "POST", "PUT", "PATCH",
+///     "DELETE" or "OPTIONS".
+///   * "headers" - a map from field name to value: a string, a secret,
+///     or a list of strings and secrets, which the client joins, such
+///     as `["Bearer ", token]`. The client writes Host, Content-Length
+///     and Connection itself, and refuses those, Transfer-Encoding and
+///     the other fields that frame a message or are hop-by-hop. A value
+///     can't hold CR, LF, NUL or another control character other than
+///     tab, or begin or end with a space or tab.
+///   * "body" - a string, bytes, or nil (the default). GET and HEAD
+///     have none.
+///   * "deadline" - seconds for the whole exchange, every redirect
+///     included: 30 by default, at most the host's maximum (600 by
+///     default).
+///   * "stall" - seconds with no byte moving before the request fails,
+///     even with time left before the deadline: the host's default (30)
+///     unless given. A server that sends nothing until its whole answer
+///     is ready, such as a model API without streaming, needs one as
+///     long as the deadline.
+///   * "redirects" - how many redirects to follow, from 0 (the
+///     default) to 10. A redirect not followed comes back as the
+///     response.
+///   * "bytes" - true to get the body as bytes, whatever they hold.
+///     False by default, and then a body that isn't UTF-8 fails the
+///     request with reason "not_text".
+///
+/// Raises `type` for a key outside these or a value of the wrong form.
+///
+/// Raises `http` when no usable response came back, with `err["sent"]`
+/// and `err["reason"]`. "sent" is "not_sent" when no byte was written,
+/// so sending again can't repeat an effect; "maybe_sent" when the
+/// connection failed after some of the request was written; and
+/// "bad_response" when the server answered and the response was
+/// refused. "reason" is one of "forbidden", "resolve", "connect", "tls",
+/// "timeout", "stall", "closed", "truncated", "malformed", "too_large",
+/// "not_text", "redirect", "busy" and "internal". A request to an origin
+/// that one of its secrets isn't bound to fails with "forbidden" before
+/// anything is sent. Retry only a "not_sent" failure or an idempotent
+/// request. A response head is at most 64 KiB and 100 fields.
+///
+/// Raises `timeout` when the calling turn's deadline passes before the
+/// request ends.
 fn request(http, req) {
   return call(http, (:request, req))
 }
 
 /// Sends a GET to `url`, accepting at most `limit` bytes of body, and
-/// returns `(status, headers, body)`.
+/// returns `(status, headers, body)`. Raises as `request` does.
 fn get(http, url, limit) {
   return call(http, (:request, {"url": url, "limit": limit}))
 }
 
 /// Sends a POST of `body` to `url` with the map `headers`, accepting at
 /// most `limit` bytes of body, and returns `(status, headers, body)`.
+/// Raises as `request` does.
 fn post(http, url, headers, body, limit) {
   return call(http, (:request, {"url": url, "headers": headers, "body": body, "limit": limit}))
 }
 
 /// Returns a reference to the same client that reaches only `origin`,
 /// such as "https://api.example.com". A scoped reference can only be
-/// scoped to its own origin.
+/// scoped to its own origin, so nothing widens a scope.
 fn scope(http, origin) {
   return call(http, (:scope, origin))
 }

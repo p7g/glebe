@@ -1,5 +1,9 @@
-// Functions over a store reference, which a host makes with
-// Glebe.Store.start. Keys are strings.
+// Keeps values by string key through a store reference, and outlives
+// restarts when the host's backend does. An actor gets a store
+// reference in a message, from the host or from an actor that holds
+// one. A value can be anything a message can hold except a reference, a
+// function, an actor definition or a secret, since those mean nothing
+// once the runtime restarts.
 
 /// Returns the value stored under `key`, or nil.
 fn get(store, key) {
@@ -7,7 +11,8 @@ fn get(store, key) {
 }
 
 /// Stores `value` under `key` and returns nil. Raises `bad_value` if
-/// `value` holds a reference, a function or an actor definition.
+/// `value` holds a reference, a function, an actor definition or a
+/// secret.
 fn put(store, key, value) {
   return call(store, (:put, key, value))
 }

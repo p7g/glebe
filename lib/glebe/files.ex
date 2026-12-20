@@ -14,66 +14,18 @@ defmodule Glebe.Files do
   use Glebe.Native,
     path: "glebe/files",
     doc: """
-    Keeps files in one directory. The library module glebe/files wraps
-    these messages. A file that doesn't exist has size 0 and reads as
-    "", and deleting one does nothing.
-
-    A name is one path segment: 1 to 255 bytes, with no `/`, `\\`, NUL
-    or other control character, and not starting with `.`. A name that
-    is a symbolic link or anything but a regular file is refused, so a
-    name can't reach outside the directory.
-
-    Offsets count bytes. A read that starts inside a character raises
-    `bad_value`, since its bytes aren't text; offsets from `append` and
-    from a read's `next` never do. A malformed argument raises `type`; a
-    refused name, a name the reference doesn't reach, or a failure of
-    the file system raises `file_failed` with the name and the system's
-    reason. `append` and `write` reply once the data is on disk, unless
-    the host turned that off.
+    Keeps files in one directory. Guest code reaches it through the
+    functions of the library module glebe/files.
     """,
     handlers: [
-      {"append(name, data)",
-       """
-       Adds `data`, a string or bytes, to the end of the file `name`,
-       creating it if it doesn't exist, and returns the byte offset at
-       which `data` begins.
-       """},
-      {"read(name, offset, count)",
-       """
-       Returns `(text, next)`: at most `count` bytes of the file from
-       byte `offset`, cut back to whole UTF-8 characters, and the offset
-       just after them. `text` is "" at or past the end. `count` is an
-       integer from 4 to the host's largest read (1 MiB by default), so
-       a read always takes at least one character.
-       """},
-      {"read_bytes(name, offset, count)",
-       """
-       Returns `(bytes, next)`: at most `count` bytes of the file from
-       byte `offset`, as a bytes value whatever they hold, and the
-       offset just after them. `count` is an integer from 1 to the
-       host's largest read.
-       """},
-      {"size(name)", "Returns the file's size in bytes."},
-      {"write(name, data)",
-       """
-       Replaces the file's contents with `data`, a string or bytes,
-       atomically: a reader sees the old contents or the new. Returns
-       nil.
-       """},
-      {"delete(name)", "Removes the file. Returns nil."},
-      {"append_only()",
-       """
-       Returns a reference to the same directory that takes only
-       `append`, `read`, `read_bytes`, `size`, `append_only` and `only`,
-       so it can't change what is already written.
-       """},
-      {"only(name)",
-       """
-       Returns a reference to the same directory that reaches only the
-       file `name`, with the same messages as the reference it came
-       from. A reference that reaches one file can only make another to
-       that same file.
-       """}
+      {"append(name, data)", "Adds to a file; see `Files.append`."},
+      {"read(name, offset, count)", "Reads text from a file; see `Files.read`."},
+      {"read_bytes(name, offset, count)", "Reads bytes from a file; see `Files.read_bytes`."},
+      {"size(name)", "Returns a file's size; see `Files.size`."},
+      {"write(name, data)", "Replaces a file's contents; see `Files.write`."},
+      {"delete(name)", "Removes a file; see `Files.delete`."},
+      {"append_only()", "Returns an append-only reference; see `Files.append_only`."},
+      {"only(name)", "Returns a reference to one file; see `Files.only`."}
     ]
 
   alias Glebe.Native

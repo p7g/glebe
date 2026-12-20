@@ -1,44 +1,75 @@
-// Functions over a socket reference, which a host makes with
-// Glebe.Socket.start, and over the connections it opens.
+// Opens TCP connections, optionally over TLS, through a socket
+// reference, and works on the connections it opens. An actor gets a
+// socket reference in a message, from the host or from an actor that
+// holds one.
+//
+// Every connection goes only to a host and port within the reference's
+// scope (see `scope`), and only to an address the host's policy allows:
+// by default the public internet, with no loopback or private address.
+// With "tls" true, the server's certificate must lead to a trusted
+// authority and name the host, as HTTPS checks it.
+//
+// The bytes that arrive on a connection go to its owner, the `target`
+// of `connect`, one chunk each time the owner asks with `next`, so a
+// slow owner is never flooded. The owner gets them as if it had sent
+// them to itself. A connection ends after `close`, after it delivers
+// `(:socket_closed, ...)`, when a write fails, and when its owner ends.
+// A message to an ended connection raises `stopped`. `write` and `next`
+// charge the calling turn fuel per byte: `write` for the bytes written,
+// `next` for the bytes delivered since the previous `next`.
+//
+// A connection that fails raises an error of kind `socket` with
+// `err["reason"]`, which each function below lists. Arguments of the
+// wrong form raise `type`.
 
 /// Connects to `port` on `host` and returns the connection's reference.
-/// The actor `target` owns the connection: after each `Socket.next`, it
-/// gets the next bytes as `(:socket_data, conn, bytes)`, or
-/// `(:socket_closed, conn, reason)` once the server has closed, with
-/// `reason` "closed" or "error". The connection closes when its owner
-/// ends. `opts` is a map that may give "tls" (true to speak TLS, checking
-/// the server's certificate against `host`), "timeout" (seconds to
-/// connect, default 10) and "read_size" (the most bytes one message
-/// carries, default 65536). Raises `socket` with `err["reason"]`
-/// "forbidden" for a host or address this reference may not reach, and
-/// "resolve", "connect", "tls", "timeout" or "busy" when connecting fails.
+/// The actor `target` reaches owns the connection.
+///
+/// `opts` is a map, which may be empty, with any of "tls", true to speak
+/// TLS 1.2 or 1.3 (false by default); "timeout", the seconds for
+/// resolving, connecting and the handshake together (10 by default, at
+/// most the host's maximum); and "read_size", the most bytes one
+/// `(:socket_data, ...)` message carries (65,536 by default).
+///
+/// Raises `socket` with reason "forbidden" for a host, port or address
+/// outside the scope or the address policy, and "resolve", "connect",
+/// "tls", "timeout" or "busy" (too many connections open) when
+/// connecting fails.
 fn connect(net, host, port, target, opts) {
   return call(net, (:connect, host, port, target, opts))
 }
 
-/// Returns a reference to the same socket native that connects only to
+/// Returns a reference to the same socket actor that connects only to
 /// `host`, and only to `port` unless it is nil. A scoped reference can
-/// only be scoped within its own scope.
+/// only be scoped within its own scope, so nothing widens a scope.
 fn scope(net, host, port) {
   return call(net, (:scope, host, port))
 }
 
 /// Writes `data`, a string, bytes, or a list of strings and bytes
-/// written one after another, to the connection `conn`. Raises
-/// `socket` with `err["reason"]` "closed", "stall" or "too_large" when the
-/// write fails, after which the connection is closed.
+/// written one after another, to the connection `conn`, and returns nil
+/// once the bytes are handed to the operating system. Takes at most the
+/// host's maximum at once (16 MiB by default). A list saves joining the
+/// parts first. Raises `socket` with reason "closed", "stall" (the
+/// server stopped reading) or "too_large" when the write fails, after
+/// which the connection is closed.
 fn write(conn, data) {
   return call(conn, (:write, data))
 }
 
-/// Asks for the next bytes of `conn`, which arrive at its owner as
-/// `(:socket_data, conn, bytes)`. Nothing more arrives until the owner
-/// asks again.
+/// Asks for the next bytes of `conn`, and returns nil at once. They
+/// arrive at its owner as `(:socket_data, conn, bytes)`, with at most
+/// "read_size" bytes. Nothing more arrives until the owner asks again.
+/// When the server has closed the connection and every byte has been
+/// delivered, the ask brings `(:socket_closed, conn, reason)` instead:
+/// `reason` is "closed" for an orderly close and "error" for a failed
+/// connection.
 fn next(conn) {
   return call(conn, (:next,))
 }
 
-/// Closes the connection `conn`. Nothing more arrives at its owner.
+/// Closes the connection `conn` and returns nil. Nothing more arrives at
+/// its owner.
 fn close(conn) {
   return call(conn, (:close,))
 }

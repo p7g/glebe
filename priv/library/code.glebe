@@ -1,10 +1,18 @@
-// Functions over a code reference, which a host makes with
-// Glebe.CodeLoader.start.
+// Loads code through a code loader reference without registering it:
+// the registry's names don't move. An actor gets one in a message, from
+// the host or from an actor that holds one, and `Runtimes.code` in
+// glebe/runtimes returns one for a runtime it started.
+//
+// Loading grants nothing, but each load adds to the code store until no
+// value refers to the new versions.
 
 /// Loads `sources`, a map from module path to source text, against the
-/// registry without moving its names. Returns a map from definition
-/// name to definition. Raises `eval` for code that doesn't check.
-/// Loading the same sources into a registry gives the same versions.
+/// loader's registry without moving its names. Returns a map from
+/// definition name, such as "tasks.TaskList", to definition for every
+/// module compiled. Loading the same sources into a registry gives the
+/// same versions. Raises `eval` for code that doesn't check, with each
+/// problem in its "issues" list, and `type` when `sources` isn't a map
+/// from strings to strings.
 fn load(code, sources) {
   return call(code, (:load, sources))
 }
