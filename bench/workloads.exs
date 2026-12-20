@@ -5,13 +5,16 @@
 #
 #     heavy --budget 10m -- mix run bench/workloads.exs [name ...]
 #
-# Each timing is the median of several runs after a warm-up run.
+# Each timing is the median of several runs after a warm-up run: at least
+# 7, and more for a workload that takes under 7 ms.
 
 defmodule Work do
   alias Glebe.{Code, Heap, Turn, Value}
 
   @dir Path.join(__DIR__, "workloads")
   @default_fuel 1_000_000
+  @sample_us 50_000
+  @most_runs 2_000
 
   def source(name), do: File.read!(Path.join(@dir, name <> ".glebe"))
 
@@ -20,9 +23,16 @@ defmodule Work do
     module
   end
 
-  # Returns the median time of `fun` in microseconds.
+  # Returns the median time of `fun` in microseconds, over at least `runs`
+  # runs after a warm-up run.
   def time(fun, runs \\ 7) do
-    fun.()
+    {warm_up, _} = :timer.tc(fun)
+
+    # Time a short workload more often, until the runs add up to about
+    # @sample_us. The median of 7 runs of a 40 microsecond workload moved
+    # by 15% from one run of this script to the next, which read as a
+    # change in the interpreter when there was none.
+    runs = runs |> max(div(@sample_us, max(warm_up, 1))) |> min(@most_runs)
 
     1..runs
     |> Enum.map(fn _ -> elem(:timer.tc(fun), 0) end)
