@@ -137,6 +137,35 @@ defmodule Glebe.HTTPTest do
       assert {:error, _} = Address.policy(["10.0.0.0/33"])
       assert {:error, _} = Address.policy([:anywhere])
     end
+
+    test "a resolver option decides what a name resolves to", %{rt: rt} do
+      server = HTTPServer.start(ok())
+
+      resolver = fn
+        ~c"internal.example", :inet, _ -> {:ok, [{10, 0, 0, 5}]}
+        ~c"local.example", :inet, _ -> {:ok, [{127, 0, 0, 1}]}
+        _, _, _ -> {:error, :nxdomain}
+      end
+
+      public = start(rt, resolver: resolver)
+      loopback = start(rt, resolver: resolver, addresses: @loopback)
+      url = &"http://#{&1}:#{server.port}/"
+
+      assert_refused(
+        request(rt, public, %{"url" => url.("internal.example"), "limit" => 10}),
+        "not_sent",
+        "forbidden"
+      )
+
+      assert_refused(
+        request(rt, public, %{"url" => url.("nowhere.example"), "limit" => 10}),
+        "not_sent",
+        "resolve"
+      )
+
+      assert {:ok, {200, _, "ok"}} =
+               request(rt, loopback, %{"url" => url.("local.example"), "limit" => 10})
+    end
   end
 
   describe "scopes" do

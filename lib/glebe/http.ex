@@ -217,6 +217,8 @@ defmodule Glebe.HTTP do
       reason `"busy"`. 16 by default.
     * `:cacerts` - the CA certificates to trust, as `:ssl` takes them.
       The system's, from `:public_key.cacerts_get/0`, by default.
+    * `:resolver` - a function that resolves names, as `Glebe.Net.resolve/3`
+      takes it. For tests.
   """
   def start(rt, opts \\ []), do: Native.start(rt, __MODULE__, opts)
 
@@ -239,6 +241,7 @@ defmodule Glebe.HTTP do
          max_stall: round(opts[:max_stall] * 1000),
          max_requests: opts[:max_requests],
          cacerts: Keyword.get_lazy(opts, :cacerts, &:public_key.cacerts_get/0),
+         resolver: opts[:resolver],
          pending: %{},
          # Each budget's count, window in milliseconds, and the times of
          # the requests sent within it, newest first.
@@ -358,6 +361,10 @@ defmodule Glebe.HTTP do
         stall: request.stall,
         cacerts: state.cacerts
       }
+
+      # `Glebe.Net.resolve/3` uses the system's resolver unless the
+      # options name one.
+      ctx = if state.resolver, do: Map.put(ctx, :resolver, state.resolver), else: ctx
 
       {_pid, monitor} = spawn_monitor(fn -> work(request, ctx, from) end)
       {:noreply, put_in(state.pending[monitor], from)}
