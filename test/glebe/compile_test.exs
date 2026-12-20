@@ -792,18 +792,24 @@ defmodule Glebe.CompileTest do
     # Returns `{lines, log, n}` for a block of random statements: its
     # source lines, what it appends to `log` when it runs, and the next
     # unused number. `scope` holds `{expression, value}` for each local in
-    # scope. Every block ends by logging the values of all of them, so a
-    # local whose slot another local or a waiting value took shows up as a
-    # wrong log.
+    # scope. Statements here and there log the values of some of them, so
+    # a local whose slot another local or a waiting value took while it
+    # was still to be read shows up as a wrong log.
     defp random_block(scope, depth, n) do
       {lines, log, scope, n} =
-        Enum.reduce(1..(2 + :rand.uniform(4)), {[], [], scope, n}, fn _, {lines, log, scope, n} ->
-          {more, logged, scope, n} = random_stmt(:rand.uniform(9), scope, depth, n)
+        Enum.reduce(1..(2 + :rand.uniform(5)), {[], [], scope, n}, fn _, {lines, log, scope, n} ->
+          {more, logged, scope, n} = random_stmt(:rand.uniform(11), scope, depth, n)
           {lines ++ more, log ++ logged, scope, n}
         end)
 
-      {exprs, values} = Enum.unzip(scope)
-      {lines ++ ["List.push(log, [#{Enum.join(exprs, ", ")}])"], log ++ [values], n}
+      {more, logged, _scope, n} = random_stmt(10, scope, depth, n)
+      {lines ++ more, log ++ logged, n}
+    end
+
+    # Log some of the locals in scope.
+    defp random_stmt(kind, scope, _depth, n) when kind >= 10 do
+      {exprs, values} = scope |> Enum.filter(fn _ -> :rand.uniform(2) == 1 end) |> Enum.unzip()
+      {["List.push(log, [#{Enum.join(exprs, ", ")}])"], [values], scope, n}
     end
 
     defp random_stmt(kind, scope, _depth, n) when kind <= 2,
@@ -864,12 +870,66 @@ defmodule Glebe.CompileTest do
 
     test "every local in scope keeps its value in random nested blocks" do
       # The BEAM back end takes most of a second to compile each program.
-      for seed <- 1..40 do
+      for seed <- 1..60 do
         :rand.seed(:exsss, {seed, 0, 0})
         {lines, log, _n} = random_block([], 3, 1)
         body = Enum.join(["let log = []"] ++ lines ++ ["return log"], "\n")
         assert {seed, value(body, "fn id(x) { return x }")} == {seed, log}
       end
+    end
+
+    test "a local used in a loop keeps its slot until the loop ends" do
+      # `a` and `n` are last named before `b` and `c` are declared, and a
+      # later iteration reads them again.
+      body = """
+      let a = 5
+      let n = 3
+      let sum = 0
+      let i = 0
+      while i < n {
+        sum += a
+        let b = i * 10
+        let c = b + 1
+        sum += c
+        i += 1
+      }
+      for j in 0..3 {
+        sum += a
+        let d = j * 100
+        let e = d + 1
+        sum += e
+      }
+      return sum
+      """
+
+      assert value(body) == 15 + 33 + 15 + 303
+    end
+
+    test "a local used after a try keeps its slot through it" do
+      body = """
+      let a = 5
+      let b = 6
+      let log = []
+      try {
+        let c = a + 1
+        let d = c + 1
+        List.push(log, d)
+        raise {"kind": "x"}
+      } catch err {
+        let e = 8
+        let f = e + 1
+        List.push(log, f)
+      } finally {
+        let g = 10
+        let h = g + 1
+        List.push(log, h + b)
+      }
+      let i = 20
+      List.push(log, i + b)
+      return log
+      """
+
+      assert value(body) == [7, 9, 17, 26]
     end
 
     test "locals of blocks that follow one another fit in the local arguments" do

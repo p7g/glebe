@@ -15,7 +15,8 @@ defmodule Glebe.Compile do
   chain of tail calls, and the BEAM saves no locals on its stack between
   closures. The locals travel as separate arguments, up to a fixed
   number, and the rest in one tuple (see `Glebe.Compile.Shape`). Two
-  locals that are never in scope together can share an argument.
+  locals share an argument when one is last used before the other is
+  declared.
 
   `k` says what runs after the innermost loop the statement is in; the
   code for `while` describes it. While an expression is worked out, `k`
@@ -508,29 +509,30 @@ defmodule Glebe.Compile do
 
   # Returns `{slots, spilled}`: a map from each local id the entry uses to
   # its slot (see `Glebe.Compile.Shape`), and how many slots are in the
-  # tuple. Two locals share a local argument when no statement has both
-  # in scope. Each `for` also gets a slot, under `{:for, id}` for its
-  # first variable `id`, for the elements it hasn't reached yet, unless
-  # its variable does the counting (see `counts?/2`).
+  # tuple. Two locals share a local argument when one is last used before
+  # the other is declared. Each `for` also gets a slot, under `{:for, id}`
+  # for its first variable `id`, for the elements it hasn't reached yet,
+  # unless its variable does the counting (see `counts?/2`).
   defp slots(params, captures, body, boxed) do
-    weights = Map.new(captures, &{&1, 1})
-    {weights, spans, stop} = scope(body, 1, boxed, {weights, %{}, 0})
-    whole = {0, stop}
+    # Parameters and captures have their values before the first
+    # statement.
+    locals = Map.new(params ++ captures, &{&1, {1, 0, 0}})
+    {locals, _clock} = block(body, 1, boxed, {locals, 0})
 
     # Parameter `i` takes argument `i`.
     {in_regs, late} = Enum.split(params, Shape.regs())
     slots = in_regs |> Enum.with_index() |> Map.new(fn {id, j} -> {id, {:reg, j}} end)
-    taken = Map.new(0..(length(in_regs) - 1)//1, &{&1, [whole]})
+    taken = for {id, j} <- Enum.with_index(in_regs), into: %{}, do: {j, [span(locals, id)]}
 
-    # Each other local takes the first argument that no local in scope
-    # with it has. The locals used most choose first, counting a use in a
-    # loop as 8 uses. `taken` maps an argument to the spans of its locals.
+    # Each other local takes the first argument whose locals are all out
+    # of use while it is in use. The locals used most choose first.
+    # `taken` maps an argument to the spans of its locals.
     {slots, _taken, rest} =
-      weights
+      locals
       |> Map.drop(params)
-      |> Enum.sort_by(fn {id, weight} -> {-weight, id} end)
-      |> Enum.reduce({slots, taken, []}, fn {id, _weight}, {slots, taken, rest} ->
-        span = Map.get(spans, id, whole)
+      |> Enum.sort_by(fn {id, {weight, _, _}} -> {-weight, id} end)
+      |> Enum.reduce({slots, taken, []}, fn {id, _}, {slots, taken, rest} ->
+        span = span(locals, id)
 
         j =
           Enum.find(0..(Shape.regs() - 1), fn j ->
@@ -547,89 +549,108 @@ defmodule Glebe.Compile do
     {Map.merge(slots, over), length(in_over)}
   end
 
+  defp span(locals, id) do
+    {_weight, from, to} = Map.fetch!(locals, id)
+    {from, to}
+  end
+
   defp overlap?({from, to}, {other_from, other_to}), do: from <= other_to and other_from <= to
 
-  # Walks the block `stmts` and returns `{weights, spans, clock}`.
-  # `weights` gains `weight` for each use of a local. `spans` maps a local
-  # to `{from, to}`, the first and the last statement that has it in
-  # scope, counting statements in the order they are written. `clock` is
-  # the count so far.
-  defp scope(stmts, weight, boxed, {_, _, from} = acc) do
-    {weights, spans, clock} = Enum.reduce(stmts, acc, &span(&1, weight, boxed, &2))
+  # Walks the block `stmts` and returns `{locals, clock}`. `locals` maps
+  # each local to `{weight, from, to}`. `weight` counts its uses, a use in
+  # a loop as 8 uses. `from` and `to` are the statements that declare it
+  # and that use it last, as numbers that count statements in the order
+  # they are written. `clock` is the number of the last statement so far.
+  #
+  # The slots of two locals are safe to share only if every use of each
+  # is counted here. A use this walk missed would read the other local's
+  # value.
+  defp block(stmts, weight, boxed, acc), do: Enum.reduce(stmts, acc, &live(&1, weight, boxed, &2))
 
-    # Close the spans of the locals this block declared.
-    spans =
-      Map.new(spans, fn
-        {id, {start, :open}} when start > from -> {id, {start, clock}}
-        other -> other
-      end)
-
-    {weights, spans, clock}
-  end
-
-  defp span({:let, _, ids, expr}, weight, _boxed, {weights, spans, clock}) when is_list(ids) do
+  defp live({:let, _, ids, expr}, weight, _boxed, {locals, clock}) when is_list(ids) do
     clock = clock + 1
-    weights = Enum.reduce(ids, weigh(expr, weight, weights), &used(&2, &1, weight))
-    {weights, Enum.reduce(ids, spans, &Map.put(&2, &1, {clock, :open})), clock}
+    locals = uses(expr, weight, clock, locals)
+    {Enum.reduce(ids, locals, &Map.put(&2, &1, {weight, clock, clock})), clock}
   end
 
-  defp span({:if, _, clauses, else_body}, weight, boxed, {weights, spans, clock}) do
-    conds = Enum.map(clauses, &elem(&1, 0))
-    acc = {weigh(conds, weight, weights), spans, clock + 1}
+  defp live({:if, _, clauses, else_body}, weight, boxed, {locals, clock}) do
+    # Every condition runs before the body of its clause or of a later
+    # one, so the conditions count as one statement before the bodies.
+    clock = clock + 1
+    locals = uses(Enum.map(clauses, &elem(&1, 0)), weight, clock, locals)
 
-    Enum.reduce(Enum.map(clauses, &elem(&1, 1)) ++ [else_body || []], acc, fn body, acc ->
-      scope(body, weight, boxed, acc)
+    Enum.reduce(Enum.map(clauses, &elem(&1, 1)) ++ [else_body || []], {locals, clock}, fn body,
+                                                                                          acc ->
+      block(body, weight, boxed, acc)
     end)
   end
 
-  defp span({:while, _, cond, body}, weight, boxed, {weights, spans, clock}),
-    do: scope(body, weight * 8, boxed, {weigh(cond, weight * 8, weights), spans, clock + 1})
+  defp live({:while, _, cond, body}, weight, boxed, {locals, clock}) do
+    start = clock + 1
+    locals = uses(cond, weight * 8, start, locals)
+    {locals, stop} = block(body, weight * 8, boxed, {locals, start})
+    {repeated(locals, start, stop), stop}
+  end
 
-  defp span({:for, _, ids, iterable, body} = node, weight, boxed, {weights, spans, clock})
+  defp live({:for, _, ids, iterable, body} = node, weight, boxed, {locals, clock})
        when is_list(ids) do
-    start = clock + 1
+    # The iterable is worked out once, before the loop.
+    locals = uses(iterable, weight, clock + 1, locals)
+    start = clock + 2
     hidden = if counts?(node, boxed), do: ids, else: [{:for, hd(ids)} | ids]
-    weights = Enum.reduce(hidden, weigh(iterable, weight, weights), &used(&2, &1, weight * 8))
-    {weights, spans, clock} = scope(body, weight * 8, boxed, {weights, spans, start})
-    {weights, Enum.reduce(hidden, spans, &Map.put(&2, &1, {start, clock})), clock}
+    locals = Enum.reduce(hidden, locals, &Map.put(&2, &1, {weight * 8, start, start}))
+    {locals, stop} = block(body, weight * 8, boxed, {locals, start})
+
+    # The loop's own locals are in use until it ends.
+    locals = Enum.reduce(hidden, locals, &used(&2, &1, 0, stop))
+    {repeated(locals, start, stop), stop}
   end
 
-  defp span({:try, _, body, catch_id, catch_body, finally_body}, weight, boxed, acc) do
-    {weights, spans, clock} = acc
-    start = clock + 1
-    acc = {weights, spans, start}
-
-    {weights, spans, clock} =
-      Enum.reduce([body, catch_body || [], finally_body || []], acc, fn body, acc ->
-        scope(body, weight, boxed, acc)
-      end)
-
-    if catch_id,
-      do: {used(weights, catch_id, weight), Map.put(spans, catch_id, {start, clock}), clock},
-      else: {weights, spans, clock}
+  defp live({:try, _, body, catch_id, catch_body, finally_body}, weight, boxed, {locals, clock}) do
+    {locals, clock} = block(body, weight, boxed, {locals, clock + 1})
+    # The catch variable gets its value when the catch body starts.
+    clock = clock + 1
+    locals = if catch_id, do: Map.put(locals, catch_id, {weight, clock, clock}), else: locals
+    {locals, clock} = block(catch_body || [], weight, boxed, {locals, clock})
+    block(finally_body || [], weight, boxed, {locals, clock})
   end
 
-  defp span(stmt, weight, _boxed, {weights, spans, clock}),
-    do: {weigh(stmt, weight, weights), spans, clock + 1}
+  defp live(stmt, weight, _boxed, {locals, clock}),
+    do: {uses(stmt, weight, clock + 1, locals), clock + 1}
 
-  # Adds `weight` to `acc` for each use of a local in the expression or
-  # simple statement `tree`. A lambda uses only the locals it captures;
-  # its body is another entry.
-  defp weigh({:fn, _, ids, _body, captures}, weight, acc)
+  # Returns `locals` with every local that a loop uses, and that was
+  # declared before it, in use until the loop ends. The loop is the
+  # statements `start` to `stop`. A later iteration can use such a local
+  # after any statement of the loop has run.
+  defp repeated(locals, start, stop) do
+    Map.new(locals, fn
+      {id, {weight, from, to}} when from < start and to >= start -> {id, {weight, from, stop}}
+      other -> other
+    end)
+  end
+
+  # Counts each use of a local in the expression or simple statement
+  # `tree`, which is part of statement `clock`. An assignment to a local
+  # is a use of it. A lambda uses only the locals it captures; its body is
+  # another entry.
+  defp uses({:fn, _, ids, _body, captures}, weight, clock, locals)
        when is_list(ids) and is_list(captures),
-       do: Enum.reduce(captures, acc, &used(&2, &1, weight))
+       do: Enum.reduce(captures, locals, &used(&2, &1, weight, clock))
 
-  defp weigh({:local, _, id}, weight, acc) when is_integer(id), do: used(acc, id, weight)
+  defp uses({:local, _, id}, weight, clock, locals) when is_integer(id),
+    do: used(locals, id, weight, clock)
 
-  defp weigh(tree, weight, acc) when is_tuple(tree),
-    do: weigh(Tuple.to_list(tree), weight, acc)
+  defp uses(tree, weight, clock, locals) when is_tuple(tree),
+    do: uses(Tuple.to_list(tree), weight, clock, locals)
 
-  defp weigh(tree, weight, acc) when is_list(tree),
-    do: Enum.reduce(tree, acc, &weigh(&1, weight, &2))
+  defp uses(tree, weight, clock, locals) when is_list(tree),
+    do: Enum.reduce(tree, locals, &uses(&1, weight, clock, &2))
 
-  defp weigh(_leaf, _weight, acc), do: acc
+  defp uses(_leaf, _weight, _clock, locals), do: locals
 
-  defp used(acc, id, weight), do: Map.update(acc, id, weight, &(&1 + weight))
+  defp used(locals, id, weight, clock) do
+    Map.update!(locals, id, fn {total, from, to} -> {total + weight, from, max(to, clock)} end)
+  end
 
   defp boxed?(id, ctx), do: MapSet.member?(ctx.boxed, id)
 
