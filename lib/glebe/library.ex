@@ -16,6 +16,9 @@ defmodule Glebe.Library do
     * `glebe/websocket` - a WebSocket client written in Glebe on
       `glebe/socket`: `open`, `write`, `ping` and `close`, and the actor
       `Client` that `open` spawns.
+    * `glebe/runtimes` - `start` and `within`, over a `Glebe.Runtimes`,
+      and `spawn`, `usage`, `limits`, `watch`, `registry` and `stop`,
+      over the runtime references it returns.
 
   Each function of the modules over a native sends one message with
   `call` and returns the reply, so a mistake in a message's name or
