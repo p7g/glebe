@@ -191,7 +191,8 @@ defmodule Glebe.Builtins do
        Returns `value` as a float. Reads a string holding a decimal
        number with an optional sign, fraction and exponent, and
        whitespace around it, such as "-2.5e3". A point needs a digit on
-       each side. Raises `type` for any other string or value.
+       each side. Raises `type` for any other string or value, and
+       `arithmetic` for an integer of 2^1024 or more.
        """},
       {"min(a, b)",
        """

@@ -223,14 +223,22 @@ defmodule Glebe.Builtins.Impl do
 
   defp global("int", [v]), do: type_error("int", "a number or a string", v)
 
-  defp global("float", [v]) when is_number(v), do: v * 1.0
+  defp global("float", [v]) when is_float(v), do: v
+
+  defp global("float", [v]) when is_integer(v) do
+    v * 1.0
+  rescue
+    # An integer of 2^1024 or more has no float.
+    ArithmeticError ->
+      raise_error(:arithmetic, "#{Ops.show(v, Turn.heap(), limit: 200)} is too large for a float")
+  end
 
   defp global("float", [v]) when is_binary(v) do
     Cost.charge("float", byte_size(v))
 
     case Float.parse(String.trim(v)) do
       {n, ""} -> n
-      _ -> raise_error(:type, "#{inspect(v)} isn't a number")
+      _ -> raise_error(:type, "#{Ops.show(v, Turn.heap(), limit: 200)} isn't a number")
     end
   end
 
@@ -382,7 +390,7 @@ defmodule Glebe.Builtins.Impl do
 
   defp list("slice", [l, from, to]) do
     items = charged_items(l, "List.slice")
-    new_list(slice(items, from, to))
+    new_list(slice(items, from, to, "List.slice"))
   end
 
   defp list("from", [{:tup, elements, _}]) do
@@ -590,7 +598,7 @@ defmodule Glebe.Builtins.Impl do
 
   defp string("slice", [s, from, to]) do
     string!(s, "String.slice")
-    slice([], from, to)
+    slice([], from, to, "String.slice")
   end
 
   defp string("repeat", [s, n]) when is_integer(n) and n >= 0 do
@@ -689,7 +697,7 @@ defmodule Glebe.Builtins.Impl do
   # Returns the elements from `from` up to but not including `to`, with
   # negative positions counting from the end and both clamped to the
   # sequence, as Python's slices do.
-  defp slice(items, from, to) when is_integer(from) and is_integer(to) do
+  defp slice(items, from, to, _name) when is_integer(from) and is_integer(to) do
     n = length(items)
     clamp = fn i -> i |> then(&if(&1 < 0, do: &1 + n, else: &1)) |> max(0) |> min(n) end
     a = clamp.(from)
@@ -697,9 +705,9 @@ defmodule Glebe.Builtins.Impl do
     if b > a, do: Enum.slice(items, a, b - a), else: []
   end
 
-  defp slice(_items, from, to) do
+  defp slice(_items, from, to, name) do
     bad = if is_integer(from), do: to, else: from
-    type_error("slice", "integer positions", bad)
+    type_error(name, "integer positions", bad)
   end
 
   defp replace(id, items), do: Turn.put_heap(Heap.list_replace(Turn.heap(), id, items))

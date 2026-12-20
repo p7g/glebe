@@ -387,6 +387,13 @@ defmodule Glebe.CompileTest do
       assert value("return (Int.div(-7, 2), min(1, 2), max((1, 2), (1, 3)))") == {-4, 1, {1, 3}}
     end
 
+    test "float refuses an integer no float holds, and slice errors name their function" do
+      assert {"arithmetic", _} = error("return float(Int.shl(1, 1024))")
+      assert value("return float(Int.shl(1, 1023))") == :math.pow(2, 1023)
+      assert {"type", "List.slice " <> _} = error(~s|return List.slice([1], "a", 2)|)
+      assert {"type", "String.slice " <> _} = error(~s|return String.slice("ab", 0, "b")|)
+    end
+
     test "every built-in has a function for direct calls" do
       for {module, name, arity} <- Glebe.Builtins.all() do
         assert is_function(Glebe.Builtins.Impl.direct(module, name, arity), arity),
