@@ -1,0 +1,58 @@
+// Functions over a runtimes reference, which a host makes with
+// Glebe.Runtimes.start, and over the runtime references it returns.
+
+/// Starts a runtime of its own with `sources`, a map from module path to
+/// source text, loaded into its empty registry, and returns a reference
+/// to it. The runtime holds no references until its holder passes them
+/// to its actors. `limits` is a map with any of "fuel", "memory",
+/// "actors" and "seconds", which bound all its actors together, or nil;
+/// a limit left out takes the most `runtimes` allows. Going over a limit
+/// ends the runtime. Raises `eval` for code that doesn't check, and
+/// `limits` for a limit above what `runtimes` allows.
+fn start(runtimes, sources, limits) {
+  return call(runtimes, (:start, sources, limits))
+}
+
+/// Returns a reference to the same runtimes actor that starts runtimes
+/// with at most `limits`, a map as `start` takes.
+fn within(runtimes, limits) {
+  return call(runtimes, (:within, limits))
+}
+
+/// Starts the definition `name`, such as "app.App", in the runtime `rt`
+/// and returns `(ref, control)` as `spawn` does. Runs no handler.
+fn spawn(rt, name) {
+  return call(rt, (:spawn, name))
+}
+
+/// Returns a map of what the runtime `rt` has used: "fuel", "turns",
+/// "actors" and "memory" (live now), "seconds", its "limits", and
+/// "ended", nil while it runs and then the error that ended it.
+fn usage(rt) {
+  return call(rt, (:usage,))
+}
+
+/// Changes the limits of the runtime `rt`, key by key, up to those of
+/// the reference that started it. Limits below what it has used end it.
+fn limits(rt, limits) {
+  return call(rt, (:limits, limits))
+}
+
+/// Sends `msg`, with the error that ended the runtime `rt` appended, to
+/// `target` once `rt` ends, or at once when it has already ended. The
+/// error's kind is the limit it went over, "fuel", "memory", "actors" or
+/// "time", or "stopped".
+fn watch(rt, target, msg) {
+  return call(rt, (:watch, target, msg))
+}
+
+/// Returns a reference to the registry of the runtime `rt`, which the
+/// functions of glebe/registry take.
+fn registry(rt) {
+  return call(rt, (:registry,))
+}
+
+/// Ends the runtime `rt` and every actor in it at once.
+fn stop(rt) {
+  return call(rt, (:stop,))
+}

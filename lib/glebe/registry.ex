@@ -178,7 +178,9 @@ defmodule Glebe.Registry do
         do: {"#{path}.#{actor}", Glebe.Value.definition(hash, index)}
   end
 
-  defp eval_error(issues) do
+  @doc false
+  # Returns the `eval` error map for a load that failed with `issues`.
+  def eval_error(issues) do
     shown =
       issues
       |> Enum.take(3)

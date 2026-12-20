@@ -11,6 +11,9 @@ defmodule Glebe.Library do
       a `Glebe.HTTP`.
     * `glebe/files` - `append`, `read`, `size`, `write`, `delete` and
       `append_only`, over a `Glebe.Files`.
+    * `glebe/runtimes` - `start` and `within`, over a `Glebe.Runtimes`,
+      and `spawn`, `usage`, `limits`, `watch`, `registry` and `stop`,
+      over the runtime references it returns.
 
   Each function sends one message with `call` and returns the reply, so
   a mistake in a message's name or arguments fails when the module that
