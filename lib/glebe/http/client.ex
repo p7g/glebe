@@ -27,7 +27,7 @@ defmodule Glebe.HTTP.Client do
   # Returns `{:ok, {status, headers, body}}` for `req`, a checked
   # `Glebe.HTTP.Request`, or `{:error, error}` with a `Glebe.HTTP` error
   # map. `ctx` holds `:policy`, `:origins` (nil for any), `:credentials`,
-  # `:stall` in milliseconds and `:cacerts`.
+  # `:unix_sockets`, `:stall` in milliseconds and `:cacerts`.
   def run(%Request{} = req, ctx) do
     deadline = now() + req.deadline
     hop(req, ctx, Map.put(ctx, :deadline, deadline), req.redirects, false)
@@ -114,8 +114,7 @@ defmodule Glebe.HTTP.Client do
   # Returns `{:ok, response}` or `{:error, sent, reason, message}`.
   defp exchange(req, opts) do
     with :ok <- in_scope(req.url, opts),
-         {:ok, addresses} <- resolve(req.url, opts),
-         {:ok, conn} <- connect(addresses, req.url, opts) do
+         {:ok, conn} <- open(req.url, opts) do
       try do
         send_and_read(conn, req, opts)
       after
@@ -132,6 +131,41 @@ defmodule Glebe.HTTP.Client do
       else:
         {:error, "not_sent", "forbidden",
          "#{Request.origin_text(url.origin)} is outside this reference's scope"}
+  end
+
+  # Connect an origin the host sent to a Unix socket there, and any other
+  # through the address policy.
+  defp open(url, opts) do
+    case Map.get(Map.get(opts, :unix_sockets, %{}), url.origin) do
+      nil ->
+        with {:ok, addresses} <- resolve(url, opts), do: connect(addresses, url, opts)
+
+      path ->
+        connect_local(path, opts)
+    end
+  end
+
+  defp connect_local(path, opts) do
+    with {:ok, left} <- left(opts) do
+      tcp = [
+        :binary,
+        packet: :raw,
+        active: false,
+        send_timeout: opts.stall,
+        send_timeout_close: true
+      ]
+
+      case :gen_tcp.connect({:local, path}, 0, tcp, min(left, opts.stall)) do
+        {:ok, socket} ->
+          {:ok, conn(:gen_tcp, socket)}
+
+        {:error, :timeout} ->
+          {:error, "not_sent", "timeout", "the connection to the origin's socket timed out"}
+
+        {:error, reason} ->
+          {:error, "not_sent", "connect", "the origin's socket refused the connection: #{reason}"}
+      end
+    end
   end
 
   defp resolve(url, opts) do

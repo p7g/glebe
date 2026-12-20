@@ -10,19 +10,19 @@ defmodule Glebe.Test.HTTPServer do
   # map (`:method`, `:target`, `:headers` as lowercase-name pairs,
   # `:body`). Every request is also sent to the process that started the
   # server as `{:http_request, port, req}`. With `tls: opts`, the server
-  # speaks TLS with those `:ssl` options.
+  # speaks TLS with those `:ssl` options. With `unix: path`, it listens on
+  # a Unix socket at `path` instead, and its port is the path.
 
   def start(handler, opts \\ []) do
     owner = self()
 
-    {:ok, listen} =
-      :gen_tcp.listen(0, [
-        :binary,
-        active: false,
-        packet: :raw,
-        reuseaddr: true,
-        ip: {127, 0, 0, 1}
-      ])
+    address =
+      case Keyword.get(opts, :unix) do
+        nil -> [reuseaddr: true, ip: {127, 0, 0, 1}]
+        path -> [ifaddr: {:local, path}]
+      end
+
+    {:ok, listen} = :gen_tcp.listen(0, [:binary, active: false, packet: :raw] ++ address)
 
     {:ok, port} = :inet.port(listen)
     tls = Keyword.get(opts, :tls)
