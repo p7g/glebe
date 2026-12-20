@@ -46,6 +46,12 @@ defmodule Glebe.JSONTest do
     end
 
     assert {:error, %{"kind" => "type"}} = run("return JSON.decode(1)")
+
+    assert {:error, %{"message" => "a number in the text is too large"}} =
+             run("return JSON.decode(a0)", ["-1e400"])
+
+    assert {:error, %{"message" => "the text has a string escape that isn't valid"}} =
+             run("return JSON.decode(a0)", [~S|"\uZZZZ"|])
   end
 
   test "an integer past the limit has no Glebe equivalent" do

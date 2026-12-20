@@ -34,11 +34,6 @@ defmodule Glebe.Builtins.JSON do
         :error, reason
         when reason == :unexpected_end or elem(reason, 0) in [:invalid_byte, :unexpected_sequence] ->
           raise_error(:json, message(reason))
-
-        # `:json` calls `binary_to_float` on number text such as "1e400",
-        # which Erlang can't hold.
-        :error, :badarg ->
-          raise_error(:json, "a number in the text is too large")
       end
 
     unless blank?(rest), do: raise_error(:json, "the text continues after its JSON value")
@@ -133,7 +128,13 @@ defmodule Glebe.Builtins.JSON do
 
   defp message({:invalid_byte, byte}), do: "the text has an unexpected byte #{byte}"
   defp message(:unexpected_end), do: "the text ends before its JSON value does"
-  defp message({:unexpected_sequence, _}), do: "the text has a string escape that isn't valid"
+  # `:json` raises `:unexpected_sequence` for an escape it can't read and
+  # for number text such as "1e400", which no float can hold. An escape
+  # starts with a backslash; a number never does.
+  defp message({:unexpected_sequence, "\\" <> _}),
+    do: "the text has a string escape that isn't valid"
+
+  defp message({:unexpected_sequence, _}), do: "a number in the text is too large"
 
   defp build({:json_object, pairs}),
     do: Heap.new_map(Enum.map(pairs, fn {k, v} -> {k, build(v)} end))

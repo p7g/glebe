@@ -6,7 +6,8 @@ defmodule Glebe.Builtins.Impl do
   from `Glebe.Cost` before doing it, or, for `inspect` and `string`, as it
   writes each piece of text. `spawn`, `call`, `send` and `exit` run in
   `Glebe.Builtins.Actors`, as do `describe` and `bindings`, and `eval`
-  runs in `Glebe.Eval`, and `JSON` in `Glebe.Builtins.JSON`.
+  runs in `Glebe.Eval`, `JSON` in `Glebe.Builtins.JSON`, `Bytes` in
+  `Glebe.Builtins.Bytes` and `URL` in `Glebe.Builtins.URL`.
   """
 
   @effects Glebe.Builtins.effects()
@@ -40,6 +41,7 @@ defmodule Glebe.Builtins.Impl do
   def call("Int", "div", [a, b]), do: int_div(a, b)
   def call("Int", name, [a, b]), do: int_bits(name, a, b)
   def call("Bytes", name, args), do: Glebe.Builtins.Bytes.call(name, args)
+  def call("URL", name, args), do: Glebe.Builtins.URL.call(name, args)
   def call("Tuple", "len", [t]), do: tuple_size(tuple!(t, "Tuple.len"))
   def call("JSON", "encode", [v]), do: Glebe.Builtins.JSON.encode(v)
   def call("JSON", "decode", [text]), do: Glebe.Builtins.JSON.decode(text)
@@ -47,32 +49,57 @@ defmodule Glebe.Builtins.Impl do
   def call(module, name, _args),
     do: raise_error(:internal, "#{module}.#{name} isn't available yet")
 
+  # The built-ins that loops call most, with functions that skip `call/3`
+  # and the generic code behind it. The other built-ins get a function
+  # generated below that calls `call/3`.
+  @fast %{
+    {"List", "push", 2} => :list_push,
+    {"List", "len", 1} => :list_len,
+    {"List", "pop", 1} => :list_pop,
+    {"Map", "get", 2} => :map_get,
+    {"Map", "get", 3} => :map_get,
+    {"Map", "has", 2} => :map_has,
+    {"String", "len", 1} => :string_len,
+    {"String", "byte_len", 1} => :string_byte_len,
+    {"Int", "div", 2} => :int_div,
+    {"Int", "and", 2} => :int_and,
+    {"Int", "or", 2} => :int_or,
+    {"Int", "xor", 2} => :int_xor,
+    {"Int", "shl", 2} => :int_shl,
+    {"Int", "shr", 2} => :int_shr,
+    {"Tuple", "len", 1} => :tuple_len,
+    {"Bytes", "len", 1} => :bytes_len,
+    {"Bytes", "at", 2} => :bytes_at,
+    {"Bytes", "slice", 3} => :bytes_slice
+  }
+
+  @direct Map.new(Glebe.Builtins.all(), fn {module, name, _arity} = key ->
+            {key, Map.get(@fast, key, :"direct #{if module, do: module <> "."}#{name}")}
+          end)
+
   @doc """
   Returns a function of `arity` arguments that runs the built-in `name`
-  of `module` as `call/3` does, or nil when the built-in has none.
-  `Glebe.Compile` calls the function directly, which saves building the
-  argument list and finding the built-in by name on each call. Only the
-  built-ins that loops call most have one.
+  of `module` as `call/3` does, or nil when the built-in doesn't take
+  `arity` arguments. `Glebe.Compile` calls the function directly, which
+  saves building the argument list and finding the built-in by name on
+  each call.
   """
-  def direct("List", "push", 2), do: &list_push/2
-  def direct("List", "len", 1), do: &list_len/1
-  def direct("List", "pop", 1), do: &list_pop/1
-  def direct("Map", "get", 2), do: &map_get(&1, &2, nil)
-  def direct("Map", "get", 3), do: &map_get/3
-  def direct("Map", "has", 2), do: &map_has/2
-  def direct("String", "len", 1), do: &string_len/1
-  def direct("String", "byte_len", 1), do: &string_byte_len/1
-  def direct("Int", "div", 2), do: &int_div/2
-  def direct("Int", "and", 2), do: &int_bits("and", &1, &2)
-  def direct("Int", "or", 2), do: &int_bits("or", &1, &2)
-  def direct("Int", "xor", 2), do: &int_xor/2
-  def direct("Int", "shl", 2), do: &int_bits("shl", &1, &2)
-  def direct("Int", "shr", 2), do: &int_bits("shr", &1, &2)
-  def direct("Tuple", "len", 1), do: &tuple_len/1
-  def direct("Bytes", "len", 1), do: &Glebe.Builtins.Bytes.len/1
-  def direct("Bytes", "at", 2), do: &Glebe.Builtins.Bytes.at/2
-  def direct("Bytes", "slice", 3), do: &Glebe.Builtins.Bytes.slice/3
-  def direct(_module, _name, _arity), do: nil
+  def direct(module, name, arity) do
+    case Map.fetch(@direct, {module, name, arity}) do
+      {:ok, function} -> Function.capture(__MODULE__, function, arity)
+      :error -> nil
+    end
+  end
+
+  # Generate a function for each built-in without one in `@fast`.
+  for {{module, name, arity}, function} <- @direct,
+      not Map.has_key?(@fast, {module, name, arity}) do
+    args = Macro.generate_arguments(arity, __MODULE__)
+
+    @doc false
+    def unquote(function)(unquote_splicing(args)),
+      do: call(unquote(module), unquote(name), unquote(args))
+  end
 
   @doc false
   def list_push({:obj, id} = l, v) do
@@ -98,6 +125,9 @@ defmodule Glebe.Builtins.Impl do
   def list_pop(l), do: list("pop", [l])
 
   @doc false
+  def map_get(m, k), do: map_get(m, k, nil)
+
+  @doc false
   def map_get(m, k, default) do
     case Heap.map_fetch(map!(m, "Map.get"), k, &Cost.charge_key/1) do
       {:ok, v} -> v
@@ -119,8 +149,29 @@ defmodule Glebe.Builtins.Impl do
   def tuple_len(t), do: tuple_size(tuple!(t, "Tuple.len"))
 
   @doc false
+  def int_and(a, b), do: int_bits("and", a, b)
+
+  @doc false
+  def int_or(a, b), do: int_bits("or", a, b)
+
+  @doc false
   def int_xor(a, b) when is_integer(a) and is_integer(b), do: Bitwise.bxor(a, b)
   def int_xor(a, b), do: int_bits("xor", a, b)
+
+  @doc false
+  def int_shl(a, b), do: int_bits("shl", a, b)
+
+  @doc false
+  def int_shr(a, b), do: int_bits("shr", a, b)
+
+  @doc false
+  def bytes_len(b), do: Glebe.Builtins.Bytes.len(b)
+
+  @doc false
+  def bytes_at(b, i), do: Glebe.Builtins.Bytes.at(b, i)
+
+  @doc false
+  def bytes_slice(b, from, to), do: Glebe.Builtins.Bytes.slice(b, from, to)
 
   # ---------------------------------------------------------------------
   # Global functions
@@ -141,6 +192,21 @@ defmodule Glebe.Builtins.Impl do
   defp global("send", [ref, msg, on_error]), do: Actors.send(ref, msg, on_error)
   defp global("exit", []), do: Actors.exit()
   defp global("describe", [v]), do: Actors.describe(v)
+
+  defp global("docs", [path]) when is_binary(path) do
+    case Glebe.Docs.docs(path) do
+      nil ->
+        nil
+
+      text ->
+        Cost.charge("docs", byte_size(text))
+        text
+    end
+  end
+
+  defp global("docs", [other]),
+    do: raise_error(:type, "docs takes a module path, a string, not #{Ops.describe(other)}")
+
   defp global("eval", [source, bindings]), do: Glebe.Eval.run(source, bindings)
   defp global("bindings", [pairs]), do: Actors.bindings(pairs)
 
@@ -179,14 +245,22 @@ defmodule Glebe.Builtins.Impl do
 
   defp global("int", [v]), do: type_error("int", "a number or a string", v)
 
-  defp global("float", [v]) when is_number(v), do: v * 1.0
+  defp global("float", [v]) when is_float(v), do: v
+
+  defp global("float", [v]) when is_integer(v) do
+    v * 1.0
+  rescue
+    # An integer of 2^1024 or more has no float.
+    ArithmeticError ->
+      raise_error(:arithmetic, "#{Ops.show(v, limit: 200)} is too large for a float")
+  end
 
   defp global("float", [v]) when is_binary(v) do
     Cost.charge("float", byte_size(v))
 
     case Float.parse(String.trim(v)) do
       {n, ""} -> n
-      _ -> raise_error(:type, "#{inspect(v)} isn't a number")
+      _ -> raise_error(:type, "#{Ops.show(v, limit: 200)} isn't a number")
     end
   end
 
@@ -206,6 +280,7 @@ defmodule Glebe.Builtins.Impl do
   defp type({:obj, id}), do: Atom.to_string(Heap.kind(id))
   defp type({:def, _, _}), do: "definition"
   defp type({:ref, _, _}), do: "reference"
+  defp type({:secret, _}), do: "secret"
   defp type(_), do: "function"
 
   # Returns a deep copy of `v`, preserving sharing and cycles inside it.
@@ -330,7 +405,7 @@ defmodule Glebe.Builtins.Impl do
 
   defp list("slice", [l, from, to]) do
     items = charged_items(l, "List.slice")
-    new_list(slice(items, from, to))
+    new_list(slice(items, from, to, "List.slice"))
   end
 
   defp list("from", [{:tup, elements, _}]) do
@@ -519,9 +594,25 @@ defmodule Glebe.Builtins.Impl do
     String.replace(s, from, to)
   end
 
+  defp string("slice", [s, from, to]) when is_integer(from) and is_integer(to) do
+    s = string!(s, "String.slice")
+
+    # Count the characters only when a position counts from the end.
+    {from, to} =
+      if from < 0 or to < 0 do
+        Cost.charge("String.len", byte_size(s))
+        n = String.length(s)
+        {if(from < 0, do: max(from + n, 0), else: from), if(to < 0, do: to + n, else: to)}
+      else
+        {from, to}
+      end
+
+    if to > from, do: slice_string(s, from, to), else: ""
+  end
+
   defp string("slice", [s, from, to]) do
-    chars = String.graphemes(str(s, "String.slice"))
-    chars |> slice(from, to) |> Enum.join()
+    string!(s, "String.slice")
+    slice([], from, to, "String.slice")
   end
 
   defp string("repeat", [s, n]) when is_integer(n) and n >= 0 do
@@ -541,6 +632,39 @@ defmodule Glebe.Builtins.Impl do
       c -> type_error("String.from_codes", "a list of code points", c)
     end)
     |> List.to_string()
+  end
+
+  # Returns characters `from` up to `to` of `s`, with 0 <= from < to.
+  defp slice_string(s, from, to) do
+    # Walk the characters from the start only as far as `to`, so the work
+    # grows with `to` and not with the length of `s`. A character takes at
+    # least one byte, so charge for `to` bytes before the walk and for the
+    # rest of the bytes walked after it.
+    first = min(to, byte_size(s))
+    Cost.charge("String.slice", first)
+    {rest, start} = skip(s, from, 0)
+    {_rest, size} = skip(rest, to - from, 0)
+    Cost.charge("String.slice", start + size - first)
+    binary_part(s, start, size)
+  end
+
+  # Returns `s` without its first `n` characters, and the number of bytes
+  # they took, added to `bytes`.
+  defp skip(s, 0, bytes), do: {s, bytes}
+
+  # A byte below 128 followed by another is a character of its own, except
+  # for "\r\n". A byte of 128 or more can start a mark that joins the
+  # character before it.
+  defp skip(<<a, b, _::binary>> = s, n, bytes) when a < 128 and b < 128 and a != ?\r do
+    <<_, rest::binary>> = s
+    skip(rest, n - 1, bytes + 1)
+  end
+
+  defp skip(s, n, bytes) do
+    case String.next_grapheme_size(s) do
+      {size, rest} -> skip(rest, n - 1, bytes + size)
+      nil -> {s, bytes}
+    end
   end
 
   # ---------------------------------------------------------------------
@@ -587,7 +711,7 @@ defmodule Glebe.Builtins.Impl do
   # Returns the elements from `from` up to but not including `to`, with
   # negative positions counting from the end and both clamped to the
   # sequence, as Python's slices do.
-  defp slice(items, from, to) when is_integer(from) and is_integer(to) do
+  defp slice(items, from, to, _name) when is_integer(from) and is_integer(to) do
     n = length(items)
     clamp = fn i -> i |> then(&if(&1 < 0, do: &1 + n, else: &1)) |> max(0) |> min(n) end
     a = clamp.(from)
@@ -595,9 +719,9 @@ defmodule Glebe.Builtins.Impl do
     if b > a, do: Enum.slice(items, a, b - a), else: []
   end
 
-  defp slice(_items, from, to) do
+  defp slice(_items, from, to, name) do
     bad = if is_integer(from), do: to, else: from
-    type_error("slice", "integer positions", bad)
+    type_error(name, "integer positions", bad)
   end
 
   defp replace(id, items) do

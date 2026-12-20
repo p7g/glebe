@@ -75,7 +75,7 @@ defmodule Glebe.Collector do
   # between.
   def registered(%Glebe.Code.Module{hash: hash, path: path, refs: refs}, holder) do
     if holder, do: pin(hash, holder)
-    if String.starts_with?(path, Glebe.Library.prefix()), do: pin(hash, :library)
+    if Glebe.Library.library?(path), do: pin(hash, :library)
 
     # An eval can register a module again after a pass started and make
     # new values of it, so note it as if copied.
@@ -180,6 +180,9 @@ defmodule Glebe.Collector do
     :ets.new(@modules, [:named_table, :public, :set])
     :ets.new(@pins, [:named_table, :public, :bag])
     :ets.new(@seen, [:named_table, :public, :set, write_concurrency: true])
+    # Own `Glebe.Code`'s record of recent loads, which lives as long as the
+    # modules it names.
+    :ets.new(:glebe_code_loads, [:named_table, :public, :set, read_concurrency: true])
 
     flags = :atomics.new(3, signed: true)
     :persistent_term.put(@flags, flags)

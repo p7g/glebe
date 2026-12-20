@@ -7,26 +7,32 @@
 #
 # The model is a script, so no time is spent waiting for one. With
 # `unmetered`, every module is compiled without fuel charging.
+#
+# Each turn's fuel and time come from the runtime's `:turns` option. The
+# benchmark passes `runtime: [turns: pid]` to Hearth.Host.start/1 and
+# Hearth.Trial.smoke/2, so hearth must hand that option to
+# Glebe.Runtime.start_link/1.
 
 defmodule HearthBench do
   alias Hearth.{Host, Trial}
 
   @guest Application.app_dir(:hearth, "priv/guest")
 
-  # Runs `fun` with the turn probe on. Returns `{microseconds, turns,
-  # result}`, with `turns` a list of `{actor, handler, fuel, microseconds}`.
+  # Runs `fun` in a runtime that reports its turns to this process.
+  # Returns `{microseconds, turns, result}`, with `turns` a list of
+  # `{definition, handler, fuel, microseconds}` for the turns that ended
+  # while `fun` ran and shortly after.
   def probed(fun) do
-    Glebe.Actor.probe(self())
+    drain([])
     {us, result} = :timer.tc(fun)
     # Let the turns still running finish.
     Process.sleep(200)
-    Glebe.Actor.probe(nil)
     {us, drain([]), result}
   end
 
   defp drain(acc) do
     receive do
-      {:glebe_turn, actor, handler, fuel, micros} -> drain([{actor, handler, fuel, micros} | acc])
+      {:glebe_turn, t} -> drain([{t.definition, t.handler, t.fuel, t.time} | acc])
     after
       0 -> Enum.reverse(acc)
     end
@@ -93,7 +99,8 @@ defmodule HearthBench do
       script: List.duplicate(%{"text" => "Here is a short answer."}, steps + 1),
       trials: :skip,
       review: :skip,
-      notify: &send(me, {:owner, &1})
+      notify: &send(me, {:owner, &1}),
+      runtime: [turns: me]
     ]
 
     {boot_us, {:ok, host}} = :timer.tc(fn -> Host.start(opts) end)
@@ -131,8 +138,9 @@ defmodule HearthBench do
 
   def smoke do
     sources = Host.sources(@guest)
-    Trial.smoke(sources)
-    runs = for _ <- 1..3, do: probed(fn -> %{"passed" => true} = Trial.smoke(sources) end)
+    opts = [runtime: [turns: self()]]
+    Trial.smoke(sources, opts)
+    runs = for _ <- 1..3, do: probed(fn -> %{"passed" => true} = Trial.smoke(sources, opts) end)
     {us, turns, _} = runs |> Enum.sort_by(&elem(&1, 0)) |> Enum.at(1)
     report("smoke trial", us, turns)
   end

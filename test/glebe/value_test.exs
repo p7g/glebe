@@ -108,6 +108,52 @@ defmodule Glebe.ValueTest do
              :glebe_fuel
   end
 
+  test "the count covers each value walked, and a tuple's elements each time" do
+    tuple = Ops.tuple([1, 2])
+    box = Heap.new_box(3)
+    map = Heap.new_map([{"a", box}])
+    list = Heap.new_list([tuple, tuple, map, map])
+
+    # The list, its 4 items, each tuple's 2 elements, the map's key and
+    # value once, and the box's value.
+    {_packed, count} = Value.pack(list, Value.max_message())
+    assert count == 1 + 4 + 2 * 2 + 2 + 1
+  end
+
+  test "unpacking counts the memory that building the value counts" do
+    counters = fn -> {Heap.allocated(), Heap.stored()} end
+    {allocated, stored} = counters.()
+
+    tuple = Ops.tuple([1, 2])
+    box = Heap.new_box(tuple)
+    map = Heap.new_map([{"a", box}, {1.0, tuple}, {"b", tuple}])
+    list = Heap.new_list([map, tuple, "s"])
+    {built_allocated, built_stored} = counters.()
+
+    {packed, _count} = Value.pack(list, Value.max_message())
+    Value.unpack(packed)
+    {unpacked_allocated, unpacked_stored} = counters.()
+
+    assert {unpacked_allocated - built_allocated, unpacked_stored - built_stored} ==
+             {built_allocated - allocated, built_stored - stored}
+  end
+
+  test "a rollback erases the objects that unpacking built" do
+    inner = Heap.new_list([1])
+    map = Heap.new_map([{"a", inner}])
+    {packed, _count} = Value.pack(map, Value.max_message())
+    before = Heap.ids()
+
+    checkpoint = Heap.begin()
+    {:obj, id} = Value.unpack(packed)
+    assert length(Heap.ids()) == length(before) + 2
+    Heap.rollback(checkpoint)
+
+    assert Heap.ids() == before
+    # The next object reuses the first unpacked object's id.
+    assert {:obj, ^id} = Heap.new_list([])
+  end
+
   test "unpacking leaves the heap's other objects alone" do
     list = Heap.new_list([1])
     {:obj, other_id} = Heap.new_list([:kept])

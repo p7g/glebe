@@ -151,6 +151,11 @@ defmodule Glebe.Builtins.Actors do
       {:ok, packed} ->
         Turn.alloc(Value.unpack(packed))
 
+      # A native actor's reply that charges for the work it did.
+      {:ok, packed, fuel} ->
+        Turn.charge(fuel)
+        Turn.alloc(Value.unpack(packed))
+
       {:error, packed} ->
         throw({:glebe_raise, Turn.alloc(Value.unpack(packed))})
 
@@ -288,6 +293,15 @@ defmodule Glebe.Builtins.Actors do
   Sends `msg` to the running actor, as a send with no on_error, when the
   actor `ref` names ends or can't be reached. Returns nil. The monitor is
   removed if the turn fails.
+
+  The handler `msg` names may take one more argument than `msg` has. It
+  then gets, last, an error map saying why the actor ended, as a caller
+  of the actor would get: `"kind"` is `"memory"` when the actor passed its
+  memory limit, `"cpu"` when a turn ran too long, `"stopped"` when it
+  called `exit()`, got `(:stop,)` or lost its owner, was already gone, or
+  its runtime shut down, `"disconnected"` when its node can't be reached,
+  and `"internal"` for any other failure. A handler that takes exactly
+  the arguments `msg` has gets no reason.
   """
   def monitor(ref, msg) do
     {pid, _gates} = reference!(ref, "monitor")

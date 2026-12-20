@@ -41,7 +41,8 @@ defmodule Glebe.OpsTest do
     assert op(:+, "no task ", "7") == "no task 7"
 
     assert op(:+, "n", 1) ==
-             {:error, :type, "`+` takes two numbers or two strings, not a string and a number"}
+             {:error, :type,
+              "`+` takes two numbers, two strings or two bytes values, not a string and a number"}
 
     assert op(:-, "a", "b") == {:error, :type, "`-` takes numbers, not a string and a string"}
   end

@@ -1144,10 +1144,11 @@ defmodule Glebe.Compile do
 
       expr(iterable, start, ctx)
     else
-      # The slot holds the next integer of a range, or the elements of
-      # anything else that the loop hasn't reached. In `k`, a range has a
-      # last integer and anything else has nil there, and the body's place
-      # holds the closure that takes an element and binds it.
+      # The slot holds the next integer of a range, the bytes of a bytes
+      # value that the loop hasn't reached, as a binary, or the elements
+      # of anything else that it hasn't reached, as a list. In `k`, a
+      # range has a last integer and anything else has nil there, and the
+      # body's place holds the closure that takes an element and binds it.
       slot = inner.slots[hidden]
 
       step =
@@ -1161,6 +1162,10 @@ defmodule Glebe.Compile do
               i when is_integer(i) and i <= elem(k, 3) ->
                 put_slot(i + 1)
                 paying(cost, do: go(elem(k, 4), f, k, i))
+
+              <<byte, rest::binary>> ->
+                put_slot(rest)
+                paying(cost, do: go(elem(k, 4), f, k, byte))
 
               _ ->
                 go(elem(k, 1), f, elem(k, 2))
@@ -1184,6 +1189,10 @@ defmodule Glebe.Compile do
                 {from, last} = iteration(all)
                 put_slot(from)
                 go(step, f, {step, next, k, last, bind})
+
+              {:bytes, data} ->
+                put_slot(data)
+                go(step, f, {step, next, k, nil, bind})
 
               _ ->
                 sync(f)
@@ -1329,7 +1338,8 @@ defmodule Glebe.Compile do
 
   # Returns the elements a `for` loops over: a list's elements and a map's
   # keys as they were when the loop started, a tuple's elements, or
-  # `{from, last}` for a range's integers.
+  # `{from, last}` for a range's integers. A `for` reads the bytes of a
+  # bytes value itself.
   def iteration({:obj, id}) do
     case Heap.kind(id) do
       :list -> Heap.list_items(id)
@@ -1344,7 +1354,7 @@ defmodule Glebe.Compile do
   def iteration(value) do
     raise_error(
       :type,
-      "for takes a list, map, tuple or range, not #{Ops.describe(value)}"
+      "for takes a list, map, tuple, range or bytes, not #{Ops.describe(value)}"
     )
   end
 
@@ -1381,6 +1391,11 @@ defmodule Glebe.Compile do
   def add(a, b) when is_binary(a) and is_binary(b) do
     Cost.charge("+", byte_size(a) + byte_size(b))
     a <> b
+  end
+
+  def add({:bytes, a}, {:bytes, b}) do
+    Cost.charge("+", byte_size(a) + byte_size(b))
+    {:bytes, a <> b}
   end
 
   def add(a, b), do: Ops.binary(:+, a, b)
@@ -1783,7 +1798,7 @@ defmodule Glebe.Compile do
   end
 
   defp plain({:call, _, {:builtin, _, module, name} = callee, args}, to, ctx)
-       when length(args) in 1..3 do
+       when length(args) <= 3 do
     # Call a built-in that has a function of its own directly, after
     # trying the function from `quick_builtin/3` if it has one.
     fun = Glebe.Builtins.Impl.direct(module, name, length(args))
@@ -1792,6 +1807,9 @@ defmodule Glebe.Compile do
     case args do
       _ when fun == nil ->
         call(callee, args, to, ctx)
+
+      [] ->
+        st(do: pass_slow(fun.()))
 
       [x] when quick == nil ->
         unary operand(x, ctx), ctx do

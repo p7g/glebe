@@ -13,7 +13,9 @@ fn names(registry) {
 }
 
 /// Returns the source text of the module registered at `path`, such as
-/// "tasks", or nil.
+/// "tasks", or nil. The standard library, the built-ins and native
+/// actors aren't registered: `docs(path)` returns their docs, such as
+/// `docs("glebe/http")`.
 fn source(registry, path) {
   return call(registry, (:source, path))
 }

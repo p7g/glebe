@@ -105,18 +105,23 @@ defmodule Glebe.Ops do
   @doc """
   Returns the result of the binary operator `op` on `a` and `b`.
 
-  Arithmetic takes numbers, and `+` also joins two strings. An integer
+  Arithmetic takes numbers, and `+` also joins two strings or two bytes
+  values. An integer
   result larger than 1,024 bits raises `arithmetic`. An integer and
   a float give a float, and `/` always gives a float. `%` rounds toward
   negative infinity. `==` and `!=` never raise; see `equal?/3`. Ordering
-  takes two numbers, two strings or two tuples; see `compare/4`.
+  takes two numbers, two strings, two bytes values or two tuples; see
+  `compare/4`.
   """
   def binary(:+, a, b) when is_integer(a) and is_integer(b), do: int(a + b)
   def binary(:-, a, b) when is_integer(a) and is_integer(b), do: int(a - b)
   def binary(:*, a, b) when is_integer(a) and is_integer(b), do: int(a * b)
   def binary(:+, a, b) when is_number(a) and is_number(b), do: arithmetic(fn -> a + b end)
   def binary(:+, a, b) when is_binary(a) and is_binary(b), do: a <> b
-  def binary(:+, a, b), do: type_error(:+, "two numbers or two strings", [a, b])
+  def binary(:+, {:bytes, a}, {:bytes, b}), do: {:bytes, a <> b}
+
+  def binary(:+, a, b),
+    do: type_error(:+, "two numbers, two strings or two bytes values", [a, b])
 
   def binary(:-, a, b) do
     numbers!(:-, a, b)
@@ -314,7 +319,8 @@ defmodule Glebe.Ops do
   Returns `:lt`, `:eq` or `:gt`. Raises `type` naming the operator `op`
   when the values can't be ordered. Calls `charge` as `equal?/3` does.
 
-  Numbers order by value. Strings order by code point. Tuples order by
+  Numbers order by value. Strings order by code point, and bytes values
+  byte by byte, a prefix first. Tuples order by
   their first pair of elements that aren't `==`, and a tuple that matches
   the start of a longer one comes first; only that pair needs to be
   orderable. Nothing else can be ordered.
@@ -330,6 +336,8 @@ defmodule Glebe.Ops do
     pay_bytes(charge, min(byte_size(a), byte_size(b)))
     order(a, b, op)
   end
+
+  def compare(op, {:bytes, a}, {:bytes, b}, charge), do: compare(op, a, b, charge)
 
   def compare(op, {:tup, xs, _}, {:tup, ys, _}, charge),
     do: compare_items(op, Tuple.to_list(xs), Tuple.to_list(ys), charge)
@@ -437,6 +445,7 @@ defmodule Glebe.Ops do
   end
 
   defp show({:ref, _, _}, _seen, state), do: emit("<reference>", state)
+  defp show({:secret, s}, _seen, state), do: emit("<secret #{s.name}>", state)
   defp show({:def, _, _}, _seen, state), do: emit("<actor definition>", state)
   defp show(_value, _seen, state), do: emit("<function>", state)
 
@@ -506,6 +515,7 @@ defmodule Glebe.Ops do
   def describe({:obj, id}), do: "a #{Heap.kind(id)}"
   def describe({:def, _, _}), do: "an actor definition"
   def describe({:ref, _, _}), do: "a reference"
+  def describe({:secret, _}), do: "a secret"
   def describe(_value), do: "a function"
 
   # ---------------------------------------------------------------------

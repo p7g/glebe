@@ -6,22 +6,32 @@ defmodule Glebe.Random do
 
       {:ok, random} = Glebe.Random.start(rt)
 
-  Guest code sends it these messages, or calls the functions of the
-  library module `glebe/random`, which send them:
-
-    * `(:int, low, high)` - returns an integer from `low` to `high`,
-      both included.
-    * `(:float,)` - returns a float from 0.0 up to but not including 1.0.
-    * `(:bytes, n)` - returns a list of `n` integers from 0 to 255, at
-      most 65,536 of them. A list, since a string must be valid UTF-8.
-
   Without a seed, `:bytes` comes from `:crypto.strong_rand_bytes/1`, so
   it can make tokens. With the option `seed: integer`, every value comes
   from `:rand` seeded with it, so the same seed gives the same values in
   the same order, which tests can use.
   """
 
-  @behaviour Glebe.Native
+  use Glebe.Native,
+    path: "glebe/random",
+    doc: """
+    Returns random values. The library module glebe/random wraps these
+    messages. Unless the host seeded it for tests, its bytes come from a
+    cryptographically strong source, so they can make tokens.
+    """,
+    handlers: [
+      {"int(low, high)",
+       """
+       Returns an integer from `low` to `high`, both included. Raises
+       `type` unless both are integers with `low <= high`.
+       """},
+      {"float()", "Returns a float from 0.0 up to but not including 1.0."},
+      {"bytes(n)",
+       """
+       Returns `n` random bytes, at most 65,536, as a bytes value.
+       Raises `type` for any other `n`.
+       """}
+    ]
 
   alias Glebe.Native
 
@@ -45,31 +55,6 @@ defmodule Glebe.Random do
   end
 
   @impl Native
-  def describe do
-    %{
-      "name" => "Random",
-      "doc" => "Returns random values. The module glebe/random wraps these messages.",
-      "handlers" => [
-        %{
-          "name" => "int",
-          "params" => ["low", "high"],
-          "doc" => "Returns an integer from `low` to `high`, both included."
-        },
-        %{
-          "name" => "float",
-          "params" => [],
-          "doc" => "Returns a float from 0.0 up to but not including 1.0."
-        },
-        %{
-          "name" => "bytes",
-          "params" => ["n"],
-          "doc" => "Returns a list of `n` integers from 0 to 255."
-        }
-      ]
-    }
-  end
-
-  @impl Native
   def handle_message({:int, low, high}, _from, state)
       when is_integer(low) and is_integer(high) and low <= high do
     {n, rand} = :rand.uniform_s(high - low + 1, state.rand)
@@ -87,12 +72,12 @@ defmodule Glebe.Random do
   def handle_message({:bytes, n}, _from, %{seeded: true} = state)
       when is_integer(n) and n >= 0 and n <= @max_bytes do
     {bytes, rand} = :rand.bytes_s(n, state.rand)
-    {:reply, :binary.bin_to_list(bytes), %{state | rand: rand}}
+    {:reply, %Glebe.Bytes{data: bytes}, %{state | rand: rand}}
   end
 
   def handle_message({:bytes, n}, _from, state)
       when is_integer(n) and n >= 0 and n <= @max_bytes do
-    {:reply, :binary.bin_to_list(:crypto.strong_rand_bytes(n)), state}
+    {:reply, %Glebe.Bytes{data: :crypto.strong_rand_bytes(n)}, state}
   end
 
   def handle_message({:bytes, _}, _from, state),

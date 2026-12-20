@@ -7,7 +7,8 @@ defmodule Glebe.Describe do
 
     * `"name"` - the definition's name, such as `"TaskList"`.
     * `"module"` - the path of the module that defines it, or for a
-      native actor the Elixir module's name.
+      native actor the path it declares (see `Glebe.Native`), which
+      `docs` takes, or nil when it declares none.
     * `"doc"` - its doc comment, or nil.
     * `"handlers"` - a list with a map per handler, in source order, each
       with `"name"`, `"params"` (a list of names) and `"doc"`. Handlers

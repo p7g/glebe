@@ -7,10 +7,14 @@ defmodule Glebe.Builtins.Bytes do
   string take constant time and copy nothing: a slice shares the bytes of
   the value it was cut from. The functions whose work grows with their
   input charge for it from `Glebe.Cost` first.
+
+  The encodings and hashes are thin wrappers over Elixir's `Base` and
+  OTP's `:crypto`, so a guest never pays interpreted fuel per byte for
+  them. Decoding raises `bad_value` for text that isn't in the encoding.
   """
 
   import Glebe.Error, only: [raise_error: 2]
-  alias Glebe.{Cost, Heap, Ops, Turn}
+  alias Glebe.{Cost, Heap, Ops, Secret, Turn}
 
   @doc "Calls the `Bytes` function `name` with `args`."
   def call("len", [b]), do: len(b)
@@ -39,7 +43,7 @@ defmodule Glebe.Builtins.Bytes do
     data = data!(b, "Bytes.to_string")
     Cost.charge("Bytes.to_string", byte_size(data))
 
-    if String.valid?(data),
+    if utf8?(data),
       do: data,
       else: raise_error(:bad_value, "Bytes.to_string takes bytes that are UTF-8 text")
   end
@@ -127,6 +131,93 @@ defmodule Glebe.Builtins.Bytes do
     {:bytes, <<n::unsigned-big-size(size)-unit(8)>>}
   end
 
+  def call("is_utf8", [b]) do
+    data = part!(b, "Bytes.is_utf8")
+    Cost.charge("Bytes.is_utf8", byte_size(data))
+    utf8?(data)
+  end
+
+  def call("to_hex", [b]) do
+    data = part!(b, "Bytes.to_hex")
+    Cost.charge("Bytes.to_hex", byte_size(data))
+    Base.encode16(data, case: :lower)
+  end
+
+  def call("from_hex", [s]) do
+    s = string!(s, "Bytes.from_hex")
+    Cost.charge("Bytes.from_hex", byte_size(s))
+    decoded(Base.decode16(s, case: :mixed), "Bytes.from_hex", "hexadecimal digits in pairs")
+  end
+
+  def call("to_base64", [b]) do
+    data = part!(b, "Bytes.to_base64")
+    Cost.charge("Bytes.to_base64", byte_size(data))
+    Base.encode64(data)
+  end
+
+  def call("from_base64", [s]) do
+    s = string!(s, "Bytes.from_base64")
+    Cost.charge("Bytes.from_base64", byte_size(s))
+    decoded(Base.decode64(s, padding: false), "Bytes.from_base64", "base64")
+  end
+
+  def call("to_base64url", [b]) do
+    data = part!(b, "Bytes.to_base64url")
+    Cost.charge("Bytes.to_base64", byte_size(data))
+    Base.url_encode64(data, padding: false)
+  end
+
+  def call("from_base64url", [s]) do
+    s = string!(s, "Bytes.from_base64url")
+    Cost.charge("Bytes.from_base64", byte_size(s))
+    decoded(Base.url_decode64(s, padding: false), "Bytes.from_base64url", "base64url")
+  end
+
+  def call("hash", [alg, b]) do
+    alg = algorithm!(alg, "Bytes.hash")
+    data = part!(b, "Bytes.hash")
+    Cost.charge("Bytes.hash", byte_size(data))
+    Cost.charge("digest", 1)
+    {:bytes, :crypto.hash(alg, data)}
+  end
+
+  def call("hmac", [alg, key, b]) do
+    {:bytes, hmac(alg, key, b, :sign, "Bytes.hmac")}
+  end
+
+  def call("hmac_verify", [alg, key, b, mac]) do
+    expected = hmac(alg, key, b, :verify, "Bytes.hmac_verify")
+    mac = part!(mac, "Bytes.hmac_verify")
+    # Compare in constant time, so the time taken shows nothing about how
+    # many leading bytes of `mac` are right. A MAC's length is public, so
+    # a wrong length returns false at once.
+    byte_size(mac) == byte_size(expected) and :crypto.hash_equals(mac, expected)
+  end
+
+  # Returns whether `signature` is `alg`'s signature of `message` under
+  # `key`. A key that doesn't hold a public key of `alg` raises
+  # `bad_value`; a signature that isn't one, or isn't this key's, is just
+  # false.
+  def call("verify", [alg, key, message, signature]) do
+    alg = signature_algorithm!(alg)
+    key = public_key!(alg, key)
+    message = part!(message, "Bytes.verify")
+    signature = part!(signature, "Bytes.verify")
+    Cost.charge("Bytes.verify #{alg}", 1)
+    Cost.charge("Bytes.hash", byte_size(message))
+    Glebe.Bytes.verify(alg, key, message, signature)
+  end
+
+  @doc """
+  Returns whether `data` is UTF-8 text, as `String.valid?/1` does: no
+  surrogates, no overlong forms, nothing past U+10FFFF.
+  """
+  def utf8?(data) do
+    # The :unicode BIF checks about ten times as fast as String.valid?/1,
+    # and returns `data` itself when it is valid.
+    is_binary(:unicode.characters_to_binary(data, :utf8, :utf8))
+  end
+
   @doc false
   def len(b), do: byte_size(data!(b, "Bytes.len"))
 
@@ -157,6 +248,141 @@ defmodule Glebe.Builtins.Bytes do
 
   defp data!({:bytes, data}, _name), do: data
   defp data!(v, name), do: type_error(name, "bytes", v)
+
+  defp string!(s, _name) when is_binary(s), do: s
+  defp string!(v, name), do: type_error(name, "a string", v)
+
+  defp decoded({:ok, data}, _name, _what), do: {:bytes, data}
+
+  defp decoded(:error, name, what),
+    do: raise_error(:bad_value, "#{name} takes text that is #{what}")
+
+  @algorithms %{"sha1" => :sha, "sha256" => :sha256, "sha512" => :sha512}
+
+  defp algorithm!({:sym, name} = alg, fun) do
+    case Map.fetch(@algorithms, name) do
+      {:ok, alg} -> alg
+      :error -> type_error(fun, "the algorithm :sha1, :sha256 or :sha512", alg)
+    end
+  end
+
+  defp algorithm!(alg, fun), do: type_error(fun, "the algorithm :sha1, :sha256 or :sha512", alg)
+
+  @signature_algorithms %{"ecdsa_p256" => :ecdsa_p256, "ed25519" => :ed25519}
+
+  defp signature_algorithm!({:sym, name} = alg) do
+    case Map.fetch(@signature_algorithms, name) do
+      {:ok, alg} -> alg
+      :error -> type_error("Bytes.verify", "the algorithm :ecdsa_p256 or :ed25519", alg)
+    end
+  end
+
+  defp signature_algorithm!(alg),
+    do: type_error("Bytes.verify", "the algorithm :ecdsa_p256 or :ed25519", alg)
+
+  # COSE's labels (RFC 9053): kty, alg, and the curve, x and y parameters,
+  # with the values of P-256 and Ed25519.
+  @cose_kty 1
+  @cose_alg 3
+  @cose_crv -1
+  @cose_x -2
+  @cose_y -3
+
+  # Returns the public key in the form `:crypto` takes: for P-256 the
+  # uncompressed point, for Ed25519 the 32 bytes. `key` is that already,
+  # a SubjectPublicKeyInfo (what a browser's `getPublicKey()` gives), or
+  # a COSE key as a map with integer keys. Raises `bad_value` for anything
+  # else, and for a P-256 point that isn't on the curve.
+  defp public_key!(alg, key) do
+    case key do
+      {:bytes, data} -> raw_key!(alg, data)
+      {:obj, id} -> cose_key(alg, id)
+      _ -> type_error("Bytes.verify", "a key as bytes or a COSE key map", key)
+    end
+  end
+
+  defp raw_key!(alg, data) do
+    case Glebe.Bytes.public_key(alg, data) do
+      {:ok, key} -> key
+      {:error, message} -> raise_error(:bad_value, "Bytes.verify takes " <> message)
+    end
+  end
+
+  # Reads a COSE key from the map `id`, whose `alg` entry, when present,
+  # must be the one asked for.
+  defp cose_key(alg, id) do
+    if Heap.kind(id) != :map,
+      do: type_error("Bytes.verify", "a key as bytes or a COSE key map", {:obj, id})
+
+    field = fn label ->
+      case Heap.map_fetch(id, label) do
+        {:ok, value} -> value
+        :error -> nil
+      end
+    end
+
+    {kty, crv, cose_alg} =
+      case alg do
+        :ecdsa_p256 -> {2, 1, -7}
+        :ed25519 -> {1, 6, -8}
+      end
+
+    ok =
+      field.(@cose_kty) == kty and field.(@cose_crv) == crv and
+        field.(@cose_alg) in [nil, cose_alg]
+
+    unless ok do
+      raise_error(
+        :bad_value,
+        "Bytes.verify takes a COSE key with kty #{kty}, crv #{crv} and alg #{cose_alg} for #{alg}"
+      )
+    end
+
+    case alg do
+      :ecdsa_p256 ->
+        with {:bytes, <<_::binary-size(32)>> = x} <- field.(@cose_x),
+             {:bytes, <<_::binary-size(32)>> = y} <- field.(@cose_y) do
+          raw_key!(:ecdsa_p256, <<4, x::binary, y::binary>>)
+        else
+          _ ->
+            raise_error(:bad_value, "Bytes.verify takes a COSE key with x and y as 32 bytes each")
+        end
+
+      :ed25519 ->
+        case field.(@cose_x) do
+          {:bytes, <<_::binary-size(32)>> = x} -> x
+          _ -> raise_error(:bad_value, "Bytes.verify takes a COSE key with x as 32 bytes")
+        end
+    end
+  end
+
+  # Returns the HMAC of `b` under `key`, a secret's value only when its
+  # record allows `use`.
+  defp hmac(alg, key, b, use, name) do
+    alg = algorithm!(alg, name)
+    {key, key_bytes} = hmac_key!(key, alg, use, name)
+    data = part!(b, name)
+    Cost.charge("Bytes.hash", key_bytes + byte_size(data))
+    # An HMAC hashes the key and the data in an inner hash, then the key
+    # and the inner digest in an outer one.
+    Cost.charge("digest", 3)
+    :crypto.mac(:hmac, alg, key, data)
+  end
+
+  # Returns the key and the number of bytes to charge for it. Charge a
+  # secret as one block of the hash, whatever its length, because the
+  # fuel a turn spends would otherwise show the secret's length.
+  defp hmac_key!({:secret, secret}, alg, use, name) do
+    case Secret.hmac_key(secret, use) do
+      {:ok, value} -> {value, if(alg == :sha512, do: 128, else: 64)}
+      {:error, message} -> raise_error(:type, "#{name} can't use this key: #{message}")
+    end
+  end
+
+  defp hmac_key!(key, _alg, _use, name) do
+    key = part!(key, name)
+    {key, byte_size(key)}
+  end
 
   # Returns the binary of a bytes value or a string.
   defp part!({:bytes, data}, _name), do: data

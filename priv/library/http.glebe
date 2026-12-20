@@ -4,11 +4,13 @@
 /// Sends the request map `req` and returns `(status, headers, body)`.
 /// `req` needs "url" and "limit", the most bytes of response body to
 /// accept, and may give "method" (default "GET"), "headers" (a map from
-/// name to value), "body" (a string), "deadline" (seconds for the whole
-/// exchange, default 30), "stall" (seconds with no byte moving before
-/// it fails, default the host's, usually 30) and "redirects" (how many
-/// to follow, default 0). `headers` in the result is a list of `(name, value)` tuples with
-/// lowercase names. Raises `http` when no usable response came back:
+/// name to value), "body" (a string or bytes), "deadline" (seconds for
+/// the whole exchange, default 30), "stall" (seconds with no byte moving
+/// before it fails, default the host's, usually 30), "redirects" (how
+/// many to follow, default 0) and "bytes" (true to get the body as
+/// bytes rather than a string that must be UTF-8). `headers` in the
+/// result is a list of `(name, value)` tuples with lowercase names.
+/// Raises `http` when no usable response came back:
 /// `err["sent"]` is "not_sent", "maybe_sent" or "bad_response", and
 /// `err["reason"]` says why. Raises `type` for a malformed request.
 fn request(http, req) {
@@ -32,13 +34,6 @@ fn post(http, url, headers, body, limit) {
 /// scoped to its own origin.
 fn scope(http, origin) {
   return call(http, (:scope, origin))
-}
-
-/// Returns a reference to the same client that sends at most `count`
-/// requests in any `seconds`, besides the limits `http` already has. A
-/// request past the budget raises `http` with reason "budget".
-fn budget(http, count, seconds) {
-  return call(http, (:budget, count, seconds))
 }
 
 /// Returns the first value of the header `name`, lowercase, in the

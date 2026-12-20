@@ -5,27 +5,39 @@ defmodule Glebe.Store do
 
       {:ok, store} = Glebe.Store.start(rt, Glebe.Store.DETS, path: "data/app.dets")
 
-  Guest code sends it these messages, or calls the functions of the
-  library module `glebe/store`, which send them:
-
-    * `(:get, key)` - returns the value stored under `key`, or nil.
-    * `(:put, key, value)` - stores `value` under `key`. Returns nil.
-    * `(:delete, key)` - removes `key`. Returns nil.
-    * `(:keys,)` or `(:keys, prefix)` - returns the keys, or the keys
-      that start with `prefix`, sorted.
-    * `(:scope, prefix)` - returns a reference to the same store that
-      sees only the keys under `prefix`, with `prefix` removed from
-      them. A scope of a scope adds the prefixes.
-
-  Keys are strings. A value can be anything a message can hold except a
-  reference, a function or an actor definition, which raise
-  `bad_value`, since they mean nothing once the runtime restarts.
-
   A backend is a module with the callbacks below. It runs in the store's
   process, so it needs no locking of its own.
   """
 
-  @behaviour Glebe.Native
+  use Glebe.Native,
+    path: "glebe/store",
+    doc: """
+    Keeps values by string key, and outlives restarts when the host's
+    backend does. The library module glebe/store wraps these messages. A
+    value can be anything a message can hold except a reference, a
+    function, an actor definition or a secret, since those mean nothing
+    once the runtime restarts.
+    """,
+    handlers: [
+      {"get(key)", "Returns the value stored under `key`, or nil."},
+      {"put(key, value)",
+       """
+       Stores `value` under `key`. Returns nil. Raises `bad_value` for a
+       value that holds a reference, function, definition or secret.
+       """},
+      {"delete(key)", "Removes `key`. Returns nil."},
+      {"keys(prefix?)",
+       """
+       Returns the keys that start with `prefix`, or every key without
+       it, sorted.
+       """},
+      {"scope(prefix)",
+       """
+       Returns a reference to the same store that sees only the keys
+       under `prefix`, with `prefix` removed from them. A scope of a
+       scope adds the prefixes.
+       """}
+    ]
 
   alias Glebe.Native
 
@@ -68,37 +80,6 @@ defmodule Glebe.Store do
   # to code.
   @impl Native
   def references(_state), do: nil
-
-  @impl Native
-  def describe do
-    %{
-      "name" => "Store",
-      "doc" => "Keeps values by string key. The module glebe/store wraps these messages.",
-      "handlers" => [
-        %{
-          "name" => "get",
-          "params" => ["key"],
-          "doc" => "Returns the value stored under `key`, or nil."
-        },
-        %{
-          "name" => "put",
-          "params" => ["key", "value"],
-          "doc" => "Stores `value` under `key`. Raises `bad_value` for a reference or function."
-        },
-        %{"name" => "delete", "params" => ["key"], "doc" => "Removes `key`."},
-        %{
-          "name" => "keys",
-          "params" => ["prefix"],
-          "doc" => "Returns the keys that start with `prefix`, sorted; (:keys,) returns all."
-        },
-        %{
-          "name" => "scope",
-          "params" => ["prefix"],
-          "doc" => "Returns a reference to this store that sees only the keys under `prefix`."
-        }
-      ]
-    }
-  end
 
   @impl Native
   def handle_message(message, from, state) do
@@ -158,6 +139,7 @@ defmodule Glebe.Store do
 
   defp storable(%Glebe.Ref{}), do: refuse("a reference")
   defp storable(%Glebe.Value.Opaque{}), do: refuse("a function or actor definition")
+  defp storable(%Glebe.Secret{}), do: refuse("a secret")
   defp storable(%Glebe.Value.Symbol{}), do: :ok
   defp storable(list) when is_list(list), do: all(list)
   defp storable(tuple) when is_tuple(tuple), do: all(Tuple.to_list(tuple))

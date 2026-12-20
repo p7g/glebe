@@ -18,6 +18,9 @@ defmodule Glebe.CompileTest do
     {error["kind"], error["message"]}
   end
 
+  defp outcome({:ok, value}), do: {:ok, value}
+  defp outcome({:error, error}), do: {error["kind"], error["message"]}
+
   describe "expressions" do
     test "literals and operators" do
       assert value("return 1 + 2 * 3") == 7
@@ -142,7 +145,7 @@ defmodule Glebe.CompileTest do
     end
 
     test "for over a number raises type" do
-      assert {"type", "for takes a list, map, tuple or range, not a number"} =
+      assert {"type", "for takes a list, map, tuple, range or bytes, not a number"} =
                error("for x in 5 { }")
     end
   end
@@ -1021,6 +1024,86 @@ defmodule Glebe.CompileTest do
                {42, 1.0, "list", "nil"}
 
       assert value("return (Int.div(-7, 2), min(1, 2), max((1, 2), (1, 3)))") == {-4, 1, {1, 3}}
+    end
+
+    test "float refuses an integer no float holds, and slice errors name their function" do
+      assert {"arithmetic", _} = error("return float(Int.shl(1, 1024))")
+      assert value("return float(Int.shl(1, 1023))") == :math.pow(2, 1023)
+      assert {"type", "List.slice " <> _} = error(~s|return List.slice([1], "a", 2)|)
+      assert {"type", "String.slice " <> _} = error(~s|return String.slice("ab", 0, "b")|)
+    end
+
+    test "every built-in has a function for direct calls" do
+      for {module, name, arity} <- Glebe.Builtins.all() do
+        assert is_function(Glebe.Builtins.Impl.direct(module, name, arity), arity),
+               "#{module}.#{name}/#{arity}"
+      end
+
+      assert Glebe.Builtins.Impl.direct("List", "first", 2) == nil
+      assert Glebe.Builtins.Impl.direct("List", "nothing", 1) == nil
+    end
+
+    test "a direct call and a call through a value agree" do
+      cases = [
+        {"List.first", "[1, 2]"},
+        {"List.first", "5"},
+        {"List.push", "[1], 2"},
+        {"Map.get", ~s|{"a": 1}, "a"|},
+        {"Map.get", ~s|{"a": 1}, "b", 0|},
+        {"Map.len", ~s|{"a": 1}|},
+        {"String.upper", ~s|"ab"|},
+        {"String.slice", ~s|"abc", 1, 5|},
+        {"Int.and", "6, 3"},
+        {"Int.shl", "1, :a"},
+        {"Bytes.to_hex", ~s|Bytes.from("ab")|},
+        {"min", "3, 2"},
+        {"type", "nil"},
+        {"int", ~s|"x"|}
+      ]
+
+      for {f, args} <- cases do
+        direct = run("return #{f}(#{args})", "")
+        through_value = run("let f = #{f}\nreturn f(#{args})", "")
+
+        assert outcome(direct) == outcome(through_value), "#{f}(#{args})"
+      end
+    end
+
+    test "String.slice cuts by character, as a list of its characters would" do
+      # Characters of one to several bytes, and pairs that form one
+      # character: "\r\n", "e" and a combining accent, and two regional
+      # indicators.
+      pieces = ["a", " ", "\r", "\n", "\r\n", "é", "e\u0301", "日", "🇫🇷", "\u0301"]
+      :rand.seed(:exsss, {1, 2, 3})
+      source = "fn main(s, a, b) { return String.slice(s, a, b) }"
+
+      for _ <- 1..300 do
+        s = Enum.map_join(1..:rand.uniform(12), fn _ -> Enum.random(pieces) end)
+        {from, to} = {:rand.uniform(19) - 10, :rand.uniform(19) - 10}
+
+        # Python's slice of the list of characters.
+        chars = String.graphemes(s)
+        n = length(chars)
+        clamp = fn i -> if(i < 0, do: i + n, else: i) |> max(0) |> min(n) end
+        {a, b} = {clamp.(from), clamp.(to)}
+        expected = if b > a, do: chars |> Enum.slice(a, b - a) |> Enum.join(), else: ""
+
+        assert TestRun.call(source, "main", [s, from, to]) == {:ok, expected},
+               inspect({s, from, to})
+      end
+    end
+
+    test "String.slice costs fuel for the bytes up to its end position" do
+      source = "fn main(s, a, b) { return String.slice(s, a, b) }"
+      long = String.duplicate("abcd", 25_000)
+      {:ok, "a", near} = TestRun.fuel(source, "main", [long, 0, 1])
+      {:ok, "d", far} = TestRun.fuel(source, "main", [long, 99_999, 100_000])
+      {:ok, "d", from_end} = TestRun.fuel(source, "main", [long, -1, 100_000])
+
+      walk = Glebe.Cost.price("String.slice", 100_000)
+      count = Glebe.Cost.price("String.len", 100_000)
+      assert far - near == walk - Glebe.Cost.price("String.slice", 1)
+      assert from_end - far == count
     end
 
     test "copy copies deeply, keeping cycles" do

@@ -190,7 +190,7 @@ defmodule Glebe.DescribeTest do
       {:ok, store} = Store.start(rt, Store.Memory)
       {:ok, description} = Runtime.call(rt, explorer, {:describe_it, store})
       assert description["name"] == "Store"
-      assert description["module"] == "Glebe.Store"
+      assert description["module"] == "glebe/store"
 
       assert Enum.map(description["handlers"], & &1["name"]) ==
                ["get", "put", "delete", "keys", "scope"]
@@ -205,7 +205,7 @@ defmodule Glebe.DescribeTest do
                {:ok,
                 %{
                   "name" => "Plain",
-                  "module" => "Glebe.DescribeTest.Plain",
+                  "module" => nil,
                   "doc" => nil,
                   "handlers" => []
                 }}

@@ -4,30 +4,47 @@ defmodule Glebe.Registry do
   `Glebe.Code.load/3`).
 
       {:ok, registry} = Glebe.Registry.start(rt)
-
-  Guest code sends it these messages, or calls the functions of the
-  library module `glebe/registry`, which send them:
-
-    * `(:lookup, name)` - returns the definition `name`, a module path, a
-      dot and an actor name, at its registered version, or nil.
-    * `(:names,)` - returns the names of the registered definitions,
-      sorted.
-    * `(:source, path)` - returns the source text of the module
-      registered at `path`, or nil.
-    * `(:load, sources)` - loads `sources`, a map from module path to
-      source text, as `Glebe.Code.load/3` does, and moves the registry's
-      names. Returns a map from definition name to definition for every
-      module compiled. Raises `eval` for code that doesn't check, with
-      the problems in its `"issues"` list.
-    * `(:read_only,)` - returns a reference to the same registry that
-      takes only `:lookup`, `:names` and `:source`.
-
-  Looking up code grants no authority, since a module acts only on the
-  references passed to it. Moving names does: it changes what every
-  later lookup, spawn by name and upgrade gets.
   """
 
-  @behaviour Glebe.Native
+  use Glebe.Native,
+    path: "glebe/registry",
+    doc: """
+    Maps module paths to the versions registered at them. The library
+    module glebe/registry wraps these messages. A read-only registry
+    takes only lookup, names and source. Looking up code grants no
+    authority, since a module acts only on the references passed to it.
+    Moving names does: it changes what every later lookup, spawn by name
+    and upgrade gets.
+    """,
+    handlers: [
+      {"lookup(name)",
+       """
+       Returns the definition `name`, a module path, a dot and an actor
+       name such as "tasks.TaskList", at its registered version, or nil.
+       """},
+      {"names()", "Returns the names of the registered definitions, sorted."},
+      {"source(path)",
+       """
+       Returns the source text of the module registered at `path`, or
+       nil. The standard library and native code aren't registered:
+       `docs(path)` returns their docs.
+       """},
+      {"load(sources)",
+       """
+       Loads `sources`, a map from module path to source text, and moves
+       the registry's names to the new versions, with those of the
+       registered modules that import them. Returns a map from
+       definition name to definition for every module compiled. Raises
+       `eval` for code that doesn't check, with each problem in its
+       "issues" list, including a path that native code or the standard
+       library holds.
+       """},
+      {"read_only()",
+       """
+       Returns a reference to the same registry that takes only
+       `lookup`, `names` and `source`.
+       """}
+    ]
 
   alias Glebe.{Code, Native}
 
@@ -41,46 +58,6 @@ defmodule Glebe.Registry do
   # gone, not held in its state.
   @impl Native
   def references(_state), do: nil
-
-  @impl Native
-  def describe do
-    %{
-      "name" => "Registry",
-      "doc" =>
-        "Maps module paths to versions. The module glebe/registry wraps these messages. " <>
-          "A read-only registry takes only lookup, names and source.",
-      "handlers" => [
-        %{
-          "name" => "lookup",
-          "params" => ["name"],
-          "doc" => "Returns the registered definition `name`, such as \"tasks.TaskList\", or nil."
-        },
-        %{
-          "name" => "names",
-          "params" => [],
-          "doc" => "Returns the registered definition names, sorted."
-        },
-        %{
-          "name" => "source",
-          "params" => ["path"],
-          "doc" => "Returns the source text of the module registered at `path`, or nil."
-        },
-        %{
-          "name" => "load",
-          "params" => ["sources"],
-          "doc" =>
-            "Loads `sources`, a map from module path to source text, and moves the names. " <>
-              "Returns a map from definition name to definition."
-        },
-        %{
-          "name" => "read_only",
-          "params" => [],
-          "doc" =>
-            "Returns a reference to this registry that takes only lookup, names and source."
-        }
-      ]
-    }
-  end
 
   @impl Native
   def handle_message({:lookup, name}, _from, state) when is_binary(name) do
@@ -178,7 +155,9 @@ defmodule Glebe.Registry do
         do: {"#{path}.#{actor}", Glebe.Value.definition(hash, index)}
   end
 
-  defp eval_error(issues) do
+  @doc false
+  # Returns the `eval` error map for a load that failed with `issues`.
+  def eval_error(issues) do
     shown =
       issues
       |> Enum.take(3)

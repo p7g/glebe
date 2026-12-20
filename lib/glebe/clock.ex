@@ -3,23 +3,32 @@ defmodule Glebe.Clock do
   A native actor that tells the time and sends messages later.
 
       {:ok, clock} = Glebe.Clock.start(rt)
-
-  Guest code sends it these messages, or calls the functions of the
-  library module `glebe/clock`, which send them:
-
-    * `(:now,)` - returns the seconds since the Unix epoch, as a float
-      with microsecond precision, from the node's system clock.
-    * `(:after, seconds, target, msg, on_error)` - sends `msg` to the
-      reference `target` once `seconds` have passed, and returns nil at
-      once. The message is sent as if `target` had sent it to itself, so
-      a failure brings `on_error`, with the error appended, back to
-      `target`; with `on_error` nil, it goes to the runtime's `on_error`.
-      `seconds` is a number from 0 to about 49 days.
-
-  Messages waiting to be sent are lost if the clock ends.
   """
 
-  @behaviour Glebe.Native
+  use Glebe.Native,
+    path: "glebe/clock",
+    doc: """
+    Tells the time and sends messages later. The library module
+    glebe/clock wraps these messages. Messages waiting to be sent are
+    lost if the clock ends.
+    """,
+    handlers: [
+      {"now()",
+       """
+       Returns the seconds since the Unix epoch, as a float with
+       microsecond precision, from the node's system clock.
+       """},
+      {"after(seconds, target, msg, on_error)",
+       """
+       Sends `msg` to the reference `target` once `seconds` have passed,
+       and returns nil at once. The message is sent as if `target` had
+       sent it to itself, so a failure brings `on_error`, with the error
+       appended, back to `target`; with `on_error` nil, it goes to the
+       runtime's `on_error`. `seconds` is a number from 0 to about 49
+       days. Raises `type` for a larger number or a message that isn't a
+       tuple.
+       """}
+    ]
 
   alias Glebe.{Actor, Native, Ref}
 
@@ -37,29 +46,6 @@ defmodule Glebe.Clock do
   # find the code it refers to, and give the timer only its key.
   @impl Native
   def references(state), do: state.pending
-
-  @impl Native
-  def describe do
-    %{
-      "name" => "Clock",
-      "doc" =>
-        "Tells the time and sends messages later. The module glebe/clock wraps these messages.",
-      "handlers" => [
-        %{
-          "name" => "now",
-          "params" => [],
-          "doc" => "Returns the seconds since the Unix epoch, as a float."
-        },
-        %{
-          "name" => "after",
-          "params" => ["seconds", "target", "msg", "on_error"],
-          "doc" =>
-            "Sends `msg` to `target` once `seconds` have passed, as if `target` had sent it " <>
-              "to itself. A failure brings `on_error` back to `target`."
-        }
-      ]
-    }
-  end
 
   @impl Native
   def handle_message({:now}, _from, state) do

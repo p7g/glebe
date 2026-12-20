@@ -14,8 +14,11 @@ defmodule Glebe.Eval do
   given, except `exit`, which would end the caller. It has no `this`.
 
   Each call charges fuel per byte of `source`, and of each registered
-  module it imports, for parsing, checking and compiling them. A source that fails to parse or check raises `eval`, with
-  each problem and its position in the message.
+  module it imports, for parsing, checking and compiling them. A byte
+  between the quotes of a string literal costs the price of copying a
+  byte (`"eval literal"` in `Glebe.Cost`), far less than another byte.
+  A source that fails to parse or check raises `eval`, with each problem
+  and its position in the message.
 
   The compiled code is stored in the node's code registry only when it
   defines a lambda or a nested function, since a function value refers to
@@ -36,7 +39,7 @@ defmodule Glebe.Eval do
 
   @doc "Runs `source` with `bindings`, a guest map, in the running turn."
   def run(source, bindings) when is_binary(source) do
-    Cost.charge("eval", byte_size(source))
+    Cost.charge_source(source)
     {names, values} = bindings |> entries!() |> Enum.sort() |> Enum.unzip()
 
     case compile(source, names) do
@@ -115,7 +118,7 @@ defmodule Glebe.Eval do
         %{@path => {:ok, body, %{}}}
         |> Code.registered_imports(Map.delete(registry, @path))
         |> Map.new(fn {path, source} ->
-          Cost.charge("eval", byte_size(source))
+          Cost.charge_source(source)
           {path, Syntax.parse_documented(source)}
         end)
     end

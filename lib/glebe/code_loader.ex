@@ -5,21 +5,31 @@ defmodule Glebe.CodeLoader do
 
       {:ok, code} = Glebe.CodeLoader.start(rt)
 
-  Guest code sends it one message, or calls `load` in the library module
-  `glebe/code`:
-
-    * `(:load, sources)` - loads `sources`, a map from module path to
-      source text, against the runtime's registry, as `Glebe.Code.load/3`
-      does with `register: false`. Returns a map from definition name to
-      definition for every module compiled. Raises `eval` for code that
-      doesn't check, with the problems in its `"issues"` list.
-
-  Loading grants nothing, but each load adds to the code store until no
-  value refers to the new versions, so a host may limit who can load.
-  Loading the same sources into a registry later gives the same versions.
+  A load works as `Glebe.Code.load/3` with `register: false`. Each load
+  adds to the code store until no value refers to the new versions, so
+  a host may limit who can load.
   """
 
-  @behaviour Glebe.Native
+  use Glebe.Native,
+    path: "glebe/code",
+    doc: """
+    Loads code without registering it: the registry's names don't move.
+    The library module glebe/code wraps this message. Loading grants
+    nothing, but each load adds to the code store until no value refers
+    to the new versions. Loading the same sources into a registry later
+    gives the same versions.
+    """,
+    handlers: [
+      {"load(sources)",
+       """
+       Loads `sources`, a map from module path to source text, against
+       the runtime's registry, without moving its names. Returns a map
+       from definition name, such as "tasks.TaskList", to definition for
+       every module compiled. Raises `eval` for code that doesn't check,
+       with each problem in its "issues" list, and `type` when `sources`
+       isn't a map from strings to strings.
+       """}
+    ]
 
   alias Glebe.{Code, Native, Registry}
 
@@ -31,23 +41,6 @@ defmodule Glebe.CodeLoader do
 
   @impl Native
   def references(_state), do: nil
-
-  @impl Native
-  def describe do
-    %{
-      "name" => "CodeLoader",
-      "doc" => "Loads code without registering it. The module glebe/code wraps this message.",
-      "handlers" => [
-        %{
-          "name" => "load",
-          "params" => ["sources"],
-          "doc" =>
-            "Loads `sources`, a map from module path to source text, against the registry " <>
-              "without moving its names. Returns a map from definition name to definition."
-        }
-      ]
-    }
-  end
 
   @impl Native
   def handle_message({:load, sources}, _from, state),

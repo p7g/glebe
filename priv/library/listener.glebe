@@ -1,0 +1,42 @@
+// Functions over an HTTP listener reference, which a host makes with
+// Glebe.Listener.start, and over the respond references it hands out.
+
+/// Hands every request the listener accepts to `handler`, or to none
+/// when `handler` is nil, and returns nil. The handler gets
+/// `(:request, req, respond)`, with `req` a map of "method", "path"
+/// (still percent-encoded), "query" (the text after "?", or ""),
+/// "headers" (a list of `(name, value)` tuples, names lowercase) and
+/// "body" (bytes). It returns `(status, headers, body)`, or returns nil
+/// and later it or another actor calls `respond(respond, ...)`.
+/// `options` may set "limit", the most body bytes to accept, and
+/// "deadline", the seconds to respond; each defaults to the host's
+/// maximum. A request over the limit gets 413 and a late one 504,
+/// without reaching guest code.
+fn serve(listener, handler, options) {
+  return call(listener, (:serve, handler, options))
+}
+
+/// Returns `(ip, port)`, the address the listener is bound to.
+fn address(listener) {
+  return call(listener, (:address,))
+}
+
+/// Answers the request that `respond` came with: `status` an integer
+/// from 200 to 599, `headers` a map or a list of `(name, value)` tuples,
+/// and `body` a string, bytes or nil. Returns nil. Raises
+/// `request_ended` when the request already has a response or has
+/// ended, and `type` for a malformed response.
+fn respond(respond, status, headers, body) {
+  return call(respond, (:respond, status, headers, body))
+}
+
+/// Returns the first value of the header `name`, lowercase, in the
+/// `headers` of a request, or nil.
+fn header(headers, name) {
+  for pair in headers {
+    if pair[0] == name {
+      return pair[1]
+    }
+  }
+  return nil
+}

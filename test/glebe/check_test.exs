@@ -190,11 +190,11 @@ defmodule Glebe.CheckTest do
 
       assert error(~s(let N = 1 + "a")) ==
                {1,
-                "a constant's value raises `type`: `+` takes two numbers or two strings, not a number and a string"}
+                "a constant's value raises `type`: `+` takes two numbers, two strings or two bytes values, not a number and a string"}
 
       assert error("let T = (1,)\nlet N = T + 1") ==
                {2,
-                "a constant's value raises `type`: `+` takes two numbers or two strings, not a tuple and a number"}
+                "a constant's value raises `type`: `+` takes two numbers, two strings or two bytes values, not a tuple and a number"}
 
       assert error("let N = (1, :a) < (1, :b)") ==
                {1, "a constant's value raises `type`: `<` can't order a symbol and a symbol"}

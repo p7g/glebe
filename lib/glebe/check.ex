@@ -39,8 +39,8 @@ defmodule Glebe.Check do
   Parses and checks `sources`, a map from each module's path to its
   source text. Every import must name a module in the map or in the
   standard library (`Glebe.Library`), whose imported modules are checked
-  and returned too. No path in `sources` may start with the library's
-  prefix, `glebe/`.
+  and returned too. No path in `sources` may be one that `Glebe.Docs`
+  documents, such as a library module's or one a native actor declares.
 
   Returns `{:ok, modules}`, a map from path to `Glebe.Check.Module`, or
   `{:error, errors}`, where each error is a map with `:module`, `:line`,
@@ -54,15 +54,9 @@ defmodule Glebe.Check do
   end
 
   @doc false
-  # Returns an error for each of `paths` that starts with the library's
-  # prefix, sorted as `run/1` sorts them.
-  def reserved(paths) do
-    for path <- paths, String.starts_with?(path, Library.prefix()) do
-      message = ~s(the path prefix "#{Library.prefix()}" is reserved for the standard library)
-      %{module: path, line: 1, column: 1, message: message}
-    end
-    |> sort()
-  end
+  # Returns an error for each of `paths` that `Glebe.Docs` documents,
+  # sorted as `run/1` sorts them.
+  def reserved(paths), do: paths |> Glebe.Docs.taken() |> sort()
 
   defp parse(sources) do
     sources

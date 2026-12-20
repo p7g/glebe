@@ -16,7 +16,7 @@ defmodule Glebe.Cost do
 
   alias Glebe.Turn
 
-  @version 7
+  @version 11
 
   # Version 3 re-measures version 2's prices after the interpreter's calls
   # to functions passed to built-ins got faster. Version 4 adds measured
@@ -26,13 +26,21 @@ defmodule Glebe.Cost do
   # section, and for eval, describe and bindings, from the discovery
   # section, and leaves the others as they were. Version 6 adds measured
   # prices for JSON.encode and JSON.decode, from the builtins section, and
-  # leaves the others as they were. Version 7 adds prices for the Bytes
-  # functions, measured by the bytes section of bench/micro.exs, and
-  # leaves the others as they were. Every version sets one unit
-  # of fuel to about 10 ns of built-in work, as measured by the builtins
-  # section of bench/micro.exs on an Apple M4 Max with OTP 28. Interpreted
-  # code gets 4 to 15 ns per unit of fuel there, so a unit of fuel never
-  # buys much more time in a built-in than in interpreted code.
+  # leaves the others as they were. Version 7 adds measured prices for the
+  # Bytes and URL functions, from the builtins section, and re-measures
+  # String.slice, which now walks a string only as far as its end
+  # position. It leaves the others as they were. Version 8 adds measured
+  # prices for Bytes.verify, from the builtins section, and leaves the
+  # others as they were. Version 9 adds "socket", which bench/socket.exs
+  # measures at 0.03 to 0.04 fuel per byte over loopback, below the floor
+  # of a tenth. Every version sets one unit of fuel to about 10 ns of
+  # built-in work, as measured by the builtins section of bench/micro.exs
+  # on an Apple M4 Max with OTP 28. Interpreted code gets 4 to 15 ns per
+  # unit of fuel there, so a unit of fuel never buys much more time in a
+  # built-in than in interpreted code. Version 10 adds "eval literal", the
+  # price of "+" for the bytes inside a string literal of eval's source,
+  # and leaves the others as they were. Version 11 adds "docs" at the
+  # copy rate of "eval literal", and leaves the others as they were.
   #
   # Each price is the upper median of four runs' time per unit: the slower
   # of the two middle runs, which ignores one run slowed by other work on
@@ -81,10 +89,13 @@ defmodule Glebe.Cost do
     "String.contains" => 100,
     "String.starts_with" => 100,
     "String.ends_with" => 100,
-    "String.slice" => 4800,
     "String.codes" => 1600,
     "int" => 500,
     "float" => 700,
+    # Per byte walked, from the start of the string to the end position.
+    # A negative position also costs String.len's price for the whole
+    # string, to count its characters.
+    "String.slice" => 1420,
     # Per byte of the string built.
     "String.replace" => 900,
     "String.repeat" => 100,
@@ -100,14 +111,42 @@ defmodule Glebe.Cost do
     "JSON.decode" => 1430,
     # Per byte read: checking that the bytes are UTF-8.
     "Bytes.to_string" => 100,
+    "Bytes.is_utf8" => 100,
+    # Per byte of the bytes read.
+    "Bytes.to_list" => 1580,
+    "Bytes.to_hex" => 170,
+    "Bytes.to_base64" => 170,
+    "URL.encode" => 1510,
+    # Per byte of the text read.
+    "Bytes.from_hex" => 240,
+    "Bytes.from_base64" => 200,
+    "URL.decode" => 390,
+    "URL.decode_form" => 970,
+    # Per byte of the names and values read.
+    "URL.encode_form" => 2130,
+    # Per field of a form, besides its bytes. Most of decoding a form of
+    # short fields is splitting it and building each field.
+    "URL.encode_form field" => 82_540,
+    "URL.decode_form field" => 111_370,
     # Per byte of the bytes built.
-    "Bytes.to_list" => 1600,
-    "Bytes.concat" => 200,
-    "Bytes.xor" => 200,
+    "Bytes.concat" => 320,
+    "Bytes.xor" => 140,
     # Per element of the list read.
-    "Bytes.from" => 1400,
+    "Bytes.from" => 830,
     # Per byte searched.
     "Bytes.index_of" => 100,
+    # Per byte written to or delivered from a connection of Glebe.Socket,
+    # charged by the native's reply (see Glebe.Native.reply/3).
+    "socket" => 100,
+    # Per byte hashed by Bytes.hash and Bytes.hmac, key included, besides
+    # "digest".
+    "Bytes.hash" => 100,
+    # Per call of Bytes.verify, besides the message's bytes at "Bytes.hash".
+    "Bytes.verify ecdsa_p256" => 3_580_780,
+    "Bytes.verify ed25519" => 3_346_480,
+    # Per digest computed: one for Bytes.hash, three for Bytes.hmac. A
+    # call into :crypto costs about as much as hashing 700 bytes.
+    "digest" => 37_300,
     # Per element, entry and tuple element copied.
     "copy" => 3900,
     # Per pair of elements, entries or tuple elements compared by ==, !=,
@@ -139,10 +178,17 @@ defmodule Glebe.Cost do
     # Per byte of the source: parsing, checking and compiling it, without
     # registering the module, which only code with lambdas does.
     "eval" => 21_280,
+    # Per byte between the quotes of a string literal in that source, as
+    # written, escapes included. Compiling a literal copies it, so it
+    # costs what "+" costs.
+    "eval literal" => 100,
     # Per value of the description built: each string, nil, list and map.
     "describe" => 7110,
     # Per name in scope. Each builds a small map, which is most of it.
-    "bindings" => 51_980
+    "bindings" => 51_980,
+    # Per byte of the text returned. The docs are rendered once and
+    # kept, so a call copies a string, priced as "eval literal" is.
+    "docs" => 100
   }
 
   @compare_fuel div(Map.fetch!(@prices, "compare") + 999, 1000)
@@ -166,6 +212,46 @@ defmodule Glebe.Cost do
   Throws as `Glebe.Turn.charge/1` does once the budget is spent.
   """
   def charge(name, units), do: Turn.charge(price(name, units))
+
+  @doc """
+  Charges the running turn for compiling `source`: the price `"eval"` per
+  byte, except the price `"eval literal"` per byte between the quotes of
+  each string literal. A string that never closes on its line isn't a
+  literal and costs the full price.
+  """
+  def charge_source(source) when is_binary(source) do
+    literal = literal_bytes(source, 0)
+    Turn.charge(price("eval", byte_size(source) - literal) + price("eval literal", literal))
+  end
+
+  # Returns how many bytes of the source lie between the quotes of string
+  # literals. Skip `//` comments to the end of the line, since a quote in
+  # one starts nothing. A literal ends at its closing quote, where `\\`
+  # makes the next byte part of it, and can't span a line.
+  defp literal_bytes(<<"//", rest::binary>>, acc), do: literal_bytes(skip_line(rest), acc)
+
+  defp literal_bytes(<<"\"", rest::binary>>, acc) do
+    case literal_length(rest, 0) do
+      {:ok, length} ->
+        <<_::binary-size(length), _quote, after_literal::binary>> = rest
+        literal_bytes(after_literal, acc + length)
+
+      :error ->
+        literal_bytes(rest, acc)
+    end
+  end
+
+  defp literal_bytes(<<_, rest::binary>>, acc), do: literal_bytes(rest, acc)
+  defp literal_bytes(<<>>, acc), do: acc
+
+  defp skip_line(<<"\n", _::binary>> = rest), do: rest
+  defp skip_line(<<_, rest::binary>>), do: skip_line(rest)
+  defp skip_line(<<>>), do: <<>>
+
+  defp literal_length(<<"\"", _::binary>>, n), do: {:ok, n}
+  defp literal_length(<<"\\", c, rest::binary>>, n) when c != ?\n, do: literal_length(rest, n + 2)
+  defp literal_length(<<c, rest::binary>>, n) when c not in [?\n, ?\\], do: literal_length(rest, n + 1)
+  defp literal_length(_, _n), do: :error
 
   @doc """
   Charges the running turn for comparing `units` pairs. Pass it as the

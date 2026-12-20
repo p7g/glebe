@@ -1,7 +1,9 @@
 defmodule Glebe.Library do
   @moduledoc """
-  Holds the standard library: Glebe modules whose paths start with
+  Holds the standard library: Glebe modules at paths that start with
   `glebe/`, which any module can import without loading them itself.
+  No other module can take their paths, and `docs(path)` returns their
+  doc comments (see `Glebe.Docs`).
 
     * `glebe/clock` - `now` and `after`, over a `Glebe.Clock`.
     * `glebe/store` - `get`, `put`, `delete`, `keys`, `keys_under` and
@@ -11,10 +13,23 @@ defmodule Glebe.Library do
       a `Glebe.HTTP`.
     * `glebe/files` - `append`, `read`, `size`, `write`, `delete` and
       `append_only`, over a `Glebe.Files`.
+    * `glebe/socket` - `connect`, `scope`, `write`, `next` and `close`,
+      over a `Glebe.Socket` and its connections.
+    * `glebe/websocket` - a WebSocket client written in Glebe on
+      `glebe/socket`: `open`, `write`, `ping` and `close`, and the actor
+      `Client` that `open` spawns.
+    * `glebe/runtimes` - `start` and `within`, over a `Glebe.Runtimes`,
+      and `spawn`, `usage`, `limits`, `watch`, `registry` and `stop`,
+      over the runtime references it returns.
+    * `glebe/listener` - `serve`, `address`, `respond` and `header`, over
+      a `Glebe.Listener`.
+    * `glebe/secrets` - `get`, `names` and `only`, over a
+      `Glebe.Secrets`.
 
-  Each function sends one message with `call` and returns the reply, so
-  a mistake in a message's name or arguments fails when the module that
-  uses it is loaded, not when the message arrives.
+  Each function of the modules over a native sends one message with
+  `call` and returns the reply, so a mistake in a message's name or
+  arguments fails when the module that uses it is loaded, not when the
+  message arrives.
   """
 
   @dir Path.expand("../../priv/library", __DIR__)
@@ -24,11 +39,8 @@ defmodule Glebe.Library do
 
   @sources Map.new(@files, &{"glebe/" <> Path.basename(&1, ".glebe"), File.read!(&1)})
 
-  @doc "Returns the path prefix the standard library reserves."
-  def prefix, do: "glebe/"
-
   @doc "Returns true when `path` names a module in the standard library."
-  def library?(path), do: String.starts_with?(path, prefix())
+  def library?(path), do: Map.has_key?(@sources, path)
 
   @doc "Returns a map from each standard library module's path to its source."
   def sources, do: @sources

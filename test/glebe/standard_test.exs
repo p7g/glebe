@@ -224,7 +224,7 @@ defmodule Glebe.StandardTest do
         Store.delete(store, "n")
         Clock.after(clock, 0, this, (:done,), nil)
         return (Clock.now(clock) > 0, Store.keys(store), Store.keys_under(store, "a"),
-          List.len(Random.bytes(random, 3)), Random.float(random) < 1)
+          Bytes.len(Random.bytes(random, 3)), Random.float(random) < 1)
       }
 
       on done() {}
@@ -253,11 +253,14 @@ defmodule Glebe.StandardTest do
                Code.load(rt, %{"m" => source})
     end
 
-    test "the glebe/ prefix is reserved", %{rt: rt} do
-      assert {:error, [%{module: "glebe/mine", message: message}]} =
-               Code.load(rt, %{"glebe/mine" => "fn f() {}"})
+    test "a library module's path can't be taken, and other glebe/ paths can", %{rt: rt} do
+      assert {:error, [%{module: "glebe/websocket", message: message}]} =
+               Code.load(rt, %{"glebe/websocket" => "fn f() {}"})
 
-      assert message == ~s(the path prefix "glebe/" is reserved for the standard library)
+      assert message ==
+               ~s(the path "glebe/websocket" is the standard library's module, so no other module can take it)
+
+      assert {:ok, %{"glebe/mine" => _}} = Code.load(rt, %{"glebe/mine" => "fn f() { return 1 }"})
     end
 
     test "every library module checks on its own" do
@@ -278,8 +281,8 @@ defmodule Glebe.StandardTest do
         assert x >= 0.0 and x < 1.0
       end
 
-      {:ok, bytes} = Runtime.call(rt, random, {:bytes, 16})
-      assert length(bytes) == 16 and Enum.all?(bytes, &(&1 in 0..255))
+      assert {:ok, %Glebe.Bytes{data: data}} = Runtime.call(rt, random, {:bytes, 16})
+      assert byte_size(data) == 16
       assert {:error, %{"kind" => "type"}} = Runtime.call(rt, random, {:int, 3, 1})
       assert {:error, %{"kind" => "type"}} = Runtime.call(rt, random, {:bytes, 100_000})
     end

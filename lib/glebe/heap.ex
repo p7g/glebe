@@ -566,14 +566,26 @@ defmodule Glebe.Heap do
     :ok
   end
 
-  @doc "Makes the reserved id `id` a map holding `pairs`, as `new_map/2` does."
+  @doc """
+  Makes the reserved id `id` a map holding `pairs`, as `new_map/2` does.
+  Assumes that no two keys in `pairs` are equal.
+  """
   def fill_map(id, pairs) do
-    {entries, next} = Enum.reduce(pairs, {%{}, 0}, fn {k, v}, acc -> insert(acc, k, v, nil) end)
-    :erlang.put(id, {:map, entries, next, :erlang.get(@stamp)})
-    store(Enum.map(pairs, &elem(&1, 1)))
-    bump(@allocated, 1 + Kernel.map_size(entries))
+    {entries, size, stored} = fill_entries(pairs, [], 0, 0)
+    :erlang.put(id, {:map, :maps.from_list(entries), size, :erlang.get(@stamp)})
+    if stored > 0, do: bump(@stored, stored)
+    bump(@allocated, 1 + size + stored)
     :ok
   end
+
+  # Returns the entries of a map holding `pairs`, with their number and
+  # the size of their values.
+  defp fill_entries([{k, v} | pairs], entries, order, stored) do
+    entry = {key(k), {k, v, order}}
+    fill_entries(pairs, [entry | entries], order + 1, stored + Glebe.Ops.size(v))
+  end
+
+  defp fill_entries([], entries, size, stored), do: {entries, size, stored}
 
   @doc "Makes the reserved id `id` a box holding `value`, as `new_box/1` does."
   def fill_box(id, value) do
@@ -652,6 +664,7 @@ defmodule Glebe.Heap do
   defp mark({:fn, _, _, captures}, acc), do: mark(captures, acc)
   defp mark({:ref, _, _}, acc), do: acc
   defp mark({:bytes, _}, acc), do: acc
+  defp mark({:secret, _}, acc), do: acc
 
   defp mark(value, acc) when is_tuple(value) do
     # Search anything else compound for objects too.

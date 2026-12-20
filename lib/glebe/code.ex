@@ -13,6 +13,9 @@ defmodule Glebe.Code do
   import Glebe.Error, only: [raise_error: 2]
   alias Glebe.{Ops, Syntax}
 
+  @loads :glebe_code_loads
+  @loads_kept 64
+
   defmodule Entry do
     @moduledoc """
     One compiled function, constant, field initializer, helper, handler,
@@ -78,6 +81,10 @@ defmodule Glebe.Code do
   the one before left, so every registered module imports the registered
   version of each module it imports.
 
+  A load that repeats one of the last 64, the same sources against the
+  same registry, takes the modules that one compiled, while they are
+  still stored, and costs no parsing or compiling.
+
   Loading is all or nothing. Returns `{:ok, versions}`, a map from path
   to version hash for every module compiled (the registered and library
   modules it imports included). Returns `{:error, errors}` as
@@ -138,28 +145,79 @@ defmodule Glebe.Code do
   # because they import one. Returns `{:error, errors}` otherwise.
   defp prepare(rt, sources) do
     registry = Glebe.Runtime.registry(rt)
+    opts = compile_opts()
+    # A load's result depends only on the sources, the registry, whose
+    # hashes name the registered modules' code, and the compile options.
+    # So a load that repeats an earlier one, such as the same code booted
+    # in a fresh runtime, can take the modules that one stored instead of
+    # compiling them again.
+    key =
+      :crypto.hash(:sha256, :erlang.term_to_binary({sources, registry, opts}, [:deterministic]))
 
-    case Glebe.Check.reserved(Map.keys(sources)) do
-      [] ->
-        parsed = Map.new(sources, fn {path, text} -> {path, Syntax.parse_documented(text)} end)
-        {rebuilt, kept} = needed(parsed, registry)
-        added = Map.new(rebuilt ++ kept, &{&1, fetch(registry[&1]).source})
-        all = Map.merge(added, sources)
+    # Check the paths before the cache: the documented paths depend on
+    # the host's settings too, which can change between two loads.
+    with [] <- Glebe.Check.reserved(Map.keys(sources)) do
+      case cached(key) do
+        {:ok, modules, moved} ->
+          {:ok, modules, moved}
 
-        parsed =
-          Map.merge(
-            Map.new(added, fn {p, text} -> {p, Syntax.parse_documented(text)} end),
-            parsed
-          )
-
-        with {:ok, checked} <- Glebe.Check.run_parsed(parsed),
-             do:
-               {:ok, Glebe.with_sources(Glebe.Compile.run(checked, compile_opts()), all),
-                Map.keys(sources) ++ rebuilt}
-
-      errors ->
-        {:error, errors}
+        :miss ->
+          with {:ok, modules, moved} <- build(sources, registry, opts) do
+            remember(key, modules, moved)
+            {:ok, modules, moved}
+          end
+      end
+    else
+      errors -> {:error, errors}
     end
+  end
+
+  # Returns `{:ok, modules, moved}` as `prepare/2` returns it for the load
+  # `key`, when an earlier load stored it and every module it compiled is
+  # still stored. Returns `:miss` otherwise.
+  defp cached(key) do
+    with [{^key, versions, moved}] <- :ets.lookup(@loads, key),
+         modules = Map.new(versions, fn {path, hash} -> {path, stored(path, hash)} end),
+         false <- Enum.any?(modules, fn {_path, module} -> module == nil end) do
+      {:ok, modules, moved}
+    else
+      _ -> :miss
+    end
+  end
+
+  # Returns the stored module `hash` as compiled for `path`, or nil when
+  # it was collected. Two paths can hold the same code, and so share a
+  # hash and the module stored first.
+  defp stored(path, hash) do
+    case lookup(hash) do
+      {_, module, _} -> %{module | path: path}
+      nil -> nil
+    end
+  end
+
+  # Records the result of the load `key`. Keep at most @loads_kept: a
+  # runtime usually repeats one of the last few loads.
+  defp remember(key, modules, moved) do
+    if :ets.info(@loads, :size) >= @loads_kept, do: :ets.delete_all_objects(@loads)
+    :ets.insert(@loads, {key, Map.new(modules, fn {path, m} -> {path, m.hash} end), moved})
+  end
+
+  defp build(sources, registry, opts) do
+    parsed = Map.new(sources, fn {path, text} -> {path, Syntax.parse_documented(text)} end)
+    {rebuilt, kept} = needed(parsed, registry)
+    added = Map.new(rebuilt ++ kept, &{&1, fetch(registry[&1]).source})
+    all = Map.merge(added, sources)
+
+    parsed =
+      Map.merge(
+        Map.new(added, fn {p, text} -> {p, Syntax.parse_documented(text)} end),
+        parsed
+      )
+
+    with {:ok, checked} <- Glebe.Check.run_parsed(parsed),
+         do:
+           {:ok, Glebe.with_sources(Glebe.Compile.run(checked, opts), all),
+            Map.keys(sources) ++ rebuilt}
   end
 
   # Returns the options every load passes to `Glebe.Compile.run/2`, from

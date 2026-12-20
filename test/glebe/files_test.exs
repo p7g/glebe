@@ -63,6 +63,21 @@ defmodule Glebe.FilesTest do
     assert {:error, %{"kind" => "type"}} = call(c, {:read, "t", 0, 3})
   end
 
+  test "bytes write and append any data, and read_bytes reads it back", c do
+    raw = <<0, 255, 0xE6, 10>>
+    assert {:ok, nil} = call(c, {:write, "b", %Glebe.Bytes{data: raw}})
+    assert {:ok, 4} = call(c, {:append, "b", %Glebe.Bytes{data: <<1>>}})
+    assert {:ok, {%Glebe.Bytes{data: ^raw}, 4}} = call(c, {:read_bytes, "b", 0, 4})
+    assert {:ok, {%Glebe.Bytes{data: <<0xE6, 10, 1>>}, 5}} = call(c, {:read_bytes, "b", 2, 10})
+    assert {:ok, {%Glebe.Bytes{data: ""}, 9}} = call(c, {:read_bytes, "b", 9, 10})
+    assert {:ok, {%Glebe.Bytes{data: ""}, 0}} = call(c, {:read_bytes, "none", 0, 10})
+    assert {:error, %{"kind" => "type"}} = call(c, {:read_bytes, "b", 0, 0})
+    assert {:error, %{"kind" => "bad_value"}} = call(c, {:read, "b", 0, 4})
+
+    assert {:ok, log} = call(c, {:append_only})
+    assert {:ok, {%Glebe.Bytes{data: <<0>>}, 1}} = call(c, log, {:read_bytes, "b", 0, 1})
+  end
+
   test "write replaces and delete removes", c do
     assert {:ok, _} = call(c, {:append, "f", "old"})
     assert {:ok, nil} = call(c, {:write, "f", "new"})

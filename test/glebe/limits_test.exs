@@ -170,4 +170,41 @@ defmodule Glebe.LimitsTest do
       assert_receive {:DOWN, ^ref, :process, _, _}
     end
   end
+
+  describe "memory" do
+    @slices """
+    actor Sender {
+      on run(keeper) {
+        let text = String.repeat(String.repeat("x", 1000) + "\\n", 1000)
+        let lines = String.split(text, "\\n")
+        call(keeper, (:keep, lines))
+        let data = Bytes.from(text)
+        let parts = []
+        for i in 0..500 { List.push(parts, Bytes.slice(data, i, i + 100)) }
+        call(keeper, (:keep, parts))
+        return List.len(lines)
+      }
+    }
+
+    actor Keeper {
+      kept = []
+      on keep(values) { List.push(this.kept, values) }
+    }
+    """
+
+    # A string or bytes cut from a larger one refers to the larger one's
+    # bytes, and the BEAM counts those bytes in a process's memory once
+    # for each such value the process receives. Here that would count
+    # 1,500 megabytes.
+    test "values cut from a large string count only their own bytes in a receiver" do
+      {:ok, %{"main" => module}} = Glebe.load(%{"main" => @slices})
+      {:ok, keeper} = Actor.start(module, "Keeper", %{memory: 32_000_000}, errors: self())
+      {:ok, sender} = Actor.start(module, "Sender", %{fuel: 10_000_000}, errors: self())
+
+      assert {:ok, 1001} = Actor.call(sender, {:run, %Glebe.Ref{pid: keeper, gates: []}})
+      assert Process.alive?(keeper)
+      {:binary, binaries} = Process.info(keeper, :binary)
+      assert binaries |> Enum.map(&elem(&1, 1)) |> Enum.sum() < 2_000_000
+    end
+  end
 end

@@ -112,6 +112,13 @@ defmodule Glebe.RegistryTest do
     assert {:error, %{"kind" => "type"}} = Runtime.call(c.rt, c.registry, {:source, 3})
   end
 
+  test "source returns nil for library, built-in and native paths, which aren't registered",
+       c do
+    for path <- ["glebe/http", "glebe/bytes", "glebe", "glebe/registry", "glebe/builtins"] do
+      assert {:ok, nil} = Runtime.call(c.rt, c.registry, {:source, path}), path
+    end
+  end
+
   test "a load through the code reference moves no names", c do
     before = Runtime.registry(c.rt)
 
