@@ -70,6 +70,12 @@ defmodule Glebe.Runtimes do
       ended. Returns nil.
     * `(:registry,)` - returns a reference to the runtime's registry, as
       `Glebe.Registry` gives one, to look up and load its code.
+    * `(:code,)` - returns a reference to a code loader of the runtime,
+      as `Glebe.CodeLoader` gives one, which loads code against its
+      registry without moving any name.
+    * `(:wait,)` - returns once the runtime has ended, with the error
+      that ended it; at once when it already has. The caller's deadline
+      bounds the wait.
     * `(:stop,)` - ends the runtime and every actor in it. Returns nil.
 
   The error that ends a runtime has the kind of the limit it went over,
@@ -295,7 +301,9 @@ defmodule Glebe.Runtimes do
              ceiling: Keyword.fetch!(opts, :ceiling),
              max: Runtime.limits(rt).message,
              registry: nil,
+             code: nil,
              watchers: [],
+             waiting: [],
              ended: nil,
              usage: nil
            }}
@@ -351,6 +359,16 @@ defmodule Glebe.Runtimes do
             "params" => [],
             "doc" => "Returns a reference to the runtime's registry."
           },
+          %{
+            "name" => "code",
+            "params" => [],
+            "doc" => "Returns a reference to a code loader of the runtime."
+          },
+          %{
+            "name" => "wait",
+            "params" => [],
+            "doc" => "Returns the error that ended the runtime, once it has ended."
+          },
           %{"name" => "stop", "params" => [], "doc" => "Ends the runtime and every actor in it."}
         ]
       }
@@ -358,7 +376,7 @@ defmodule Glebe.Runtimes do
 
     @impl Native
     def handle_message(message, from, %{ended: ended} = state)
-        when ended != nil and elem(message, 0) in [:spawn, :limits, :registry] do
+        when ended != nil and elem(message, 0) in [:spawn, :limits, :registry, :code] do
       _ = from
       {:error, ended_error(), state}
     end
@@ -426,6 +444,23 @@ defmodule Glebe.Runtimes do
 
     def handle_message({:registry}, _from, state), do: {:reply, state.registry, state}
 
+    def handle_message({:code}, _from, %{code: nil} = state) do
+      case Glebe.CodeLoader.start(state.runtime) do
+        {:ok, ref} -> {:reply, ref, %{state | code: ref}}
+        {:error, error} -> {:error, error, state}
+      end
+    catch
+      :exit, _ -> {:error, ended_error(), state}
+    end
+
+    def handle_message({:code}, _from, state), do: {:reply, state.code, state}
+
+    def handle_message({:wait}, _from, %{ended: ended} = state) when ended != nil,
+      do: {:reply, ended, state}
+
+    def handle_message({:wait}, from, state),
+      do: {:noreply, %{state | waiting: [from | state.waiting]}}
+
     def handle_message({:stop}, _from, %{ended: nil} = state) do
       try do
         Runtime.stop(state.runtime)
@@ -451,7 +486,7 @@ defmodule Glebe.Runtimes do
          "kind" => "no_handler",
          "message" =>
            "a runtime takes (:spawn, name), (:usage,), (:limits, limits), " <>
-             "(:watch, target, msg), (:registry,) and (:stop,)"
+             "(:watch, target, msg), (:registry,), (:code,), (:wait,) and (:stop,)"
        }, state}
     end
 
@@ -471,7 +506,8 @@ defmodule Glebe.Runtimes do
     defp ended(%{ended: nil} = state, reason, usage) do
       state = %{state | ended: reason(reason, state.limits), usage: usage || state.usage}
       Enum.each(Enum.reverse(state.watchers), &notify(state, &1))
-      %{state | watchers: []}
+      Enum.each(state.waiting, &Native.reply(&1, state.ended))
+      %{state | watchers: [], waiting: []}
     end
 
     defp ended(state, _reason, _usage), do: state
