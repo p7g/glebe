@@ -11,7 +11,9 @@ defmodule Glebe.Code do
   """
 
   import Glebe.Error, only: [raise_error: 2]
-  alias Glebe.{Ops, Syntax}
+  alias Glebe.{Ops, Syntax, Turn}
+
+  @left Turn.left_key()
 
   @loads :glebe_code_loads
   @loads_kept 64
@@ -23,11 +25,15 @@ defmodule Glebe.Code do
 
       * `:name` - its name, for messages.
       * `:arity` - the number of parameters.
-      * `:call` - a function from the argument list and a lambda's
-        captures, a tuple value, to the result, which is nil when the
-        body ends without `return`. It charges for the call itself.
+      * `:body` - the closure that runs it, which `Glebe.Compile` builds.
+        It takes what every closure there takes: the fuel count, the
+        arguments in the places of the first locals, and a lambda's
+        captures, a tuple value, as `k`. It charges for the call itself
+        and returns `[value | f]`, the result and the fuel count, with
+        nil as the result when the body ends without `return`. Call it
+        with `Glebe.Code.enter/4`.
     """
-    defstruct [:name, :arity, :call]
+    defstruct [:name, :arity, :body]
   end
 
   defmodule Module do
@@ -311,28 +317,29 @@ defmodule Glebe.Code do
   end
 
   # A module is stored under an integer made from the start of its hash,
-  # as `{hash, module, calls}`, with `calls` a tuple of each entry's
-  # `call`. Looking a term up by an integer takes about 4 ns, where a
-  # tuple holding the hash takes about 23 ns, because all of the hash is
-  # hashed again. That lookup is most of what a call of a small function
-  # costs.
+  # as `{hash, module, bodies}`, with `bodies` what `entry_bodies/1`
+  # returns. Looking a term up by an integer takes 5 to 15 ns, depending
+  # on what other keys the VM's table holds, where a tuple holding the
+  # hash takes about 23 ns, because all of the hash is hashed again. Only
+  # a call from outside compiled code, or of a function value that another
+  # module's code made, pays for the lookup (see `Glebe.Compile`).
   #
   # Two hashes can give the same integer, and so can a hash too short to
   # give one. The module that finds the integer taken is stored under
   # `{Glebe.Code, hash}` instead, and found there after the integer's
   # entry turns out to hold another hash.
-  defp store(key, %Module{hash: hash, entries: entries} = module) do
-    calls = entries |> Tuple.to_list() |> Enum.map(& &1.call) |> List.to_tuple()
+  defp store(key, %Module{hash: hash} = module) do
+    bodies = entry_bodies(module)
 
     if key != nil and :persistent_term.get(key, nil) == nil do
-      :persistent_term.put(key, {hash, module, calls})
+      :persistent_term.put(key, {hash, module, bodies})
     end
 
     # Check that the write above happened and wasn't replaced by another
     # process storing another hash under the same integer just then.
     case :persistent_term.get(key, nil) do
       {^hash, _, _} -> :ok
-      _ -> :persistent_term.put({__MODULE__, hash}, {hash, module, calls})
+      _ -> :persistent_term.put({__MODULE__, hash}, {hash, module, bodies})
     end
   end
 
@@ -392,9 +399,65 @@ defmodule Glebe.Code do
   @doc "As `call/3`, given `key(hash)` as `key`, which saves working it out."
   def call(key, hash, index, args) do
     case :persistent_term.get(key, nil) do
-      {^hash, _, calls} -> elem(calls, index).(args, {:tup, {}, 0})
-      _ -> invoke(elem(fetch(hash).entries, index), args, {:tup, {}, 0})
+      {^hash, _, bodies} -> run(elem(bodies, index), args, {:tup, {}, 0}, bodies)
+      _ -> run(hash, index, args, {:tup, {}, 0})
     end
+  end
+
+  @doc """
+  Returns what `entry_bodies/1` returns for the registered module `hash`,
+  or nil when there is none.
+  """
+  def bodies(hash) do
+    case lookup(hash) do
+      {_, _, bodies} -> bodies
+      nil -> nil
+    end
+  end
+
+  # Returns `{module, bodies}` for the registered module `hash`, and
+  # raises as `fetch/1` does when there is none.
+  defp found(hash) do
+    case lookup(hash) do
+      {_, module, bodies} -> {module, bodies}
+      nil -> collected(hash)
+    end
+  end
+
+  @regs Glebe.Compile.Shape.regs()
+
+  @doc """
+  Calls the entry body `body` with the fuel count `f`, the argument list
+  `args`, `captures`, and `bodies`, the entry bodies of its module. Returns
+  `[value | f]`, the result and the fuel count after it (see
+  `Glebe.Code.Entry`).
+  """
+  def enter(body, f, args, captures, bodies)
+
+  for n <- 0..@regs do
+    args = Macro.generate_arguments(n, __MODULE__)
+    unused = List.duplicate(nil, @regs - n)
+
+    def enter(body, f, unquote(args), captures, bodies),
+      do: body.(nil, f, unquote_splicing(args), unquote_splicing(unused), nil, captures, bodies)
+  end
+
+  def enter(body, f, args, captures, bodies) do
+    {first, rest} = Enum.split(args, @regs)
+    apply(body, [nil, f | first] ++ [rest, captures, bodies])
+  end
+
+  # Calls `body` as `enter/5` does, with the fuel count in the process
+  # dictionary before and after, and returns the result.
+  defp run(body, args, captures, bodies) when is_function(body) do
+    [value | f] = enter(body, :in_dict, args, captures, bodies)
+    if is_integer(f), do: :erlang.put(@left, f)
+    value
+  end
+
+  defp run(hash, index, args, captures) do
+    {_, bodies} = found(hash)
+    run(elem(bodies, index), args, captures, bodies)
   end
 
   @doc """
@@ -402,13 +465,14 @@ defmodule Glebe.Code do
   function or takes a different number of arguments.
   """
   def apply_value({:fn, hash, index, captures}, args) do
-    entry = elem(fetch(hash).entries, index)
+    {module, bodies} = found(hash)
+    entry = elem(module.entries, index)
 
     if length(args) != entry.arity do
       raise_error(:type, "the function takes #{entry.arity} arguments, not #{length(args)}")
     end
 
-    entry.call.(args, captures)
+    run(elem(bodies, index), args, captures, bodies)
   end
 
   def apply_value({:builtin, module, name}, args) do
@@ -434,10 +498,11 @@ defmodule Glebe.Code do
   so nothing raises until `f` would be called.
   """
   def callable({:fn, hash, index, captures} = f, arity) do
-    entry = elem(fetch(hash).entries, index)
+    {module, bodies} = found(hash)
+    entry = elem(module.entries, index)
 
     if entry.arity == arity,
-      do: fn args -> invoke(entry, args, captures) end,
+      do: fn args -> run(elem(bodies, index), args, captures, bodies) end,
       else: fn args -> apply_value(f, args) end
   end
 
@@ -453,8 +518,23 @@ defmodule Glebe.Code do
   def callable(f, _arity), do: fn args -> apply_value(f, args) end
 
   @doc """
-  Runs `entry` with `args` and a lambda's `captures`, a tuple value, and
-  returns its result, or nil when its body ends without `return`.
+  Runs entry `index` of `module`, which needn't be registered, with
+  `args`, and returns its result, or nil when its body ends without
+  `return`.
   """
-  def invoke(%Entry{call: call}, args, captures), do: call.(args, captures)
+  def invoke(%Module{} = module, index, args) do
+    bodies = entry_bodies(module)
+    run(elem(bodies, index), args, {:tup, {}, 0}, bodies)
+  end
+
+  @doc """
+  Returns the tuple every closure of `module` takes as its last argument
+  (see `Glebe.Compile.Shape`): each entry's `body`, and after them one
+  tuple of each entry's arity.
+  """
+  def entry_bodies(%Module{entries: entries}) do
+    entries = Tuple.to_list(entries)
+    arities = entries |> Enum.map(& &1.arity) |> List.to_tuple()
+    List.to_tuple(Enum.map(entries, & &1.body) ++ [arities])
+  end
 end

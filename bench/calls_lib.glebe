@@ -1,0 +1,10 @@
+// A second module for bench/calls.exs, which bench/calls.glebe imports.
+
+fn one(x) { return x }
+
+// Calls a function value from another module once per pass.
+fn sum_with(n, f) {
+  let s = 0
+  for i in 0..n { s += f(i) }
+  return s
+}

@@ -6,7 +6,8 @@ defmodule Glebe.Compile do
   and lambda becomes a `Glebe.Code.Entry`.
 
   Every expression and every statement compiles to a closure that takes
-  a value, the fuel count `f`, the locals and `k`. A closure doesn't
+  a value, the fuel count `f`, the locals, `k`, and the entry bodies of
+  its module. A closure doesn't
   return to the one before it: it calls the closure for what runs next,
   passing the locals as they now are. An expression's closure calls the
   closure that takes its value. A statement's closure calls the closure
@@ -22,8 +23,16 @@ defmodule Glebe.Compile do
   code for `while` describes it. While an expression is worked out, `k`
   also holds the values that wait for another and found no local
   argument free; the code for expressions describes that. A `return`
-  returns its value from the closure it is in, which returns it from the
-  whole chain of calls.
+  returns `[value | f]`, its value and the fuel count, from the closure
+  it is in, which returns it from the whole chain of calls.
+
+  A call of a function, helper or lambda calls the callee's first
+  closure, its entry's `body`, with the arguments where the callee's
+  parameters are and the fuel count in `f`, and takes the pair back. The
+  callee is in the tuple of entry bodies that every closure gets as its
+  last argument, when it is in the same module, and in a tuple the call
+  site captured, when it is in an imported one. So a call looks nothing
+  up, and the fuel count stays out of the process dictionary across it.
 
   The fuel count lives in the process running the turn (see
   `Glebe.Turn`), and so do the heap and the fields. While only operations
@@ -32,7 +41,7 @@ defmodule Glebe.Compile do
   integer. Before an operation that can raise or charge, a closure writes
   the count back to the process and passes `:in_dict` as `f` from then
   on; the next charge reads the count from the process again. So code
-  that calls a function in every statement reads and writes the process
+  that calls a built-in in every statement reads and writes the process
   dictionary as often as if the count never left it.
 
   Language errors are thrown, as `Glebe.Error` describes, and `raise`
@@ -62,8 +71,12 @@ defmodule Glebe.Compile do
   # The largest integer the 64-bit BEAM holds without a bignum.
   @small_max Bitwise.bsl(1, 59) - 1
 
+  @regs Shape.regs()
+
   # What `f` is while the fuel count is in the process dictionary.
   @in_dict :in_dict
+  # The captures of a function that isn't a lambda.
+  @none {:tup, {}, 0}
   # What a function that does an operation only when it has no cost
   # returns when it didn't do it. No Glebe value is this atom.
   @slow :"$glebe_slow"
@@ -117,6 +130,37 @@ defmodule Glebe.Compile do
               var!(f) = pay(other, unquote(cost))
               unquote(body)
           end
+      end
+    end
+  end
+
+  # Expands to the entry bodies of the module a call's callee is in.
+  # `key` is `:own` for the module the closure belongs to, and the
+  # bodies themselves for a module it imports (see `run/2`).
+  defmacrop callee_bodies(key) do
+    quote generated: true do
+      case unquote(key) do
+        :own -> bodies()
+        linked -> linked
+      end
+    end
+  end
+
+  # Expands to what a call site does with `call`, the call of an entry's
+  # body, which returns `[value | f]`. When `to` is `:return`, the call is
+  # the value of a `return`, so the pair is the caller's own result and
+  # the BEAM keeps no stack frame of the caller's: a function that calls
+  # itself last runs in constant stack. Otherwise the closure `to` takes
+  # the value.
+  defmacrop returning(call) do
+    quote generated: true do
+      case var!(to) do
+        :return ->
+          unquote(call)
+
+        _ ->
+          [value | var!(f)] = unquote(call)
+          go(var!(to), var!(f), var!(k), value)
       end
     end
   end
@@ -192,7 +236,42 @@ defmodule Glebe.Compile do
 
     layouts = Map.new(checked, fn {path, module} -> {path, layout(module)} end)
 
-    Map.new(checked, fn {path, _} -> {path, module(layouts[path], layouts, metered?)} end)
+    # Compile each module after the ones it imports, so a call into
+    # another module captures that module's entry bodies and finds its
+    # callee there without a lookup. Imports form no cycle. A module's
+    # stored code then holds a copy of the code of every module it
+    # imports, directly or not.
+    {modules, _linked} =
+      checked
+      |> order()
+      |> Enum.reduce({%{}, %{}}, fn path, {modules, linked} ->
+        module = module(layouts[path], layouts, linked, metered?)
+        {Map.put(modules, path, module), Map.put(linked, path, Code.entry_bodies(module))}
+      end)
+
+    modules
+  end
+
+  # Returns the paths of `checked` with each module after the ones it
+  # imports.
+  defp order(checked) do
+    {order, _seen} = Enum.reduce(Map.keys(checked), {[], MapSet.new()}, &visit(&1, checked, &2))
+    Enum.reverse(order)
+  end
+
+  defp visit(path, checked, {order, seen}) do
+    if MapSet.member?(seen, path) do
+      {order, seen}
+    else
+      {order, seen} =
+        for {_alias, target} <- checked[path].imports,
+            target != path,
+            reduce: {order, MapSet.put(seen, path)} do
+          acc -> visit(target, checked, acc)
+        end
+
+      {[path | order], seen}
+    end
   end
 
   # ---------------------------------------------------------------------
@@ -305,15 +384,25 @@ defmodule Glebe.Compile do
   # ---------------------------------------------------------------------
   # Modules and entries
 
-  defp module(layout, layouts, metered?) do
+  defp module(layout, layouts, linked, metered?) do
     module = layout.module
+
+    arities =
+      layout.sources
+      |> Enum.map(fn
+        {%Function{params: params}, _, _} -> length(params)
+        {{:fn, _, ids, _, _}, _, _} -> length(ids)
+      end)
+      |> List.to_tuple()
 
     entries =
       Enum.map(layout.sources, fn {source, owner, actor} ->
         ctx = %{
           layouts: layouts,
           layout: layout,
+          linked: linked,
           hash: module.hash,
+          arities: arities,
           actor: actor && layout.actors[actor],
           boxed: boxed(owner),
           metered?: metered?
@@ -357,11 +446,7 @@ defmodule Glebe.Compile do
     ctx = declare(params ++ captures, ctx)
 
     # A body that ends without `return` returns nil.
-    finish =
-      st do
-        sync(f)
-        nil
-      end
+    finish = st(do: [nil | f])
 
     code = body(body, finish, ctx)
     # A call costs 1, and pays for the body's first run with it.
@@ -381,7 +466,7 @@ defmodule Glebe.Compile do
       |> Enum.with_index()
       |> Enum.reduce(code, fn {id, i}, next -> load_capture(slots[id], i, next) end)
 
-    %Entry{name: name, arity: length(params), call: start(length(params), spilled, code, cost)}
+    %Entry{name: name, arity: length(params), body: start(length(params), spilled, code, cost)}
   end
 
   defp box_param(slot, next) do
@@ -405,53 +490,25 @@ defmodule Glebe.Compile do
     end
   end
 
-  # Returns the entry's `call` function (see `Glebe.Code.Entry`) for
+  # Returns the entry's `body` closure (see `Glebe.Code.Entry`) for
   # `arity` parameters and `spilled` locals kept in the tuple. It charges
-  # `cost`, then runs `code`. Parameter `i` is in argument `i`, so the
-  # common arities spread the argument list with one match.
-  for n <- 0..Shape.regs() do
-    args = Macro.generate_arguments(n, __MODULE__)
-    unused = List.duplicate(nil, Shape.regs() - n)
+  # `cost`, then runs `code`. Parameter `i` is in argument `i`, where the
+  # caller put it.
+  defp start(arity, spilled, code, cost) when arity <= @regs do
+    over = if spilled > 0, do: :erlang.make_tuple(spilled, nil)
 
-    defp start(unquote(n), spilled, code, cost) do
-      over = if spilled > 0, do: :erlang.make_tuple(spilled, nil)
-
-      fn unquote(args), captures ->
-        code.(
-          nil,
-          enter(cost),
-          unquote_splicing(args),
-          unquote_splicing(unused),
-          over,
-          captures
-        )
-      end
+    st do
+      paying(cost, do: begin(code, f, over))
     end
   end
 
+  # The caller passes the parameters past the last argument as a list, in
+  # the place of the tuple.
   defp start(_arity, spilled, code, cost) do
-    fn args, captures ->
-      {first, rest} = Enum.split(args, Shape.regs())
-      init = rest |> Enum.with_index(1) |> Enum.map(fn {value, i} -> {i, value} end)
+    st do
+      init = spilled() |> Enum.with_index(1) |> Enum.map(fn {value, i} -> {i, value} end)
       over = :erlang.make_tuple(spilled, nil, init)
-      apply(code, [nil, enter(cost) | first] ++ [over, captures])
-    end
-  end
-
-  # Returns the fuel count for a call's first closure, after charging
-  # `cost`. When a call starts, the count is in the process dictionary.
-  @compile {:inline, enter: 1}
-  defp enter(0), do: @in_dict
-
-  defp enter(cost) do
-    left = :erlang.get(@left) - cost
-
-    if left < 0 do
-      :erlang.put(@left, left)
-      Turn.refill()
-      @in_dict
-    else
-      left
+      paying(cost, do: begin(code, f, over))
     end
   end
 
@@ -892,21 +949,26 @@ defmodule Glebe.Compile do
     end
   end
 
-  defp simple({:return, _, nil}, _next, %{try?: false}) do
-    st do
-      sync(f)
-      nil
-    end
-  end
+  # A function returns its value with the fuel count, `[value | f]`, so
+  # the count stays out of the process dictionary across a call.
+  defp simple({:return, _, nil}, _next, %{try?: false}), do: st(do: [nil | f])
 
   defp simple({:return, _, expr}, _next, %{try?: false} = ctx) do
-    return =
-      st value do
-        sync(f)
-        value
-      end
+    case expr do
+      {:call, _, callee, _} ->
+        # The result of a call of a function or helper is already the
+        # pair to return (see `returning/1`).
+        case callee(callee, ctx) do
+          {:entry, _, _} -> expr(expr, :return, ctx)
+          _ -> expr(expr, st(value, do: [value | f]), ctx)
+        end
 
-    expr(expr, return, ctx)
+      _ ->
+        # Read a local or a constant in the closure that returns it.
+        unary operand(expr, ctx), ctx do
+          [a | f]
+        end
+    end
   end
 
   # Inside a `try`, the closures run under the try's closure, which runs
@@ -1242,7 +1304,7 @@ defmodule Glebe.Compile do
       case outcome do
         :ok -> go(next, @in_dict)
         {:thrown, thrown} -> throw(thrown)
-        {:return, value} -> if in_try?, do: outcome, else: value
+        {:return, value} -> if in_try?, do: outcome, else: [value | @in_dict]
         :break -> if in_loop?, do: go(elem(k, 1), @in_dict, elem(k, 2)), else: :break
         :continue -> if in_loop?, do: go(elem(k, 0), @in_dict), else: :continue
       end
@@ -1990,6 +2052,74 @@ defmodule Glebe.Compile do
   # until the call.
   defp call(callee, args, to, ctx) do
     case callee(callee, ctx) do
+      {:entry, key, index} when length(args) <= 2 ->
+        # Put the arguments where the entry's parameters are, and pass
+        # the fuel count in and take it back with the result.
+        case args do
+          [] ->
+            st do
+              m = callee_bodies(key)
+              returning(enter(elem(m, index), f, [], @none, m))
+            end
+
+          [x] ->
+            unary operand(x, ctx), ctx do
+              m = callee_bodies(key)
+              returning(enter(elem(m, index), f, [a], @none, m))
+            end
+
+          [x, y] ->
+            binary operand(x, ctx), operand(y, ctx), ctx do
+              m = callee_bodies(key)
+              returning(enter(elem(m, index), f, [a, b], @none, m))
+            end
+        end
+
+      {:entry, key, index} when length(args) <= 4 ->
+        # Read three or four arguments from their places, as `gather/3`
+        # does, without a list of them.
+        {places, steps} = places(args, ctx)
+
+        call =
+          case places do
+            [x, y, z] ->
+              st value do
+                c = place_value(z, value, k)
+                k = after_place(z, k)
+                b = place_value(y, value, k)
+                k = after_place(y, k)
+                a = place_value(x, value, k)
+                k = after_place(x, k)
+                m = callee_bodies(key)
+                returning(enter(elem(m, index), f, [a, b, c], @none, m))
+              end
+
+            [w, x, y, z] ->
+              st value do
+                d = place_value(z, value, k)
+                k = after_place(z, k)
+                c = place_value(y, value, k)
+                k = after_place(y, k)
+                b = place_value(x, value, k)
+                k = after_place(x, k)
+                a = place_value(w, value, k)
+                k = after_place(w, k)
+                m = callee_bodies(key)
+                returning(enter(elem(m, index), f, [a, b, c, d], @none, m))
+              end
+          end
+
+        chain(steps, call)
+
+      {:entry, key, index} ->
+        call =
+          st values do
+            m = callee_bodies(key)
+            returning(Code.enter(elem(m, index), f, values, @none, m))
+          end
+
+        gather(args, call, ctx)
+
       {:known, fun} ->
         # Build the argument list of one or two arguments in the closure
         # that reads them.
@@ -2009,33 +2139,90 @@ defmodule Glebe.Compile do
         end
 
       :value ->
-        apply =
-          st fun do
-            [values | k] = k
-            pass_slow(Code.apply_value(fun, values))
-          end
+        # A function value made from this module's code, a lambda mostly,
+        # names an entry whose body is in the closure's own tuple of
+        # bodies. Call it as a function is called, after checking that it
+        # takes this many arguments. Its hash is then the very term
+        # `hash` is, so comparing the two takes no time.
+        hash = ctx.hash
+        arities = ctx.arities
+        arity = length(args)
 
-        callee = expr(callee, apply, ctx)
-        gather(args, st(values, do: go(callee, f, [values | k])), ctx)
+        case {operand(callee, ctx), args} do
+          {fun, [x]} when elem(fun, 0) == :reg ->
+            slow = fn fun, x -> Code.apply_value(fun, [x]) end
+
+            binary fun, operand(x, ctx), ctx do
+              case a do
+                {:fn, found, index, captures} when found == hash and elem(arities, index) == 1 ->
+                  [value | f] = enter(elem(bodies(), index), f, [b], captures, bodies())
+                  go(to, f, k, value)
+
+                {:fn, _, _, _} ->
+                  hand(apply_other(a, [b], to), f, k)
+
+                _ ->
+                  hand(general(slow, a, b, to), f, k)
+              end
+            end
+
+          _ ->
+            apply =
+              st fun do
+                [values | k] = k
+
+                case fun do
+                  {:fn, found, index, captures}
+                  when found == hash and elem(arities, index) == arity ->
+                    m = bodies()
+                    [value | f] = Code.enter(elem(m, index), f, values, captures, m)
+                    go(to, f, k, value)
+
+                  {:fn, _, _, _} ->
+                    hand(apply_other(fun, values, to), f, k)
+
+                  _ ->
+                    pass_slow(Code.apply_value(fun, values))
+                end
+              end
+
+            callee = expr(callee, apply, ctx)
+            gather(args, st(values, do: go(callee, f, [values | k])), ctx)
+        end
     end
   end
 
-  # Returns `{:known, fun}`, with a function from the argument values to
-  # the result, or `:value` for a callee that is an expression.
-  defp callee({:fn_ref, _, path, name}, ctx) do
-    layout = ctx.layouts[path]
-    hash = layout.module.hash
-    key = Code.key(hash)
-    index = layout.functions[name]
-    {:known, fn args -> Code.call(key, hash, index, args) end}
+  # Calls the function value `fun`, which another module's code made,
+  # with the argument list `values`, and calls the closure `to` with the
+  # result. The fuel count stays in `f` when the module is registered and
+  # the function takes this many arguments. Otherwise
+  # `Code.apply_value/2` raises the error.
+  defst apply_other(fun, values, to) do
+    {:fn, hash, index, captures} = fun
+
+    case Code.bodies(hash) do
+      m when elem(elem(m, tuple_size(m) - 1), index) == length(values) ->
+        [value | f] = Code.enter(elem(m, index), f, values, captures, m)
+        go(to, f, k, value)
+
+      _ ->
+        sync(f)
+        go(to, @in_dict, k, Code.apply_value(fun, values))
+    end
   end
 
-  defp callee({:helper, _, name}, ctx) do
-    hash = ctx.hash
-    key = Code.key(hash)
-    index = ctx.actor.helpers[name]
-    {:known, fn args -> Code.call(key, hash, index, args) end}
+  # Returns `{:entry, key, index}` for a function or helper, with
+  # `key` as `callee_bodies/1` takes it, `{:known, fun}` for a built-in,
+  # with a function from the argument values to the result, or `:value`
+  # for a callee that is an expression.
+  defp callee({:fn_ref, _, path, name}, ctx) do
+    layout = ctx.layouts[path]
+    key = if layout.module.hash == ctx.hash, do: :own, else: Map.fetch!(ctx.linked, path)
+    {:entry, key, layout.functions[name]}
   end
+
+  defp callee({:helper, _, name}, ctx),
+    do: {:entry, :own, ctx.actor.helpers[name]}
 
   defp callee({:builtin, _, module, name}, _ctx),
     do: {:known, fn args -> Glebe.Builtins.Impl.call(module, name, args) end}
