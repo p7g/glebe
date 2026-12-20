@@ -352,9 +352,13 @@ defmodule Glebe.Code do
   end
 
   @doc "Returns the tuple of the entry bodies of the module `hash`."
-  def bodies(hash) do
+  def bodies(hash), do: elem(found(hash), 1)
+
+  # Returns `{module, bodies}` for the registered module `hash`, and
+  # raises as `fetch/1` does when there is none.
+  defp found(hash) do
     case lookup(hash) do
-      {_, _, bodies} -> bodies
+      {_, module, bodies} -> {module, bodies}
       nil -> collected(hash)
     end
   end
@@ -400,13 +404,14 @@ defmodule Glebe.Code do
   function or takes a different number of arguments.
   """
   def apply_value({:fn, hash, index, captures}, args) do
-    entry = elem(fetch(hash).entries, index)
+    {module, bodies} = found(hash)
+    entry = elem(module.entries, index)
 
     if length(args) != entry.arity do
       raise_error(:type, "the function takes #{entry.arity} arguments, not #{length(args)}")
     end
 
-    run(hash, index, args, captures)
+    run(elem(bodies, index), args, captures, bodies)
   end
 
   def apply_value({:builtin, module, name}, args) do
@@ -432,8 +437,8 @@ defmodule Glebe.Code do
   so nothing raises until `f` would be called.
   """
   def callable({:fn, hash, index, captures} = f, arity) do
-    entry = elem(fetch(hash).entries, index)
-    bodies = bodies(hash)
+    {module, bodies} = found(hash)
+    entry = elem(module.entries, index)
 
     if entry.arity == arity,
       do: fn args -> run(elem(bodies, index), args, captures, bodies) end,

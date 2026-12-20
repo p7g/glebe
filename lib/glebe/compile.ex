@@ -346,6 +346,14 @@ defmodule Glebe.Compile do
   defp module(layout, layouts, metered?, mode) do
     module = layout.module
 
+    arities =
+      layout.sources
+      |> Enum.map(fn
+        {%Function{params: params}, _, _} -> length(params)
+        {{:fn, _, ids, _, _}, _, _} -> length(ids)
+      end)
+      |> List.to_tuple()
+
     entries =
       if mode == :closures do
         Enum.map(layout.sources, fn {source, owner, actor} ->
@@ -353,6 +361,7 @@ defmodule Glebe.Compile do
             layouts: layouts,
             layout: layout,
             hash: module.hash,
+            arities: arities,
             actor: actor && layout.actors[actor],
             boxed: boxed(owner),
             metered?: metered?
@@ -2040,14 +2049,50 @@ defmodule Glebe.Compile do
         end
 
       :value ->
-        apply =
-          st fun do
-            [values | k] = k
-            pass_slow(Code.apply_value(fun, values))
-          end
+        # A function value made from this module's code, a lambda mostly,
+        # names an entry whose body is in the closure's own tuple of
+        # bodies. Call it as a function is called, after checking that it
+        # takes this many arguments. Its hash is then the very term
+        # `hash` is, so comparing the two takes no time.
+        hash = ctx.hash
+        arities = ctx.arities
+        arity = length(args)
 
-        callee = expr(callee, apply, ctx)
-        gather(args, st(values, do: go(callee, f, [values | k])), ctx)
+        case {operand(callee, ctx), args} do
+          {{:reg, _} = fun, [x]} ->
+            slow = fn fun, x -> Code.apply_value(fun, [x]) end
+
+            binary fun, operand(x, ctx), ctx do
+              case a do
+                {:fn, found, index, captures} when found == hash and elem(arities, index) == 1 ->
+                  [value | f] = enter(elem(bodies(), index), f, [b], captures, bodies())
+                  go(to, f, k, value)
+
+                _ ->
+                  hand(general(slow, a, b, to), f, k)
+              end
+            end
+
+          _ ->
+            apply =
+              st fun do
+                [values | k] = k
+
+                case fun do
+                  {:fn, found, index, captures}
+                  when found == hash and elem(arities, index) == arity ->
+                    m = bodies()
+                    [value | f] = Code.enter(elem(m, index), f, values, captures, m)
+                    go(to, f, k, value)
+
+                  _ ->
+                    pass_slow(Code.apply_value(fun, values))
+                end
+              end
+
+            callee = expr(callee, apply, ctx)
+            gather(args, st(values, do: go(callee, f, [values | k])), ctx)
+        end
     end
   end
 
