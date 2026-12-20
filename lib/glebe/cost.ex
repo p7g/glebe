@@ -16,7 +16,7 @@ defmodule Glebe.Cost do
 
   alias Glebe.Turn
 
-  @version 9
+  @version 10
 
   # Version 3 re-measures version 2's prices after the interpreter's calls
   # to functions passed to built-ins got faster. Version 4 adds measured
@@ -37,7 +37,9 @@ defmodule Glebe.Cost do
   # built-in work, as measured by the builtins section of bench/micro.exs
   # on an Apple M4 Max with OTP 28. Interpreted code gets 4 to 15 ns per
   # unit of fuel there, so a unit of fuel never buys much more time in a
-  # built-in than in interpreted code.
+  # built-in than in interpreted code. Version 10 adds "eval literal", the
+  # price of "+" for the bytes inside a string literal of eval's source,
+  # and leaves the others as they were.
   #
   # Each price is the upper median of four runs' time per unit: the slower
   # of the two middle runs, which ignores one run slowed by other work on
@@ -175,6 +177,10 @@ defmodule Glebe.Cost do
     # Per byte of the source: parsing, checking and compiling it, without
     # registering the module, which only code with lambdas does.
     "eval" => 21_280,
+    # Per byte between the quotes of a string literal in that source, as
+    # written, escapes included. Compiling a literal copies it, so it
+    # costs what "+" costs.
+    "eval literal" => 100,
     # Per value of the description built: each string, nil, list and map.
     "describe" => 7110,
     # Per name in scope. Each builds a small map, which is most of it.
@@ -202,6 +208,46 @@ defmodule Glebe.Cost do
   Throws as `Glebe.Turn.charge/1` does once the budget is spent.
   """
   def charge(name, units), do: Turn.charge(price(name, units))
+
+  @doc """
+  Charges the running turn for compiling `source`: the price `"eval"` per
+  byte, except the price `"eval literal"` per byte between the quotes of
+  each string literal. A string that never closes on its line isn't a
+  literal and costs the full price.
+  """
+  def charge_source(source) when is_binary(source) do
+    literal = literal_bytes(source, 0)
+    Turn.charge(price("eval", byte_size(source) - literal) + price("eval literal", literal))
+  end
+
+  # Returns how many bytes of the source lie between the quotes of string
+  # literals. Skip `//` comments to the end of the line, since a quote in
+  # one starts nothing. A literal ends at its closing quote, where `\\`
+  # makes the next byte part of it, and can't span a line.
+  defp literal_bytes(<<"//", rest::binary>>, acc), do: literal_bytes(skip_line(rest), acc)
+
+  defp literal_bytes(<<"\"", rest::binary>>, acc) do
+    case literal_length(rest, 0) do
+      {:ok, length} ->
+        <<_::binary-size(length), _quote, after_literal::binary>> = rest
+        literal_bytes(after_literal, acc + length)
+
+      :error ->
+        literal_bytes(rest, acc)
+    end
+  end
+
+  defp literal_bytes(<<_, rest::binary>>, acc), do: literal_bytes(rest, acc)
+  defp literal_bytes(<<>>, acc), do: acc
+
+  defp skip_line(<<"\n", _::binary>> = rest), do: rest
+  defp skip_line(<<_, rest::binary>>), do: skip_line(rest)
+  defp skip_line(<<>>), do: <<>>
+
+  defp literal_length(<<"\"", _::binary>>, n), do: {:ok, n}
+  defp literal_length(<<"\\", c, rest::binary>>, n) when c != ?\n, do: literal_length(rest, n + 2)
+  defp literal_length(<<c, rest::binary>>, n) when c not in [?\n, ?\\], do: literal_length(rest, n + 1)
+  defp literal_length(_, _n), do: :error
 
   @doc """
   Charges the running turn for comparing `units` pairs. Pass it as the

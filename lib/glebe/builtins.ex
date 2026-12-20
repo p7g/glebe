@@ -143,7 +143,8 @@ defmodule Glebe.Builtins do
        check, with each problem and its position in the message, and for
        a call of `exit`. Raises `type` when `source` isn't a string or
        `bindings` isn't such a map. Charges fuel per byte of `source`
-       and of each registered module it imports.
+       and of each registered module it imports, but only a tenth of a
+       unit per byte between the quotes of a string literal.
        """},
       {"exit()",
        """
