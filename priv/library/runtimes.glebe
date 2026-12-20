@@ -87,12 +87,13 @@ fn code(rt) {
   return call(rt, (:code,))
 }
 
-/// Waits until the runtime `rt` has ended, and returns the error that
-/// ended it, as `watch` appends it. Returns at once when it already has.
-/// The calling turn's deadline bounds the wait: `call(rt, (:wait,), 30)`
-/// raises `timeout` after 30 seconds while the runtime goes on.
-fn wait(rt) {
-  return call(rt, (:wait,))
+/// Waits until the runtime `rt` has ended, at most `seconds`, and
+/// returns the error that ended it, as `watch` appends it. Returns at
+/// once when it already has. Raises `timeout` when `seconds` pass first,
+/// and the runtime goes on. The calling turn's own deadline also bounds
+/// the wait.
+fn wait(rt, seconds) {
+  return call(rt, (:wait,), seconds)
 }
 
 /// Ends the runtime `rt` and every actor in it at once, and returns nil.

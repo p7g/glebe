@@ -5,7 +5,9 @@ description: The rules of the Glebe language that are easy to get wrong. Use whe
 
 # Writing Glebe
 
-These rules differ from what the code suggests. Everything else works as it reads.
+Glebe is a C-like language with actors: `let`, `if`/`else`, `while`, `for x in xs`, `for i in 0..n`, `break`, `continue`, `return`, `try`/`catch`/`finally`, `fn(a) => a + 1`. Assume a feature works as it would in such a language. Existing Glebe code uses only part of the language, so a feature it never uses may still exist.
+
+The rules below are where Glebe differs from what the code suggests.
 
 1. **An actor handles one message at a time.** Its body declares fields with initial values that run no code (`count = 0`, `store = nil`), `fn` helpers and `on` handlers. Read and assign fields as `this.count`. A bare name is never a field.
 2. **`this` alone is the actor's own reference,** like Erlang's `self()`. Pass it so another actor can send messages back: `call(directory, (:register, "digest", this))`. A reference reaches every handler, so pass `narrow(this, [:done])` when the other actor should only reply: it reaches just the handlers named, and anything made from it reaches no more.

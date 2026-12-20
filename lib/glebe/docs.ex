@@ -147,7 +147,7 @@ defmodule Glebe.Docs do
         parts =
           [
             library && library(library),
-            actors != [] && Enum.map_join(actors, "\n", &actor/1),
+            actors != [] && Enum.map_join(actors, "\n", &actor(&1, library != nil)),
             Builtins.docs(path)
           ]
           |> Enum.filter(&is_binary/1)
@@ -226,8 +226,9 @@ defmodule Glebe.Docs do
   end
 
   # Returns a native actor's declaration as an `actor` with an `on` line
-  # per handler, behind its doc as comments.
-  defp actor(d) do
+  # per handler, behind its doc as comments. `wrapped?` is whether a
+  # library module at the same path wraps its messages.
+  defp actor(d, wrapped?) do
     handlers =
       for {name, params, _arities, doc} <- d.handlers, not String.starts_with?(name, "_") do
         indent(Declaration.comment("///", doc) <> "on #{name}(#{Enum.join(params, ", ")})\n")
@@ -236,9 +237,20 @@ defmodule Glebe.Docs do
 
     optional? = Enum.any?(d.handlers, fn {_, _, arities, _} -> length(arities) > 1 end)
 
+    # Point readers of a wrapped actor at the library functions, which
+    # check their argument counts at load; a raw message is checked only
+    # when it arrives.
+    reach =
+      if wrapped?,
+        do:
+          "Code that holds a reference to one calls the library functions above, " <>
+            "which send it the messages below.",
+        else:
+          "Code that holds a reference to one sends it a message per `on` below " <>
+            "with `call` or `send`, such as `call(ref, #{example(d)})`."
+
     header =
-      "The native actor #{d.name}. Code that holds a reference to one sends it a message " <>
-        "per `on` below with `call` or `send`, such as `call(ref, #{example(d)})`." <>
+      "The native actor #{d.name}. " <> reach <>
         if(optional?, do: " A parameter that ends in `?` may be left out.", else: "")
 
     Declaration.comment("//", Declaration.wrap(header, @width) <> "\n\n" <> d.doc) <>

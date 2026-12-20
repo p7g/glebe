@@ -79,7 +79,7 @@ defmodule Glebe.RuntimesTest do
     }
 
     on wait() {
-      return Runtimes.wait(this.rt)["kind"]
+      return Runtimes.wait(this.rt, 30)["kind"]
     }
   }
 
