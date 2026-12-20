@@ -148,6 +148,10 @@ defmodule Glebe.Actor do
     * `:control` - the token of the actor's control capability, a
       reference made by `make_ref/0`. Default: a new one, so only a
       reference the actor hands out can reach it.
+    * `:counters` - more `Glebe.Census` counters that count the actor
+      and every actor in its tree, such as its runtime's. Default: none.
+    * `:members` - an ETS table that gets a `{pid}` row for the actor
+      and every actor in its tree as each starts. Default: none.
   """
   def start(%Code.Module{} = module, name, limits \\ %{}, opts \\ []) do
     limits = Map.merge(@defaults, Map.new(limits))
@@ -157,12 +161,13 @@ defmodule Glebe.Actor do
     context = %{
       name: name,
       limits: limits,
-      counters: [Census.new_counter(actors)],
+      counters: [Census.new_counter(actors) | Keyword.get(opts, :counters, [])],
       errors: Keyword.get(opts, :errors),
       turns: Keyword.get(opts, :turns),
       control: Keyword.get_lazy(opts, :control, &make_ref/0),
       ceiling: nil,
-      runtime: Keyword.get(opts, :runtime)
+      runtime: Keyword.get(opts, :runtime),
+      members: Keyword.get(opts, :members)
     }
 
     {:ok, spawn_actor(module.hash, context, Keyword.get(opts, :owner))}
@@ -265,9 +270,20 @@ defmodule Glebe.Actor do
     Glebe.Collector.note([hash])
     Census.enter(context.counters)
     pid = start_process(hash, context, owner)
+    member(Map.get(context, :members), pid)
     Glebe.Describe.record(pid, {hash, context.name})
     Census.watch(pid, context.counters)
     pid
+  end
+
+  # Records `pid` in the runtime's table of actors. The table ends with
+  # its runtime, which ends the actor too, so skip a table that is gone.
+  defp member(nil, _pid), do: :ok
+
+  defp member(members, pid) do
+    :ets.insert(members, {pid})
+  rescue
+    ArgumentError -> :ok
   end
 
   defp start_process(hash, context, owner) do

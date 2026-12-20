@@ -31,16 +31,63 @@ defmodule Glebe.Runtime do
   When more than 10,000 events wait for a slow `on_error`, the
   dispatcher drops the oldest until 10,000 wait, and counts them in the
   next event it delivers.
+
+  ## Budgets
+
+  A runtime started with the option `:budget` meters every actor in it
+  together, and ends when it uses more than its budget allows:
+
+    * `:fuel` - the fuel all turns may use together. Checked after each
+      turn, so the runtime can go over by what the turns running at
+      that moment use.
+    * `:memory` - the bytes all actors may hold together, counting the
+      large binaries each refers to. Checked every 50 milliseconds.
+      Each actor's own `:memory` limit stays in force between checks.
+    * `:actors` - the most live actors at once. A `spawn` past it raises
+      `limits` in the spawner, and the runtime ends within 50
+      milliseconds.
+    * `:time` - the milliseconds the runtime may run, from its start.
+
+  Each is a positive integer, or nil for no limit. The default limits
+  of root actors are lowered to fit the budget: a turn's fuel to at most
+  the budget's fuel, an actor's memory to at most the budget's memory.
+
+  A runtime that goes over its budget stops with the reason
+  `{:shutdown, {:budget, key}}`, with `key` the limit it passed. Start
+  it with `start/1` rather than `start_link/1`, or trap exits, since
+  that reason ends a linked process. `usage/1` reads what the runtime
+  has used so far, and `set_budget/2` changes the budget.
+
+  ## Ending
+
+  A runtime ends every guest actor in it when it stops, however it
+  stops: by `stop/1`, by going over its budget, or because its `:owner`
+  ended. Each actor ends at once, even in the middle of a turn, and
+  calls waiting on it fail with `stopped`. Native actors in the runtime
+  end as they see it end.
+
+  When it has an `:owner`, the runtime sends it
+  `{:glebe_runtime_ended, pid, reason, usage}` just before it ends, with
+  `pid` the runtime, `reason` its exit reason and `usage` what
+  `usage/1` would have returned.
   """
 
   use GenServer
 
+  import Bitwise, only: [<<<: 2]
   require Logger
-  alias Glebe.{Actor, Ref}
+  alias Glebe.{Actor, Census, Ref}
 
   @backlog 10_000
 
   @limit_keys [:fuel, :memory, :cpu, :watchdog, :actors, :message]
+  @budget_keys [:fuel, :memory, :actors, :time]
+
+  # How often a runtime with a memory or actors budget checks it.
+  @sample_ms 50
+
+  # The census limit of a runtime with no actors budget.
+  @unlimited 1 <<< 60
 
   @doc """
   Starts a runtime linked to the calling process, and returns
@@ -61,15 +108,36 @@ defmodule Glebe.Runtime do
       report of each turn every actor in the runtime runs: the actor,
       its handler, the fuel used and the time taken. See `Glebe.Actor`
       for the report and for where the function runs. Default: none.
+    * `:budget` - limits on all the runtime's actors together, a keyword
+      list or map with any of `:fuel`, `:memory`, `:actors` and `:time`
+      (see Budgets). With a budget, even an empty one, `usage/1` counts
+      fuel and turns. Default: none.
+    * `:owner` - a pid. The runtime stops when it ends, and tells it when
+      the runtime ends (see Ending). Default: none.
 
   Raises `ArgumentError` for a limit that isn't one of these keys with a
-  positive integer value, and for an `:on_error` or `:turns` of the
-  wrong kind.
+  positive integer value, for a budget that isn't one of its keys with
+  a positive integer or nil, and for an `:on_error`, `:turns` or
+  `:owner` of the wrong kind.
   """
-  def start_link(opts \\ []) do
-    limits = limits!(Keyword.get(opts, :limits, []))
+  def start_link(opts \\ []), do: start_server(opts, &GenServer.start_link/3)
+
+  @doc """
+  Starts a runtime as `start_link/1` does, without linking it to the
+  calling process.
+  """
+  def start(opts \\ []), do: start_server(opts, &GenServer.start/3)
+
+  defp start_server(opts, start) do
+    budget = budget!(Keyword.get(opts, :budget))
+    limits = fit(Map.merge(Actor.defaults(), limits!(Keyword.get(opts, :limits, []))), budget)
     on_error = Keyword.get(opts, :on_error, &Actor.log_event/1)
     turns = Keyword.get(opts, :turns)
+    owner = Keyword.get(opts, :owner)
+
+    unless owner == nil or is_pid(owner) do
+      raise ArgumentError, "owner must be a pid, not #{inspect(owner)}"
+    end
 
     unless is_function(on_error, 1) do
       raise ArgumentError, "on_error must be a function of one argument, not #{inspect(on_error)}"
@@ -81,25 +149,46 @@ defmodule Glebe.Runtime do
     end
 
     config = %{
-      limits: Map.merge(Actor.defaults(), limits),
+      limits: limits,
       on_error: on_error,
       turns: turns,
+      budget: budget,
+      owner: owner,
       # Let tests fill the backlog with a few events.
       backlog: Keyword.get(opts, :backlog, @backlog)
     }
 
-    case Keyword.fetch(opts, :name) do
-      {:ok, name} -> GenServer.start_link(__MODULE__, config, name: name)
-      :error -> GenServer.start_link(__MODULE__, config)
-    end
+    start.(__MODULE__, config, Keyword.take(opts, [:name]))
   end
 
   @doc """
-  Stops the runtime `rt`, and with it every actor in it. Returns `:ok`
-  once the runtime has stopped. Its actors end as their owners end, so
-  some may still be ending when it returns.
+  Stops the runtime `rt`, and with it every actor in it (see Ending).
+  Returns `:ok` once the runtime has stopped and every guest actor in it
+  has been told to end.
   """
   def stop(rt), do: GenServer.stop(rt)
+
+  @doc """
+  Returns what the runtime `rt` has used, as a map:
+
+    * `:fuel` and `:turns` - the fuel its turns used and the number of
+      turns, or nil for a runtime started without a budget.
+    * `:actors` - its live guest actors.
+    * `:memory` - the bytes its guest actors hold.
+    * `:time` - the milliseconds since it started.
+    * `:budget` - its budget, a map with every budget key, or nil.
+  """
+  def usage(rt), do: GenServer.call(rt, :usage)
+
+  @doc """
+  Changes the budget of the runtime `rt`, started with one, key by key:
+  `budget` takes the keys `:budget` in `start_link/1` takes, and keys
+  left out keep their values. The time limit still counts from the
+  runtime's start. A budget below what the runtime has used ends it.
+  Returns `:ok`, or `{:error, :no_budget}` for a runtime started
+  without a budget. Raises `ArgumentError` for an invalid budget.
+  """
+  def set_budget(rt, budget), do: GenServer.call(rt, {:set_budget, budget!(budget)})
 
   @doc """
   Starts a root actor from the definition `name`, written as the path of
@@ -233,6 +322,30 @@ defmodule Glebe.Runtime do
   # Returns the runtime's default limits, for tests.
   def limits(rt), do: GenServer.call(rt, :limits)
 
+  defp budget!(nil), do: nil
+
+  defp budget!(budget) do
+    Map.new(budget, fn
+      {key, n} when key in @budget_keys and (n == nil or (is_integer(n) and n > 0)) ->
+        {key, n}
+
+      {key, n} ->
+        raise ArgumentError,
+              "a budget takes one of #{inspect(@budget_keys)} and a positive integer or nil, " <>
+                "not #{inspect(key)} with #{inspect(n)}"
+    end)
+  end
+
+  # Returns the default `limits` of root actors lowered to fit `budget`.
+  defp fit(limits, nil), do: limits
+
+  defp fit(limits, budget) do
+    fuel = min(limits.fuel, budget[:fuel] || limits.fuel)
+    cpu = if fuel < limits.fuel, do: Actor.cpu_for(fuel), else: limits.cpu
+    memory = min(limits.memory, budget[:memory] || limits.memory)
+    %{limits | fuel: fuel, cpu: cpu, memory: memory}
+  end
+
   defp limits!(limits) do
     Map.new(limits, fn
       {key, n} when key in @limit_keys and is_integer(n) and n > 0 ->
@@ -269,7 +382,72 @@ defmodule Glebe.Runtime do
         load_loop(ref)
       end)
 
-    {:ok, Map.merge(config, %{registry: %{}, errors: errors, loader: loader})}
+    {owner, config} = Map.pop!(config, :owner)
+    {budget, config} = Map.pop!(config, :budget)
+
+    state =
+      Map.merge(config, %{
+        registry: %{},
+        errors: errors,
+        loader: loader,
+        # Every guest actor in the runtime, so that stopping it can end
+        # them all at once. Rows of ended actors stay until a check of
+        # the budget drops them.
+        members: :ets.new(:glebe_members, [:set, :public, write_concurrency: true]),
+        census: Census.new_counter((budget && budget[:actors]) || @unlimited),
+        owner: owner && {owner, Process.monitor(owner)},
+        started: now(),
+        budget: nil,
+        meter: nil,
+        timer: nil,
+        sampling: false
+      })
+
+    state = if budget, do: metered(state, budget), else: state
+    {:ok, state}
+  end
+
+  # Returns `state` with a budget and a meter of fuel and turns. Each
+  # actor adds its turns to the meter, an `:atomics` array of the fuel
+  # used, the turns run and the fuel limit (0 for none), in its own
+  # process, so metering costs the runtime no messages.
+  defp metered(state, budget) do
+    meter = :atomics.new(3, signed: false)
+    runtime = self()
+    host = state.turns
+
+    turns = fn report ->
+      fuel = :atomics.add_get(meter, 1, report.fuel)
+      :atomics.add(meter, 2, 1)
+      limit = :atomics.get(meter, 3)
+      if limit > 0 and fuel > limit, do: send(runtime, {:glebe_budget, :fuel})
+      forward_turn(host, report)
+    end
+
+    state = %{state | meter: meter, turns: turns, budget: Map.new(@budget_keys, &{&1, nil})}
+    apply_budget(state, budget)
+  end
+
+  defp forward_turn(nil, _report), do: :ok
+  defp forward_turn(pid, report) when is_pid(pid), do: send(pid, {:glebe_turn, report})
+  defp forward_turn(fun, report), do: fun.(report)
+
+  # Returns `state` with its budget changed by `changes`, its timer and
+  # checks set to match.
+  defp apply_budget(state, changes) do
+    budget = Map.merge(state.budget, changes)
+    :atomics.put(state.meter, 3, budget.fuel || 0)
+    Census.set_limit(state.census, budget.actors || @unlimited)
+    if state.timer, do: Process.cancel_timer(state.timer)
+
+    timer =
+      budget.time &&
+        Process.send_after(self(), {:glebe_budget, :time}, max(budget.time - elapsed(state), 0))
+
+    state = %{state | budget: budget, timer: timer}
+    sampling = budget.memory != nil or budget.actors != nil
+    if sampling and not state.sampling, do: send(self(), :glebe_sample)
+    %{state | sampling: sampling}
   end
 
   @impl true
@@ -295,6 +473,20 @@ defmodule Glebe.Runtime do
 
   def handle_call(:limits, _from, state), do: {:reply, state.limits, state}
 
+  def handle_call(:usage, _from, state), do: {:reply, usage_of(state), state}
+
+  def handle_call({:set_budget, _changes}, _from, %{budget: nil} = state),
+    do: {:reply, {:error, :no_budget}, state}
+
+  def handle_call({:set_budget, changes}, _from, state) do
+    state = apply_budget(state, changes)
+
+    case over(state) do
+      nil -> {:reply, :ok, state}
+      key -> {:stop, {:shutdown, {:budget, key}}, :ok, state}
+    end
+  end
+
   def handle_call(:native_config, _from, state) do
     {:reply, %{runtime: self(), errors: state.errors, message: state.limits.message}, state}
   end
@@ -307,22 +499,134 @@ defmodule Glebe.Runtime do
         limits = Map.merge(state.limits, limits)
         control = make_ref()
 
-        {:ok, pid} =
-          Actor.start(module, actor, limits,
-            errors: state.errors,
-            turns: state.turns,
-            owner: self(),
-            control: control,
-            runtime: self()
-          )
+        try do
+          {:ok, pid} =
+            Actor.start(module, actor, limits,
+              errors: state.errors,
+              turns: state.turns,
+              owner: self(),
+              control: control,
+              runtime: self(),
+              counters: [state.census],
+              members: state.members
+            )
 
-        {:reply, {:ok, %Ref{pid: pid, gates: []}, %Ref{pid: pid, gates: [{:control, control}]}},
-         state}
+          {:reply, {:ok, %Ref{pid: pid, gates: []}, %Ref{pid: pid, gates: [{:control, control}]}},
+           state}
+        catch
+          {:glebe_error, kind, message} ->
+            {:reply, {:error, %{"kind" => Atom.to_string(kind), "message" => message}}, state}
+        end
 
       {:error, message} ->
         {:reply, {:error, %{"kind" => "not_found", "message" => message}}, state}
     end
   end
+
+  @impl true
+  def handle_info({:DOWN, ref, :process, _, _}, %{owner: {_, ref}} = state),
+    do: {:stop, :shutdown, state}
+
+  def handle_info({:glebe_budget, :fuel}, state) do
+    if over(state) == :fuel,
+      do: {:stop, {:shutdown, {:budget, :fuel}}, state},
+      else: {:noreply, state}
+  end
+
+  def handle_info({:glebe_budget, :time}, state) do
+    if state.budget.time && elapsed(state) >= state.budget.time,
+      do: {:stop, {:shutdown, {:budget, :time}}, state},
+      else: {:noreply, state}
+  end
+
+  def handle_info(:glebe_sample, %{sampling: false} = state), do: {:noreply, state}
+
+  def handle_info(:glebe_sample, state) do
+    case over(state) do
+      nil ->
+        Process.send_after(self(), :glebe_sample, @sample_ms)
+        {:noreply, state}
+
+      key ->
+        {:stop, {:shutdown, {:budget, key}}, state}
+    end
+  end
+
+  def handle_info(_message, state), do: {:noreply, state}
+
+  @impl true
+  def terminate(reason, state) do
+    usage = usage_of(state)
+    end_members(state.members)
+
+    case state.owner do
+      {pid, _} -> send(pid, {:glebe_runtime_ended, self(), reason, usage})
+      nil -> :ok
+    end
+  end
+
+  # Ends every guest actor in `members` at once. Callers waiting on one
+  # get `stopped` (see `Glebe.Actor.down_error/1`).
+  defp end_members(members) do
+    :ets.foldl(
+      fn {pid}, :ok ->
+        Process.exit(pid, {:shutdown, :runtime_ended})
+        :ok
+      end,
+      :ok,
+      members
+    )
+  end
+
+  # Returns the first budget key the runtime has gone over, or nil.
+  defp over(%{budget: nil}), do: nil
+
+  defp over(%{budget: budget} = state) do
+    cond do
+      budget.fuel && :atomics.get(state.meter, 1) > budget.fuel -> :fuel
+      budget.time && elapsed(state) >= budget.time -> :time
+      budget.actors && Census.refused(state.census) > 0 -> :actors
+      budget.actors && Census.count(state.census) > budget.actors -> :actors
+      budget.memory && memory(state.members) > budget.memory -> :memory
+      true -> nil
+    end
+  end
+
+  defp usage_of(state) do
+    %{
+      fuel: state.meter && :atomics.get(state.meter, 1),
+      turns: state.meter && :atomics.get(state.meter, 2),
+      actors: Census.count(state.census),
+      memory: memory(state.members),
+      time: elapsed(state),
+      budget: state.budget
+    }
+  end
+
+  # Returns the bytes the live actors in `members` hold, and drops the
+  # rows of those that have ended. Count the large binaries each refers
+  # to, as each actor's own memory limit does, so a shared binary counts
+  # once per actor that holds it.
+  defp memory(members) do
+    :ets.foldl(
+      fn {pid} = row, total ->
+        case Process.info(pid, [:memory, :binary]) do
+          [memory: bytes, binary: binaries] ->
+            total + bytes + Enum.sum_by(binaries, &elem(&1, 1))
+
+          nil ->
+            :ets.delete_object(members, row)
+            total
+        end
+      end,
+      0,
+      members
+    )
+  end
+
+  defp elapsed(state), do: now() - state.started
+
+  defp now, do: System.monotonic_time(:millisecond)
 
   # Calls `on_error` with each event in order, dropping the oldest while
   # more than `backlog` wait. `dropped` counts events dropped since the
