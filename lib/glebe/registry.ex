@@ -13,7 +13,8 @@ defmodule Glebe.Registry do
     * `(:names,)` - returns the names of the registered definitions,
       sorted.
     * `(:source, path)` - returns the source text of the module
-      registered at `path`, or nil.
+      registered at `path`, or of the standard library module `path`,
+      such as `glebe/http`, or nil.
     * `(:load, sources)` - loads `sources`, a map from module path to
       source text, as `Glebe.Code.load/3` does, and moves the registry's
       names. Returns a map from definition name to definition for every
@@ -111,7 +112,8 @@ defmodule Glebe.Registry do
     source =
       case Map.fetch(Glebe.Runtime.registry(state.runtime), path) do
         {:ok, hash} -> Code.fetch(hash).source
-        :error -> nil
+        # Library modules aren't registered, and their paths can't be.
+        :error -> Glebe.Library.sources()[path]
       end
 
     {:reply, source, state}

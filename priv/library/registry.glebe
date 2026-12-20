@@ -13,7 +13,8 @@ fn names(registry) {
 }
 
 /// Returns the source text of the module registered at `path`, such as
-/// "tasks", or nil.
+/// "tasks", or of the standard library module `path`, such as
+/// "glebe/http", with its doc comments, or nil.
 fn source(registry, path) {
   return call(registry, (:source, path))
 }

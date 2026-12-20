@@ -112,6 +112,12 @@ defmodule Glebe.RegistryTest do
     assert {:error, %{"kind" => "type"}} = Runtime.call(c.rt, c.registry, {:source, 3})
   end
 
+  test "source returns a standard library module's text", c do
+    assert {:ok, source} = Runtime.call(c.rt, c.registry, {:source, "glebe/http"})
+    assert source == Glebe.Library.sources()["glebe/http"]
+    assert source =~ "///"
+  end
+
   test "a load through the code reference moves no names", c do
     before = Runtime.registry(c.rt)
 
