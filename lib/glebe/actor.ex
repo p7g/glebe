@@ -802,6 +802,8 @@ defmodule Glebe.Actor do
           {{:ok, nil}, state} ->
             context = %{state.context | version: hash}
             :erlang.put(@context, context)
+            # `describe` reads the running version from this record.
+            Glebe.Describe.record(self(), {hash, context.name})
             {{:ok, {nil, {}}}, %{state | hash: hash, definition: definition, context: context}}
 
           {{:error, %{"kind" => "upgrade_failed", "message" => message}}, state} ->

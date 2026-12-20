@@ -167,6 +167,8 @@ limit of 1,024 bits raises `arithmetic`.
   costs a tenth of a unit of fuel. `glebe/websocket` is a WebSocket
   client written in Glebe on top of it: a masked 64 KB message sent and
   echoed back costs about 26,000 fuel in all.
+- A `Glebe.Listener` hands each request's body to guest code as bytes,
+  and a response's body may be bytes.
 - A host's native actor can return bytes as `%Glebe.Bytes{}` (see the
   module `Glebe.Bytes`).
 

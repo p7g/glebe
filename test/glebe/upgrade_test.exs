@@ -73,6 +73,25 @@ defmodule Glebe.UpgradeTest do
     assert {:ok, {4, "c"}} = Runtime.call(c.rt, c.counter, {:get})
   end
 
+  test "describe shows the handlers of the version an upgrade moved to", c do
+    load(c, """
+    actor Counter {
+      count = 0
+      on get() { return this.count }
+      on reset() { this.count = 0 }
+    }
+    """)
+
+    names = fn ->
+      {:ok, d} = Glebe.Describe.reference(c.counter.pid, c.counter.gates)
+      Enum.map(d["handlers"], & &1["name"])
+    end
+
+    assert "set" in names.()
+    assert {:ok, nil} = upgrade(c)
+    assert names.() == ["get", "reset"]
+  end
+
   test "an upgrade to the running version does nothing", c do
     assert {:ok, nil} = upgrade(c)
     assert {:ok, 4} = Runtime.call(c.rt, c.counter, {:get})

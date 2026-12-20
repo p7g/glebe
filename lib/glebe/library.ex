@@ -19,6 +19,8 @@ defmodule Glebe.Library do
     * `glebe/runtimes` - `start` and `within`, over a `Glebe.Runtimes`,
       and `spawn`, `usage`, `limits`, `watch`, `registry` and `stop`,
       over the runtime references it returns.
+    * `glebe/listener` - `serve`, `address`, `respond` and `header`, over
+      a `Glebe.Listener`.
 
   Each function of the modules over a native sends one message with
   `call` and returns the reply, so a mistake in a message's name or
