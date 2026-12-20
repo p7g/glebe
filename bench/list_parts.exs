@@ -154,13 +154,18 @@ defmodule ListParts do
   # the dictionary, one :array call, one write of the dictionary.
   loop :bare_read, id, pos, _ do
     case :erlang.get(id) do
-      {:list, array, [], _} -> :array.get(pos, array)
+      {:list, items, _} -> :erlang.element(pos + 1, items)
+      {:list, array, [], _, _} -> :array.get(pos, array)
     end
   end
 
   loop :bare_write, id, pos, i do
     case :erlang.get(id) do
-      {:list, array, [], s} -> :erlang.put(id, {:list, :array.set(pos, i, array), [], s})
+      {:list, items, s} ->
+        :erlang.put(id, {:list, :erlang.setelement(pos + 1, items, i), s})
+
+      {:list, array, [], size, s} ->
+        :erlang.put(id, {:list, :array.set(pos, i, array), [], size, s})
     end
   end
 

@@ -33,18 +33,31 @@ defmodule Glebe.Heap do
 
   # The process dictionary maps an object's id to its contents:
   #
-  #   {:list, array, pushed, stamp}       an :array of values, followed by
-  #                                       the values in `pushed`, newest
-  #                                       first
+  #   {:list, items, stamp}               a list of at most @small values,
+  #                                       in a tuple
+  #   {:list, array, pushed, size, stamp}  a longer list: an :array of
+  #                                       values, followed by the values in
+  #                                       `pushed`, newest first. `size`
+  #                                       counts both.
   #   {:map, entries, next_order, stamp}  entries maps a normalized key to
   #                                       {key as first written, value, order}
   #   {:box, value, stamp}
   #
-  # `List.push` adds to `pushed`, which costs one list cell, where setting
-  # an :array element copies a node for each level of its tree. A loop
-  # that builds a list by pushing and then reads all of it, the most common
-  # use of a list, never builds the tree. Reading or setting an element
-  # moves `pushed` into the array first (see `settled/1`).
+  # A short list is a tuple because reading a tuple element calls nothing
+  # and setting one copies the tuple, which for a few elements is less
+  # than an :array copies: at 4 elements, 7 ns and 5 words against 13 ns
+  # and 17 words. The copy grows with the list, and at 32 elements it
+  # costs what an :array does (19 ns against 21 to 27), so longer lists
+  # are arrays. A list that grows past @small becomes an array and stays
+  # one until `list_replace/2` gives it few elements again, so a list that
+  # pushes and pops around the limit doesn't change form each time.
+  #
+  # `List.push` on a longer list adds to `pushed`, which costs one list
+  # cell, where setting an :array element copies a node for each level of
+  # its tree. A loop that builds a list by pushing and then reads all of
+  # it, the most common use of a list, never builds the tree. Reading or
+  # setting an element that is in `pushed` moves `pushed` into the array
+  # first (see `settled/1`).
   #
   # `stamp` is the stamp of the turn that last wrote or allocated the
   # object, or :undefined outside a turn. A write whose stamp differs from
@@ -69,6 +82,9 @@ defmodule Glebe.Heap do
   # Collect no more often than once per this much allocation, so a small
   # heap isn't traced after every turn.
   @min_allocated 1024
+
+  # The most elements a list holds as a tuple.
+  @small 32
 
   # Process dictionary keys. Objects use integer keys, and nothing else in
   # the library does.
@@ -115,17 +131,47 @@ defmodule Glebe.Heap do
   @doc "Allocates a list holding `items`, and returns its value."
   def new_list(items) do
     store(items)
-    alloc({:list, :array.from_list(items, nil), [], :erlang.get(@stamp)}, 1 + length(items))
+    n = length(items)
+    alloc(list_object(items, n, :erlang.get(@stamp)), 1 + n)
   end
 
+  # Returns the object for a list of the `n` values in `items`.
+  defp list_object(items, n, stamp) when n <= @small, do: {:list, List.to_tuple(items), stamp}
+  defp list_object(items, n, stamp), do: {:list, :array.from_list(items, nil), [], n, stamp}
+
   @doc "Returns the number of elements in the list `id`."
-  def list_size(id), do: :array.size(list(id))
+  def list_size(id) do
+    case :erlang.get(id) do
+      {:list, items, _} -> tuple_size(items)
+      {:list, _, _, size, _} -> size
+    end
+  end
 
   @doc "Returns the elements of the list `id` as an Elixir list."
   def list_items(id) do
     case :erlang.get(id) do
-      {:list, array, [], _} -> :array.to_list(array)
-      {:list, array, pushed, _} -> :array.to_list(array) ++ :lists.reverse(pushed)
+      {:list, items, _} -> Tuple.to_list(items)
+      {:list, array, [], _, _} -> :array.to_list(array)
+      {:list, array, pushed, _, _} -> :array.to_list(array) ++ :lists.reverse(pushed)
+    end
+  end
+
+  @doc """
+  Expands to element `key` of the object `id` when it is a short list
+  and `key` is an integer from 0 up to its last index, and to `default`
+  otherwise. It calls no function, so compiled code can read a short
+  list without saving anything on the stack.
+  """
+  defmacro short_list_element(id, key, default) do
+    quote generated: true do
+      case :erlang.get(unquote(id)) do
+        {:list, items, _}
+        when is_integer(unquote(key)) and unquote(key) >= 0 and unquote(key) < tuple_size(items) ->
+          :erlang.element(unquote(key) + 1, items)
+
+        _ ->
+          unquote(default)
+      end
     end
   end
 
@@ -134,20 +180,44 @@ defmodule Glebe.Heap do
   the end. Raises `index` when it is out of range, and `type` when it isn't
   an integer.
   """
-  def list_get(id, index) do
-    array = list(id)
-    :array.get(index!(index, :array.size(array), "list"), array)
+  def list_get(id, index), do: get_element(:erlang.get(id), id, index)
+
+  defp get_element({:list, items, _}, _id, index),
+    do: :erlang.element(index!(index, tuple_size(items), "list") + 1, items)
+
+  defp get_element({:list, array, pushed, size, _}, id, index) do
+    i = index!(index, size, "list")
+
+    if pushed == [] or i < :array.size(array) do
+      :array.get(i, array)
+    else
+      {:list, array, [], _, _} = settled(id)
+      :array.get(i, array)
+    end
   end
 
   @doc """
   Sets element `index` of the list `id` to `value`. Raises as `list_get/2`.
   Returns whether it stored a tuple or a function.
   """
-  def list_set(id, index, value), do: set_element(settled(id), id, index, value)
+  def list_set(id, index, value), do: set_element(:erlang.get(id), id, index, value)
 
-  defp set_element({:list, array, [], s} = old, id, index, value) do
-    i = index!(index, :array.size(array), "list")
-    put(id, s, old, {:list, :array.set(i, value, array), [], s})
+  defp set_element({:list, items, s} = old, id, index, value) do
+    i = index!(index, tuple_size(items), "list")
+    put(id, s, old, {:list, :erlang.setelement(i + 1, items, value), s})
+    count_stored(value)
+  end
+
+  defp set_element({:list, array, pushed, size, s} = old, id, index, value) do
+    i = index!(index, size, "list")
+
+    if pushed == [] or i < :array.size(array) do
+      put(id, s, old, {:list, :array.set(i, value, array), pushed, size, s})
+    else
+      {:list, array, [], size, s} = old = settled(id)
+      put(id, s, old, {:list, :array.set(i, value, array), [], size, s})
+    end
+
     count_stored(value)
   end
 
@@ -157,22 +227,36 @@ defmodule Glebe.Heap do
   """
   def list_push(id, value) do
     case :erlang.get(id) do
-      {:list, array, pushed, s} = old ->
-        put(id, s, old, {:list, array, [value | pushed], s})
+      {:list, items, s} = old when tuple_size(items) < @small ->
+        put(id, s, old, {:list, :erlang.append_element(items, value), s})
+        count_pushed(value)
 
-        if is_leaf(value) do
-          bump(@allocated, 1)
-          false
-        else
-          n = Glebe.Ops.size(value)
-          if n > 0, do: bump(@stored, n)
-          bump(@allocated, n + 1)
-          n > 0
-        end
+      {:list, items, s} = old ->
+        array = :array.from_list(Tuple.to_list(items), nil)
+        put(id, s, old, {:list, array, [value], @small + 1, s})
+        count_pushed(value)
+
+      {:list, array, pushed, size, s} = old ->
+        put(id, s, old, {:list, array, [value | pushed], size + 1, s})
+        count_pushed(value)
 
       _ ->
         :error
     end
+  end
+
+  # Counts `value`, which a list gained as a new element, and returns
+  # true when it has a size.
+  defp count_pushed(value) when is_leaf(value) do
+    bump(@allocated, 1)
+    false
+  end
+
+  defp count_pushed(value) do
+    n = Glebe.Ops.size(value)
+    if n > 0, do: bump(@stored, n)
+    bump(@allocated, n + 1)
+    n > 0
   end
 
   @doc """
@@ -181,13 +265,18 @@ defmodule Glebe.Heap do
   """
   def list_pop(id) do
     case :erlang.get(id) do
-      {:list, array, [value | pushed], s} = old ->
-        put(id, s, old, {:list, array, pushed, s})
+      {:list, items, s} = old ->
+        n = tuple_size(items)
+        put(id, s, old, {:list, :erlang.delete_element(n, items), s})
+        :erlang.element(n, items)
+
+      {:list, array, [value | pushed], size, s} = old ->
+        put(id, s, old, {:list, array, pushed, size - 1, s})
         value
 
-      {:list, array, [], s} = old ->
-        last = :array.size(array) - 1
-        put(id, s, old, {:list, :array.resize(last, array), [], s})
+      {:list, array, [], size, s} = old ->
+        last = size - 1
+        put(id, s, old, {:list, :array.resize(last, array), [], last, s})
         :array.get(last, array)
     end
   end
@@ -198,10 +287,12 @@ defmodule Glebe.Heap do
   whether it stored a tuple or a function.
   """
   def list_replace(id, items) do
-    {:list, _, _, s} = old = :erlang.get(id)
-    put(id, s, old, {:list, :array.from_list(items, nil), [], s})
+    old = :erlang.get(id)
+    s = :erlang.element(tuple_size(old), old)
+    n = length(items)
+    put(id, s, old, list_object(items, n, s))
     stored? = store(items)
-    bump(@allocated, length(items))
+    bump(@allocated, n)
     stored?
   end
 
@@ -227,24 +318,19 @@ defmodule Glebe.Heap do
   def index!(_index, _size, what),
     do: raise_error(:type, "a #{what} index must be an integer")
 
-  # Returns the elements of the list `id` as an :array.
-  defp list(id) do
-    {:list, array, [], _} = settled(id)
-    array
-  end
-
-  # Returns the list object `id` with every element in its array.
+  # Returns the object of the longer list `id` with every element in its
+  # array.
   defp settled(id) do
     case :erlang.get(id) do
-      {:list, _, [], _} = object ->
+      {:list, _, [], _, _} = object ->
         object
 
-      {:list, array, pushed, s} ->
+      {:list, array, pushed, size, s} ->
         # Store the object in its new form without logging it. The form
         # holds the same elements, so a rollback that leaves it in place
         # undoes nothing less, and it keeps its stamp, so the turn's
         # first real write to it is still logged.
-        object = {:list, append(array, pushed), [], s}
+        object = {:list, append(array, pushed), [], size, s}
         :erlang.put(id, object)
         object
     end
@@ -318,17 +404,14 @@ defmodule Glebe.Heap do
   """
   def get(id, key, charge) do
     case :erlang.get(id) do
-      {:list, array, [], _} ->
-        :array.get(index!(key, :array.size(array), "list"), array)
-
-      {:list, _, _, _} ->
-        list_get(id, key)
-
       {:map, entries, _, _} ->
         case Map.fetch(entries, key(key, charge)) do
           {:ok, {_key, value, _order}} -> value
           :error -> missing_key(key)
         end
+
+      list ->
+        get_element(list, id, key)
     end
   end
 
@@ -338,9 +421,8 @@ defmodule Glebe.Heap do
   """
   def set(id, key, value, charge) do
     case :erlang.get(id) do
-      {:list, _, [], _} = object -> set_element(object, id, key, value)
-      {:list, _, _, _} -> set_element(settled(id), id, key, value)
       {:map, _, _, _} = object -> put_entry(object, id, key, value, charge)
+      list -> set_element(list, id, key, value)
     end
   end
 
@@ -442,12 +524,16 @@ defmodule Glebe.Heap do
   """
   def try_get(id, key, default) do
     case :erlang.get(id) do
-      {:list, array, [], _} when is_integer(key) and key >= 0 ->
-        if key < :array.size(array), do: :array.get(key, array), else: default
+      {:list, items, _} when is_integer(key) and key >= 0 and key < tuple_size(items) ->
+        :erlang.element(key + 1, items)
 
-      {:list, _, _, _} when is_integer(key) and key >= 0 ->
-        {:list, array, [], _} = settled(id)
-        if key < :array.size(array), do: :array.get(key, array), else: default
+      {:list, array, pushed, size, _} when is_integer(key) and key >= 0 and key < size ->
+        if pushed == [] or key < :array.size(array) do
+          :array.get(key, array)
+        else
+          {:list, array, [], _, _} = settled(id)
+          :array.get(key, array)
+        end
 
       {:map, entries, _, _} when is_integer(key) or is_binary(key) or is_atom(key) ->
         case entries do
@@ -466,13 +552,19 @@ defmodule Glebe.Heap do
   """
   def try_set(id, key, value) when is_leaf(value) do
     case :erlang.get(id) do
-      {:list, array, [], s} = old when is_integer(key) and key >= 0 ->
-        if key < :array.size(array) do
-          put(id, s, old, {:list, :array.set(key, value, array), [], s})
-          true
+      {:list, items, s} = old when is_integer(key) and key >= 0 and key < tuple_size(items) ->
+        put(id, s, old, {:list, :erlang.setelement(key + 1, items, value), s})
+        true
+
+      {:list, array, pushed, size, s} = old when is_integer(key) and key >= 0 and key < size ->
+        if pushed == [] or key < :array.size(array) do
+          put(id, s, old, {:list, :array.set(key, value, array), pushed, size, s})
         else
-          false
+          {:list, array, [], size, s} = old = settled(id)
+          put(id, s, old, {:list, :array.set(key, value, array), [], size, s})
         end
+
+        true
 
       {:map, _, _, _} = old when is_integer(key) or is_binary(key) or is_atom(key) ->
         put_entry(old, id, key, value, nil)
@@ -506,7 +598,8 @@ defmodule Glebe.Heap do
   @doc "Returns the number of elements of the object `id` if it is a list, or `default`."
   def try_list_size(id, default) do
     case :erlang.get(id) do
-      {:list, array, pushed, _} -> :array.size(array) + length(pushed)
+      {:list, items, _} -> tuple_size(items)
+      {:list, _, _, size, _} -> size
       _ -> default
     end
   end
@@ -560,9 +653,10 @@ defmodule Glebe.Heap do
 
   @doc "Makes the reserved id `id` a list holding `items`, as `new_list/1` does."
   def fill_list(id, items) do
-    :erlang.put(id, {:list, :array.from_list(items, nil), [], :erlang.get(@stamp)})
+    n = length(items)
+    :erlang.put(id, list_object(items, n, :erlang.get(@stamp)))
     store(items)
-    bump(@allocated, 1 + length(items))
+    bump(@allocated, 1 + n)
     :ok
   end
 
@@ -640,7 +734,10 @@ defmodule Glebe.Heap do
       acc = {Map.put(live, id, true), traced + 1}
 
       case :erlang.get(id) do
-        {:list, array, pushed, _} ->
+        {:list, items, _} ->
+          Enum.reduce(Tuple.to_list(items), acc, fn v, acc -> mark(v, step(acc)) end)
+
+        {:list, array, pushed, _, _} ->
           acc = :array.foldl(fn _i, v, acc -> mark(v, step(acc)) end, acc, array)
           Enum.reduce(pushed, acc, fn v, acc -> mark(v, step(acc)) end)
 
@@ -705,7 +802,10 @@ defmodule Glebe.Heap do
       state = {Map.put(seen, id, true), acc}
 
       case :erlang.get(id) do
-        {:list, array, pushed, _} ->
+        {:list, items, _} ->
+          Enum.reduce(Tuple.to_list(items), state, &code/2)
+
+        {:list, array, pushed, _, _} ->
           state = :array.foldl(fn _i, v, state -> code(v, state) end, state, array)
           Enum.reduce(pushed, state, &code/2)
 
