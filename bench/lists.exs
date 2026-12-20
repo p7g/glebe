@@ -11,7 +11,8 @@
 # doesn't.
 #
 # A program named `read@30000` runs `read` on a list of 30,000 elements,
-# at an element in the middle. `map_` programs run the same function on a
+# at an element in the middle. `build@8` builds a list of 8 elements per
+# pass, and its time is for the whole list. `map_` programs run the same function on a
 # map with the integer keys 0 to size - 1, and `smap_` programs on a map
 # with string keys.
 
@@ -66,7 +67,10 @@ programs =
       {"each@4", "each", list.(4), 4, nil},
       {"each@100", "each", list.(100), 100, nil},
       {"each@30000", "each", list.(30_000), 30_000, nil},
-      {"tuple_read", "tuple_read", fn -> [nil, 2, n] end, n, "base"}
+      {"tuple_read", "tuple_read", fn -> [nil, 2, n] end, n, "base"},
+      {"build@8", "build", fn -> [nil, 8, div(n, 8)] end, div(n, 8), nil},
+      {"build@32", "build", fn -> [nil, 32, div(n, 32)] end, div(n, 32), nil},
+      {"build@100", "build", fn -> [nil, 100, div(n, 100)] end, div(n, 100), nil}
     ] ++
     for {prefix, make} <- [{"map_", int_map}, {"smap_", string_map}],
         size <- [4, 30_000],

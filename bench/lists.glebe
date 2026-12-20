@@ -114,6 +114,18 @@ fn walk_write(xs, pos, n) {
   return xs[0]
 }
 
+// A new list that gets `pos` elements by `List.push` and is then read
+// once, per pass.
+fn build(xs, pos, n) {
+  let s = 0
+  for i in 0..n {
+    let ys = []
+    for j in 0..pos { List.push(ys, j) }
+    s = ys[0]
+  }
+  return s
+}
+
 fn tuple_read(xs, pos, n) {
   let t = (1, 2, 3, 4)
   let s = 0
