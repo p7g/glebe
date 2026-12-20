@@ -99,6 +99,9 @@ defmodule Glebe.Listener do
   alias Glebe.{Native, Runtime}
   alias Glebe.Listener.{Connection, Response}
 
+  # Milliseconds to wait for a port another listener still holds.
+  @bind_wait 2000
+
   @defaults [
     ip: {127, 0, 0, 1},
     port: 0,
@@ -112,8 +115,9 @@ defmodule Glebe.Listener do
   @doc """
   Starts a listener in the runtime `rt`. Returns what
   `Glebe.Native.start/3` returns, with a `type` error for an option that
-  isn't valid and a `listen` error when the address can't be bound. Its
-  options:
+  isn't valid and a `listen` error when the address can't be bound. A
+  port in use is tried again for up to 2 seconds first, since a runtime
+  that just stopped may not yet have closed its listener. Its options:
 
     * `:ip` - the address to bind, an IPv4 or IPv6 tuple.
       `{127, 0, 0, 1}` by default.
@@ -339,7 +343,10 @@ defmodule Glebe.Listener do
   # ---------------------------------------------------------------------
   # Accepting
 
-  defp listen(ip, port) do
+  # A runtime that stops ends its actors after it returns, so a host that
+  # starts a new runtime at once may find the old listener still holding
+  # its port. Try again for a short while before giving up.
+  defp listen(ip, port, waited \\ 0) do
     family = if tuple_size(ip) == 8, do: [:inet6], else: []
 
     options =
@@ -359,6 +366,10 @@ defmodule Glebe.Listener do
     case :gen_tcp.listen(port, options) do
       {:ok, socket} ->
         {:ok, socket}
+
+      {:error, :eaddrinuse} when port != 0 and waited < @bind_wait ->
+        Process.sleep(50)
+        listen(ip, port, waited + 50)
 
       {:error, reason} ->
         {:error,

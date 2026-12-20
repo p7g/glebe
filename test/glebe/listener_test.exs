@@ -433,6 +433,17 @@ defmodule Glebe.ListenerTest do
     assert port == c.port
   end
 
+  test "a new runtime can bind the port of one that just stopped" do
+    {:ok, rt} = Runtime.start_link()
+    {:ok, listener} = Listener.start(rt)
+    {_, port} = Listener.address(listener)
+    Runtime.stop(rt)
+
+    {:ok, rt} = Runtime.start_link()
+    assert {:ok, listener} = Listener.start(rt, port: port)
+    assert {_, ^port} = Listener.address(listener)
+  end
+
   test "the listener binds only the address the host gives" do
     {:ok, rt} = Runtime.start_link()
     {:ok, listener} = Listener.start(rt, port: 0)
