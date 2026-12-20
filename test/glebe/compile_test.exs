@@ -503,6 +503,175 @@ defmodule Glebe.CompileTest do
     end
   end
 
+  describe "values that wait for another" do
+    @note """
+    fn note(log, x) {
+      List.push(log, x)
+      return x
+    }
+
+    fn pick(log, xs) {
+      List.push(log, "pick")
+      return xs
+    }
+
+    fn five(a, b, c, d, e) { return [a, b, c, d, e] }
+    """
+
+    test "operands, elements and arguments are worked out left to right" do
+      body = """
+      let log = []
+      let a = note(log, 1) - note(log, 2)
+      let b = [note(log, 3), note(log, 4), note(log, 5)]
+      let c = five(note(log, 6), 7, note(log, 8), a, note(log, 9))
+      let t = (note(log, 10), note(log, 11), note(log, 12), note(log, 13))
+      let m = {note(log, "k"): note(log, 14)}
+      return (a, b, c, t, m, log)
+      """
+
+      assert value(body, @note) ==
+               {-1, [3, 4, 5], [6, 7, 8, -1, 9], {10, 11, 12, 13}, %{"k" => 14},
+                [1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 12, 13, "k", 14]}
+    end
+
+    test "a waiting value survives loops, and a loop survives waiting values" do
+      extra = """
+      fn sum(n) {
+        let total = 0
+        let i = 0
+        while i < n {
+          total += i
+          i += 1
+        }
+        return total
+      }
+      """
+
+      body = """
+      let total = 0
+      for i in 0..4 {
+        let j = 0
+        while j < 2 {
+          total = total + (sum(i) * (sum(j) + 1)) + [i, j, i + j][2]
+          j += 1
+        }
+      }
+      return total
+      """
+
+      sum = fn n -> div(n * (n - 1), 2) end
+
+      expected =
+        for i <- 0..3, j <- 0..1, reduce: 0, do: (acc -> acc + sum.(i) * (sum.(j) + 1) + i + j)
+
+      assert value(body, extra) == expected
+    end
+
+    test "an error part way through an expression leaves the loop as it was" do
+      body = """
+      let total = 0
+      for i in 0..3 {
+        try {
+          total = total + (i + 1) * (10 / (i - 1))
+        } catch err {
+          total += 100
+        }
+      }
+      return total
+      """
+
+      assert value(body) == 120.0
+    end
+
+    test "an assignment with an operator reads a captured local after the assigned value" do
+      body = """
+      let x = 1
+      let bump = fn() {
+        x = 10
+        return 5
+      }
+      x += bump()
+      return x
+      """
+
+      assert value(body) == 15
+    end
+
+    test "an assignment with an operator reads a field after the assigned value" do
+      source = """
+      actor Counter {
+        count = 1
+
+        on run() {
+          this.count += bump()
+          return this.count
+        }
+
+        fn bump() {
+          this.count = 10
+          return 5
+        }
+      }
+      """
+
+      assert {:ok, 15, %{"count" => 15}} = TestRun.handle(source, "Counter", "run", [])
+    end
+
+    test "an assignment to an element works out the container, the key, then the value" do
+      body = """
+      let log = []
+      let xs = [0, 0]
+      pick(log, xs)[note(log, 1)] = note(log, 7)
+      xs[note(log, 0)] += note(log, 3)
+      xs[1] -= xs[0]
+      return (xs, log)
+      """
+
+      assert value(body, @note) == {[3, 4], ["pick", 1, 7, 0, 3]}
+    end
+
+    test "a call of a function value works out its arguments before the function" do
+      body = """
+      let log = []
+      let fs = [fn(a, b) { return a - b }]
+      return (fs[note(log, 0)](note(log, 5), note(log, 2)), log)
+      """
+
+      assert value(body, @note) == {3, [5, 2, 0]}
+    end
+
+    test "a built-in with three arguments" do
+      body = """
+      let log = []
+      let m = {"a": 1}
+      let key = "b"
+      return (
+        Map.get(m, "a", 0),
+        Map.get(m, key, [2][0]),
+        Map.get(pick(log, m), "b" + "", note(log, 3)),
+        Map.get(m, key, (4,)),
+        log
+      )
+      """
+
+      assert value(body, @note) == {1, 2, 3, {4}, ["pick", 3]}
+      assert {"type", _} = error(~s|return Map.get(1, "a", 0)|)
+    end
+
+    test "&& and || in a condition, with operands that leave the quick path" do
+      body = """
+      let xs = [3, 2, 0, 5]
+      let i = 0
+      while i < List.len(xs) && xs[i] != 0 { i += 1 }
+      let j = 0
+      while !(j >= 10 || "ab" + "c" == "abc" && j == 4) { j += 1 }
+      return (i, j)
+      """
+
+      assert value(body) == {2, 4}
+    end
+  end
+
   describe "operators on values other than small integers" do
     # A statement first tries a closure that only handles the cases with
     # no cost, and runs the general one when that gives up. These cases

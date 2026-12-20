@@ -5,28 +5,32 @@ defmodule Glebe.Compile do
   Every function, constant, field initializer, helper, handler, migration
   and lambda becomes a `Glebe.Code.Entry`.
 
-  An expression compiles to a closure from the locals to a value. A
-  statement compiles to a closure that takes the fuel count `f`, the
-  locals and `k`. It doesn't return to the statement before it: it calls
-  the closure of the statement that runs next, passing the locals as
-  they now are. So an assignment to a local binds a variable and builds
-  nothing, and a loop is a chain of tail calls. The locals travel as
-  separate arguments, up to a fixed number, and the rest in one tuple
-  (see `Glebe.Compile.Shape`).
+  Every expression and every statement compiles to a closure that takes
+  a value, the fuel count `f`, the locals and `k`. A closure doesn't
+  return to the one before it: it calls the closure for what runs next,
+  passing the locals as they now are. An expression's closure calls the
+  closure that takes its value. A statement's closure calls the closure
+  of the statement that runs next. So an
+  assignment to a local binds a variable and builds nothing, a loop is a
+  chain of tail calls, and the BEAM saves no locals on its stack between
+  closures. The locals travel as separate arguments, up to a fixed
+  number, and the rest in one tuple (see `Glebe.Compile.Shape`).
 
   `k` says what runs after the innermost loop the statement is in; the
-  code for `while` describes it. A `return` returns its value from the
-  closure it is in, which returns it from the whole chain of calls.
+  code for `while` describes it. While an expression is worked out, `k`
+  also holds the values that wait for another; the code for expressions
+  describes that. A `return` returns its value from the closure it is
+  in, which returns it from the whole chain of calls.
 
   The fuel count lives in the process running the turn (see
-  `Glebe.Turn`), and so do the heap and the fields. While only statements
-  that can't raise or charge are running, the count is in `f` instead, and
-  charging a run of statements is a subtraction. `f` is then an integer.
-  Before anything that can raise or charge, a statement writes the count
-  back to the process and passes `:in_dict` as `f` from then on; the next
-  charge reads the count from the process again. So code that calls a
-  function in every statement reads and writes the process dictionary as
-  often as if the count never left it.
+  `Glebe.Turn`), and so do the heap and the fields. While only operations
+  that can't raise or charge are running, the count is in `f` instead,
+  and charging a run of statements is a subtraction. `f` is then an
+  integer. Before an operation that can raise or charge, a closure writes
+  the count back to the process and passes `:in_dict` as `f` from then
+  on; the next charge reads the count from the process again. So code
+  that calls a function in every statement reads and writes the process
+  dictionary as often as if the count never left it.
 
   Language errors are thrown, as `Glebe.Error` describes, and `raise`
   throws `{:glebe_raise, value}`.
@@ -48,14 +52,17 @@ defmodule Glebe.Compile do
   alias Glebe.Code.Entry
   alias Glebe.Check.Function
   alias Glebe.Compile.Shape
+  require Heap
 
   @left Turn.left_key()
+  @fields Turn.fields_key()
   # The largest integer the 64-bit BEAM holds without a bignum.
   @small_max Bitwise.bsl(1, 59) - 1
 
   # What `f` is while the fuel count is in the process dictionary.
   @in_dict :in_dict
-  # What a closure from `quick/2` returns in place of a value.
+  # What a function that does an operation only when it has no cost
+  # returns when it didn't do it. No Glebe value is this atom.
   @slow :"$glebe_slow"
   # Stands for a map key that isn't there. No Glebe value is this atom.
   @missing :"$glebe_missing"
@@ -76,74 +83,76 @@ defmodule Glebe.Compile do
     end
   end
 
-  # Returns the fuel count `f` after charging `cost`. It counts down as
-  # `Turn.charge/1` does. With the count in `f`, that touches the process
-  # dictionary only when the count runs out.
-  defmacrop pay(f, cost) do
-    quote do
-      case unquote(cost) do
-        0 ->
-          unquote(f)
+  # Expands to `body` with `f` bound to the fuel count after charging
+  # `cost`. With the count in `f`, that is a subtraction unless the count
+  # runs out.
+  #
+  # `body` is expanded once for each way of charging, so the way that
+  # calls a function joins no other (see "Expressions" below).
+  defmacrop paying(cost, do: body) do
+    quote generated: true do
+      case var!(f) do
+        count when is_integer(count) and count >= unquote(cost) ->
+          var!(f) = count - unquote(cost)
+          unquote(body)
 
-        cost ->
-          left =
-            case unquote(f) do
-              count when is_integer(count) -> count - cost
-              _ -> :erlang.get(@left) - cost
-            end
+        _ when unquote(cost) == 0 ->
+          unquote(body)
 
-          if left < 0 do
-            :erlang.put(@left, left)
-            Turn.refill()
-            @in_dict
-          else
-            left
-          end
+        other ->
+          var!(f) = pay(other, unquote(cost))
+          unquote(body)
       end
     end
   end
 
-  # Expands to a statement closure that runs `yes` when the expression
-  # node `cond` is true and `no` otherwise. In both, `f` is the fuel
-  # count to pass on.
+  # Expands to `yes` when `value` counts as true in a condition and to
+  # `no` otherwise. Each is expanded more than once, as in `paying/2`.
+  defmacrop if_truthy(value, do: yes, else: no) do
+    quote generated: true do
+      case unquote(value) do
+        true -> unquote(yes)
+        false -> unquote(no)
+        nil -> unquote(no)
+        other -> if Ops.truthy?(other), do: unquote(yes), else: unquote(no)
+      end
+    end
+  end
+
+  # Expands to a call of `to` with `value`, for a value that is worked
+  # out without raising or charging. The fuel count stays where it is.
+  defmacrop pass(value) do
+    quote do
+      go(var!(to), var!(f), var!(k), unquote(value))
+    end
+  end
+
+  # Expands to a call of `to` with `value`, for a value whose working out
+  # can raise or charge. It writes the fuel count back before that.
+  defmacrop pass_slow(value) do
+    quote do
+      sync(var!(f))
+      go(var!(to), @in_dict, var!(k), unquote(value))
+    end
+  end
+
+  # Expands to the closure that works out the expression node `cond`,
+  # then runs `yes` when its value is true and `no` otherwise. In both,
+  # `f` is the fuel count to pass on.
   defmacrop deciding(cond, ctx, do: yes, else: no) do
     quote generated: true do
-      test = expr(unquote(cond), unquote(ctx))
-
-      case {quick(unquote(cond), unquote(ctx)), boolean?(unquote(cond))} do
-        {nil, true} ->
-          st do
-            sync(var!(f))
-            var!(f) = @in_dict
-            if ev(test), do: unquote(yes), else: unquote(no)
+      decide =
+        if boolean?(unquote(cond)) do
+          st value do
+            if value, do: unquote(yes), else: unquote(no)
           end
-
-        {nil, false} ->
-          st do
-            sync(var!(f))
-            var!(f) = @in_dict
-            if truthy?(ev(test)), do: unquote(yes), else: unquote(no)
+        else
+          st value do
+            if_truthy(value, do: unquote(yes), else: unquote(no))
           end
+        end
 
-        {quick, _} ->
-          st do
-            case ev(quick) do
-              true ->
-                unquote(yes)
-
-              false ->
-                unquote(no)
-
-              @slow ->
-                sync(var!(f))
-                var!(f) = @in_dict
-                if truthy?(ev(test)), do: unquote(yes), else: unquote(no)
-
-              value ->
-                if truthy?(value), do: unquote(yes), else: unquote(no)
-            end
-          end
-      end
+      expr(unquote(cond), decide, unquote(ctx))
     end
   end
 
@@ -407,6 +416,7 @@ defmodule Glebe.Compile do
 
       fn unquote(args), captures ->
         code.(
+          nil,
           enter(cost),
           unquote_splicing(args),
           unquote_splicing(unused),
@@ -422,7 +432,7 @@ defmodule Glebe.Compile do
       {first, rest} = Enum.split(args, Shape.regs())
       init = rest |> Enum.with_index(1) |> Enum.map(fn {value, i} -> {i, value} end)
       over = :erlang.make_tuple(spilled, nil, init)
-      apply(code, [enter(cost) | first] ++ [over, captures])
+      apply(code, [nil, enter(cost) | first] ++ [over, captures])
     end
   end
 
@@ -433,6 +443,24 @@ defmodule Glebe.Compile do
 
   defp enter(cost) do
     left = :erlang.get(@left) - cost
+
+    if left < 0 do
+      :erlang.put(@left, left)
+      Turn.refill()
+      @in_dict
+    else
+      left
+    end
+  end
+
+  # Returns the fuel count `f` after charging `cost`. It counts down as
+  # `Turn.charge/1` does.
+  defp pay(f, cost) do
+    left =
+      case f do
+        count when is_integer(count) -> count - cost
+        _ -> :erlang.get(@left) - cost
+      end
 
     if left < 0 do
       :erlang.put(@left, left)
@@ -536,7 +564,7 @@ defmodule Glebe.Compile do
   # Statements
   #
   # Each function here takes `next`, the closure for what runs after the
-  # statement, and returns the statement's closure.
+  # statement, and returns the closure that starts the statement.
 
   @compounds [:if, :while, :for, :try]
 
@@ -626,99 +654,87 @@ defmodule Glebe.Compile do
 
   # Returns a closure that charges `cost`, then runs `next`.
   defp charge(cost, next, %{metered?: true}) when cost > 0,
-    do: st(do: go(next, pay(f, cost)))
+    do: st(do: paying(cost, do: go(next, f)))
 
   defp charge(_cost, next, _ctx), do: next
 
-  defp simple({:let, _, [id], expr}, next, ctx), do: store(id, true, expr, next, ctx)
-
-  defp simple({:let, _, ids, expr}, next, ctx) do
-    value = expr(expr, ctx)
-    unpack = unpack(ids, next, ctx)
-
-    st do
-      sync(f)
-      go(unpack, @in_dict, k, ev(value))
-    end
-  end
+  defp simple({:let, _, [id], expr}, next, ctx), do: expr(expr, store(id, true, next, ctx), ctx)
+  defp simple({:let, _, ids, expr}, next, ctx), do: expr(expr, unpack(ids, next, ctx), ctx)
 
   defp simple({:assign, _, :=, {:local, _, id}, expr}, next, ctx),
-    do: store(id, false, expr, next, ctx)
+    do: expr(expr, store(id, false, next, ctx), ctx)
 
   defp simple({:assign, pos, op, {:local, _, id} = target, expr}, next, ctx) do
-    node = {:binop, pos, operator(op), target, expr}
-
     if boxed?(id, ctx) do
-      value = expr(expr, ctx)
       combine = combine(op)
-      # Where `quick` gives a value, `expr` changed nothing, so it doesn't
-      # matter that `quick` reads the local before it and the general code
-      # after it.
-      quick = quick(node, ctx) || never()
+      quick = quick_combine(op)
 
-      by_slot ctx.slots[id] do
-        st do
-          {:obj, box} = get_slot()
+      # Read the box after the assigned value is worked out, because
+      # working it out can call a lambda that assigns the local.
+      update =
+        by_slot ctx.slots[id] do
+          st assigned do
+            {:obj, box} = get_slot()
+            current = Heap.box_get(box)
 
-          case ev(quick) do
-            @slow ->
-              sync(f)
-              assigned = ev(value)
+            case quick.(current, assigned) do
+              @slow ->
+                sync(f)
+                if Heap.box_set(box, combine.(current, assigned)), do: Turn.charge_stored()
+                go(next, @in_dict)
 
-              if Heap.box_set(box, combine.(Heap.box_get(box), assigned)),
-                do: Turn.charge_stored()
-
-              go(next, @in_dict)
-
-            new when is_leaf(new) ->
-              Heap.box_set(box, new)
-              go(next, f)
-
-            new ->
-              sync(f)
-              if Heap.box_set(box, new), do: Turn.charge_stored()
-              go(next, @in_dict)
+              new ->
+                Heap.box_set(box, new)
+                go(next, f)
+            end
           end
         end
-      end
+
+      expr(expr, update, ctx)
     else
-      store(id, false, node, next, ctx)
+      # Nothing but an assignment changes a local without a box, so the
+      # local can be read before the assigned value is worked out.
+      expr({:binop, pos, operator(op), target, expr}, store(id, false, next, ctx), ctx)
     end
   end
 
-  defp simple({:assign, pos, op, {:field, _, _, index} = target, expr}, next, ctx) do
-    value = expr(expr, ctx)
-    update = update(op)
-    node = if op == :=, do: expr, else: {:binop, pos, operator(op), target, expr}
+  defp simple({:assign, _, :=, {:field, _, _, index}, expr}, next, ctx) do
+    set =
+      st value do
+        Turn.set_field(index, value)
+        go(next, f)
+      end
 
-    case quick(node, ctx) do
-      nil ->
-        st do
-          sync(f)
-          Turn.set_field(index, update.(fn -> Turn.field(index) end, ev(value)))
-          go(next, @in_dict)
+    expr(expr, set, ctx)
+  end
+
+  defp simple({:assign, _, op, {:field, _, _, index}, expr}, next, ctx) do
+    combine = combine(op)
+    quick = quick_combine(op)
+
+    # Read the field after the assigned value is worked out, because
+    # working it out can call a helper that assigns the field.
+    update =
+      st assigned do
+        current = Turn.field(index)
+
+        case quick.(current, assigned) do
+          @slow ->
+            sync(f)
+            Turn.set_field(index, combine.(current, assigned))
+            go(next, @in_dict)
+
+          new ->
+            Turn.set_field(index, new)
+            go(next, f)
         end
+      end
 
-      quick ->
-        st do
-          case ev(quick) do
-            @slow ->
-              sync(f)
-              Turn.set_field(index, update.(fn -> Turn.field(index) end, ev(value)))
-              go(next, @in_dict)
-
-            new ->
-              Turn.set_field(index, new)
-              go(next, f)
-          end
-        end
-    end
+    expr(expr, update, ctx)
   end
 
   defp simple({:assign, _, op, {:index, _, target, index}, expr}, next, ctx) do
-    container = expr(target, ctx)
-    key = expr(index, ctx)
-    value = expr(expr, ctx)
+    quick = quick_write(op)
 
     write =
       if op == := do
@@ -728,30 +744,40 @@ defmodule Glebe.Compile do
         fn c, i, v -> set(c, i, combine.(get(c, i), v)) end
       end
 
-    case quick_write(op, target, index, expr, ctx) do
-      nil ->
-        st do
-          sync(f)
-          c = ev(container)
-          i = ev(key)
-          write.(c, i, ev(value))
-          go(next, @in_dict)
-        end
+    case {operand(target, ctx), operand(index, ctx)} do
+      {container, key} when elem(container, 0) != :node and elem(key, 0) != :node ->
+        # Neither the container nor the key needs working out, so only
+        # the assigned value is passed along.
+        assign =
+          in_place container, key, value do
+            case quick.(a, b, value) do
+              @slow ->
+                sync(f)
+                write.(a, b, value)
+                go(next, @in_dict)
 
-      quick ->
-        st do
-          case ev(quick) do
-            @slow ->
-              sync(f)
-              c = ev(container)
-              i = ev(key)
-              write.(c, i, ev(value))
-              go(next, @in_dict)
-
-            _ ->
-              go(next, f)
+              _ ->
+                go(next, f)
+            end
           end
-        end
+
+        expr(expr, assign, ctx)
+
+      _ ->
+        assign =
+          st [c, i, value] do
+            case quick.(c, i, value) do
+              @slow ->
+                sync(f)
+                write.(c, i, value)
+                go(next, @in_dict)
+
+              _ ->
+                go(next, f)
+            end
+          end
+
+        gather([target, index, expr], assign, ctx)
     end
   end
 
@@ -763,12 +789,13 @@ defmodule Glebe.Compile do
   end
 
   defp simple({:return, _, expr}, _next, %{try?: false} = ctx) do
-    value = expr(expr, ctx)
+    return =
+      st value do
+        sync(f)
+        value
+      end
 
-    st do
-      sync(f)
-      ev(value)
-    end
+    expr(expr, return, ctx)
   end
 
   # Inside a `try`, the closures run under the try's closure, which runs
@@ -782,12 +809,13 @@ defmodule Glebe.Compile do
   end
 
   defp simple({:return, _, expr}, _next, ctx) do
-    value = expr(expr, ctx)
+    return =
+      st value do
+        sync(f)
+        {:return, value}
+      end
 
-    st do
-      sync(f)
-      {:return, ev(value)}
-    end
+    expr(expr, return, ctx)
   end
 
   defp simple({:break, _}, _next, %{loop?: true}), do: leave()
@@ -809,140 +837,61 @@ defmodule Glebe.Compile do
   end
 
   defp simple({:raise, _, expr}, _next, ctx) do
-    value = expr(expr, ctx)
+    raise =
+      st error do
+        sync(f)
+        check_error!(error)
+        throw({:glebe_raise, error})
+      end
 
-    st do
-      sync(f)
-      error = ev(value)
-      check_error!(error)
-      throw({:glebe_raise, error})
-    end
+    expr(expr, raise, ctx)
   end
 
   # An expression used as a statement, such as a call.
-  defp simple({:call, _, {:builtin, _, "List", "push"}, [list, item]} = node, next, ctx) do
-    value = expr(node, ctx)
+  defp simple(expr, next, ctx), do: expr(expr, st(_value, do: go(next, f)), ctx)
 
-    with list when list != nil <- quick(list, ctx),
-         item when item != nil <- quick(item, ctx) do
-      st do
-        case quick_push(ev(list), ev(item)) do
-          @slow ->
-            sync(f)
-            ev(value)
-            go(next, @in_dict)
-
-          _ ->
-            go(next, f)
-        end
-      end
-    else
-      nil -> statement(value, next)
-    end
-  end
-
-  defp simple(expr, next, ctx), do: statement(expr(expr, ctx), next)
-
-  defp statement(value, next) do
-    st do
-      sync(f)
-      ev(value)
-      go(next, @in_dict)
-    end
-  end
-
-  # Returns the closure that gives the local `id` the value of `node`.
-  # `declare?` says the local is new, so a boxed one gets a new box.
-  defp store(id, declare?, node, next, ctx) do
-    value = expr(node, ctx)
-    quick = quick(node, ctx)
-
+  # Returns a closure that takes a value, puts it in the local `id`, and
+  # runs `next`. `declare?` says the local is new, so
+  # a boxed one gets a new box.
+  defp store(id, declare?, next, ctx) do
     cond do
-      not boxed?(id, ctx) and quick == nil ->
-        by_slot ctx.slots[id] do
-          st do
-            sync(f)
-            put_slot(ev(value))
-            go(next, @in_dict)
-          end
-        end
-
       not boxed?(id, ctx) ->
         by_slot ctx.slots[id] do
-          st do
-            case ev(quick) do
-              @slow ->
-                sync(f)
-                put_slot(ev(value))
-                go(next, @in_dict)
-
-              new ->
-                put_slot(new)
-                go(next, f)
-            end
+          st value do
+            put_slot(value)
+            go(next, f)
           end
         end
 
       declare? ->
         by_slot ctx.slots[id] do
-          st do
+          st value do
             sync(f)
-            new = ev(value)
-            put_slot(Turn.alloc(Heap.new_box(new)))
+            put_slot(Turn.alloc(Heap.new_box(value)))
             go(next, @in_dict)
           end
         end
 
       true ->
-        quick = quick || never()
-
         by_slot ctx.slots[id] do
-          st do
+          st value do
             {:obj, box} = get_slot()
 
-            case ev(quick) do
-              @slow ->
-                sync(f)
-                if Heap.box_set(box, ev(value)), do: Turn.charge_stored()
-                go(next, @in_dict)
-
-              new when is_leaf(new) ->
-                Heap.box_set(box, new)
-                go(next, f)
-
-              new ->
-                sync(f)
-                if Heap.box_set(box, new), do: Turn.charge_stored()
-                go(next, @in_dict)
+            if is_leaf(value) do
+              Heap.box_set(box, value)
+              go(next, f)
+            else
+              sync(f)
+              if Heap.box_set(box, value), do: Turn.charge_stored()
+              go(next, @in_dict)
             end
           end
         end
     end
   end
 
-  # Returns a closure that takes a value as its extra argument, puts it in
-  # the newly declared local `id`, and runs `next`.
-  defp declare(id, next, ctx) do
-    if boxed?(id, ctx) do
-      by_slot ctx.slots[id] do
-        st value do
-          sync(f)
-          put_slot(Turn.alloc(Heap.new_box(value)))
-          go(next, @in_dict)
-        end
-      end
-    else
-      by_slot ctx.slots[id] do
-        st value do
-          put_slot(value)
-          go(next, f)
-        end
-      end
-    end
-  end
-
-  # Returns a closure that takes a tuple or list as its extra argument,
-  # declares `ids` from its elements, of which there must be exactly that
+  # Returns a closure that takes a tuple or list as its value, declares
+  # `ids` from its elements, of which there must be exactly that
   # many, and runs `next`.
   defp unpack(ids, next, ctx) do
     n = length(ids)
@@ -1016,7 +965,7 @@ defmodule Glebe.Compile do
 
     head =
       deciding cond, ctx do
-        go(elem(k, 4), pay(f, cost))
+        paying(cost, do: go(elem(k, 4), f))
       else
         go(elem(k, 1), f, elem(k, 2))
       end
@@ -1027,8 +976,6 @@ defmodule Glebe.Compile do
 
   defp compound({:for, _, ids, iterable, body} = node, next, _after_run, ctx) do
     # The run that ends with this for has paid for the iterable.
-    items = expr(iterable, ctx)
-    quick = quick(iterable, ctx) || never()
     inner = %{ctx | loop?: true, fors: ctx.fors + 1}
     # Charge 1 per iteration.
     cost = paid(1 + first_cost(body), ctx)
@@ -1043,7 +990,7 @@ defmodule Glebe.Compile do
             case get_slot() + 1 do
               i when i <= elem(k, 3) ->
                 put_slot(i)
-                go(elem(k, 4), pay(f, cost))
+                paying(cost, do: go(elem(k, 4), f))
 
               _ ->
                 go(elem(k, 1), f, elem(k, 2))
@@ -1053,22 +1000,17 @@ defmodule Glebe.Compile do
 
       body = body(body, step, inner)
 
-      by_slot ctx.slots[id] do
-        st do
-          case ev(quick) do
-            {:range, _, _, _} = all ->
-              {from, last} = iteration(all)
-              put_slot(from - 1)
-              go(step, f, {step, next, k, last, body})
-
-            _ ->
-              sync(f)
-              {from, last} = iteration(ev(items))
-              put_slot(from - 1)
-              go(step, @in_dict, {step, next, k, last, body})
+      # Because of `counts?/2`, we know the iterable is a range.
+      start =
+        by_slot ctx.slots[id] do
+          st all do
+            {from, last} = iteration(all)
+            put_slot(from - 1)
+            go(step, f, {step, next, k, last, body})
           end
         end
-      end
+
+      expr(iterable, start, ctx)
     else
       # The slot holds the next integer of a range, or the elements of
       # anything else that the loop hasn't reached. In `k`, a range has a
@@ -1082,11 +1024,11 @@ defmodule Glebe.Compile do
             case get_slot() do
               [item | items] ->
                 put_slot(items)
-                go(elem(k, 4), pay(f, cost), k, item)
+                paying(cost, do: go(elem(k, 4), f, k, item))
 
               i when is_integer(i) and i <= elem(k, 3) ->
                 put_slot(i + 1)
-                go(elem(k, 4), pay(f, cost), k, i)
+                paying(cost, do: go(elem(k, 4), f, k, i))
 
               _ ->
                 go(elem(k, 1), f, elem(k, 2))
@@ -1098,33 +1040,28 @@ defmodule Glebe.Compile do
 
       bind =
         case ids do
-          [id] -> declare(id, body, ctx)
+          [id] -> store(id, true, body, ctx)
           ids -> unpack(ids, body, ctx)
         end
 
-      by_slot slot do
-        st do
-          case ev(quick) do
-            {:range, _, _, _} = all ->
-              {from, last} = iteration(all)
-              put_slot(from)
-              go(step, f, {step, next, k, last, bind})
+      start =
+        by_slot slot do
+          st all do
+            case all do
+              {:range, _, _, _} ->
+                {from, last} = iteration(all)
+                put_slot(from)
+                go(step, f, {step, next, k, last, bind})
 
-            _ ->
-              sync(f)
-
-              case iteration(ev(items)) do
-                {from, last} ->
-                  put_slot(from)
-                  go(step, @in_dict, {step, next, k, last, bind})
-
-                all ->
-                  put_slot(all)
-                  go(step, @in_dict, {step, next, k, nil, bind})
-              end
+              _ ->
+                sync(f)
+                put_slot(iteration(all))
+                go(step, @in_dict, {step, next, k, nil, bind})
+            end
           end
         end
-      end
+
+      expr(iterable, start, ctx)
     end
   end
 
@@ -1141,7 +1078,7 @@ defmodule Glebe.Compile do
       end
 
     body = block(body, done, inner)
-    handler = catch_body && declare(catch_id, block(catch_body, done, inner), ctx)
+    handler = catch_body && store(catch_id, true, block(catch_body, done, inner), ctx)
     finally = finally_body && block(finally_body, done, inner)
     in_loop? = ctx.loop?
     in_try? = ctx.try?
@@ -1202,9 +1139,9 @@ defmodule Glebe.Compile do
   # the target `no` otherwise.
   defp branch(cond, {yes, yes_cost}, {no, no_cost}, ctx) do
     deciding cond, ctx do
-      go(yes, pay(f, yes_cost))
+      paying(yes_cost, do: go(yes, f))
     else
-      go(no, pay(f, no_cost))
+      paying(no_cost, do: go(no, f))
     end
   end
 
@@ -1286,15 +1223,6 @@ defmodule Glebe.Compile do
   # ---------------------------------------------------------------------
   # Assignment
 
-  # Returns a function that takes a reader for the current value and the
-  # assigned value, and returns the value to store.
-  defp update(:=), do: fn _read, value -> value end
-
-  defp update(op) do
-    combine = combine(op)
-    fn read, value -> combine.(read.(), value) end
-  end
-
   # Returns the function that an assignment operator other than `=`
   # applies to the current value and the assigned one.
   defp combine(:"+="), do: &add/2
@@ -1346,287 +1274,486 @@ defmodule Glebe.Compile do
 
   # ---------------------------------------------------------------------
   # Expressions
+  #
+  # `expr(node, to, ctx)` returns the closure that works out the value of
+  # `node` and calls the closure `to` with it. It doesn't return the
+  # value to the closure that called it. So no closure waits for another,
+  # and the BEAM saves no locals on its stack between them.
+  #
+  # A closure does its operation itself, and leaves the fuel count where
+  # it is, when the operation can't raise or charge: adding two small
+  # integers, say, or reading an element that is there. Otherwise it
+  # writes the count back first and calls the function that does the
+  # operation for any values (see `pass/1` and `pass_slow/1`).
+  #
+  # A closure that calls a function and then goes on saves every local
+  # on the stack around the call, on each path that joins the one with
+  # the call. So the code here keeps a call on a path of its own that
+  # ends by calling the next closure, and the path without a call saves
+  # nothing.
+  #
+  # `to` gets the `k` that the expression's closure was called with.
+  # Where a value must wait while another is worked out, it waits at the
+  # head of `k`, which is a list until the value is taken off again.
 
-  defp expr({:lit, _, value}, _ctx), do: ex(do: value)
+  defp expr({:lit, _, value}, to, _ctx), do: st(do: pass(value))
 
-  defp expr({:sym, _, name}, _ctx) do
+  defp expr({:sym, _, name}, to, _ctx) do
     value = {:sym, name}
-    ex(do: value)
+    st(do: pass(value))
   end
 
-  defp expr({:local, _, id}, ctx) do
+  defp expr({:local, _, id}, to, ctx) do
     if boxed?(id, ctx) do
       by_slot ctx.slots[id] do
-        ex do
+        st do
           {:obj, box} = get_slot()
-          Heap.box_get(box)
+          pass(Heap.box_value(box))
         end
       end
     else
-      slot(id, ctx)
+      by_slot ctx.slots[id] do
+        st(do: pass(get_slot()))
+      end
     end
   end
 
-  defp expr({:field, _, _, index}, _ctx), do: ex(do: Turn.field(index))
-  defp expr({:this, _}, _ctx), do: ex(do: Turn.this())
+  defp expr({:field, _, _, index}, to, _ctx) do
+    # Read the field as `Turn.field/1` does, without a call.
+    position = index + 1
+    st(do: pass(:erlang.element(position, :erlang.get(@fields))))
+  end
 
-  defp expr({:const, _, path, name}, ctx) do
-    layout = ctx.layouts[path]
-    index = layout.constants[name]
-    hash = layout.module.hash
-    key = Code.key(hash)
+  defp expr({:this, _}, to, _ctx), do: st(do: pass(Turn.this()))
 
-    # A constant whose value is a scalar is the same every time, so use it
-    # directly. Build any other (a tuple, range or lambda) on each read.
-    case value_node(layout, index) do
-      {:lit, _, _} = node -> expr(node, ctx)
-      {:sym, _, _} = node -> expr(node, ctx)
-      _ -> ex(do: Code.call(key, hash, index, []))
+  defp expr({:const, _, path, name} = node, to, ctx) do
+    case operand(node, ctx) do
+      {:const, value} ->
+        st(do: pass(value))
+
+      {:node, _} ->
+        # Build a constant that isn't a scalar (a tuple, range or lambda)
+        # on each read.
+        layout = ctx.layouts[path]
+        index = layout.constants[name]
+        hash = layout.module.hash
+        key = Code.key(hash)
+        st(do: pass_slow(Code.call(key, hash, index, [])))
     end
   end
 
-  defp expr({:fn_ref, _, path, name}, ctx) do
+  defp expr({:fn_ref, _, path, name}, to, ctx) do
     layout = ctx.layouts[path]
     value = {:fn, layout.module.hash, layout.functions[name], {:tup, {}, 0}}
-    ex(do: value)
+    st(do: pass(value))
   end
 
-  defp expr({:def_ref, _, path, name}, ctx) do
+  defp expr({:def_ref, _, path, name}, to, ctx) do
     layout = ctx.layouts[path]
     value = {:def, layout.module.hash, layout.actors[name].index}
-    ex(do: value)
+    st(do: pass(value))
   end
 
-  defp expr({:helper, _, name}, ctx) do
+  defp expr({:helper, _, name}, to, ctx) do
     value = {:fn, ctx.hash, ctx.actor.helpers[name], {:tup, {}, 0}}
-    ex(do: value)
+    st(do: pass(value))
   end
 
-  defp expr({:builtin, _, module, name}, _ctx) do
+  defp expr({:builtin, _, module, name}, to, _ctx) do
     value = {:builtin, module, name}
-    ex(do: value)
+    st(do: pass(value))
   end
 
-  defp expr({:tuple, _, items}, ctx) do
-    # Build tuples of up to three elements without a list, since pairs
-    # are common.
-    case Enum.map(items, &expr(&1, ctx)) do
-      [x] -> ex(do: Ops.tuple_of({ev(x)}))
-      [x, y] -> ex(do: Ops.tuple_of({ev(x), ev(y)}))
-      [x, y, z] -> ex(do: Ops.tuple_of({ev(x), ev(y), ev(z)}))
-      items -> ex(do: Ops.tuple(ev_all(items)))
+  # Build tuples of one and two elements without a list, since pairs are
+  # common.
+  defp expr({:tuple, _, [x]}, to, ctx) do
+    unary operand(x, ctx), ctx do
+      pass_slow(Ops.tuple_of({a}))
     end
   end
 
-  defp expr({:list, _, items}, ctx) do
-    items = Enum.map(items, &expr(&1, ctx))
-
-    ex do
-      values = ev_all(items)
-      Turn.alloc(Heap.new_list(values))
+  defp expr({:tuple, _, [x, y]}, to, ctx) do
+    binary operand(x, ctx), operand(y, ctx), ctx do
+      pass_slow(Ops.tuple_of({a, b}))
     end
   end
 
-  defp expr({:map, _, pairs}, ctx) do
-    # Evaluate each key, then its value.
-    parts = Enum.flat_map(pairs, fn {key, value} -> [expr(key, ctx), expr(value, ctx)] end)
+  defp expr({:tuple, _, items}, to, ctx),
+    do: gather(items, st(values, do: pass_slow(Ops.tuple(values))), ctx)
 
-    ex do
-      values = parts |> ev_all() |> Enum.chunk_every(2) |> Enum.map(&List.to_tuple/1)
-      Turn.alloc(Heap.new_map(values, &Cost.charge_key/1))
-    end
-  end
+  defp expr({:list, _, items}, to, ctx),
+    do: gather(items, st(values, do: pass_slow(Turn.alloc(Heap.new_list(values)))), ctx)
 
-  defp expr({:range, _, from, to, inclusive?}, ctx) do
-    binary operand(from, ctx), operand(to, ctx) do
-      unless is_integer(a) and is_integer(b) do
-        raise_error(:type, "a range's ends must be integers")
+  defp expr({:map, _, pairs}, to, ctx) do
+    # Work out each key, then its value.
+    parts = Enum.flat_map(pairs, fn {key, value} -> [key, value] end)
+
+    build =
+      st values do
+        pairs = values |> Enum.chunk_every(2) |> Enum.map(&List.to_tuple/1)
+        pass_slow(Turn.alloc(Heap.new_map(pairs, &Cost.charge_key/1)))
       end
 
-      {:range, a, b, inclusive?}
+    gather(parts, build, ctx)
+  end
+
+  defp expr({:range, _, from, to_node, inclusive?}, to, ctx) do
+    slow = general(fn _, _ -> raise_error(:type, "a range's ends must be integers") end, to)
+
+    binary operand(from, ctx), operand(to_node, ctx), ctx do
+      if is_integer(a) and is_integer(b),
+        do: pass({:range, a, b, inclusive?}),
+        else: go(slow, f, k, [a | b])
     end
   end
 
-  defp expr({:binop, _, :&&, left, right}, ctx) do
-    left = expr(left, ctx)
-    right = expr(right, ctx)
+  # `&&` and `||` give the left value when it decides, and the right
+  # value otherwise.
+  defp expr({:binop, _, :&&, left, right}, to, ctx) do
+    right = expr(right, to, ctx)
 
-    ex do
-      a = ev(left)
-      if truthy?(a), do: ev(right), else: a
+    decide =
+      st a do
+        if_truthy(a, do: go(right, f), else: pass(a))
+      end
+
+    expr(left, decide, ctx)
+  end
+
+  defp expr({:binop, _, :||, left, right}, to, ctx) do
+    right = expr(right, to, ctx)
+
+    decide =
+      st a do
+        if_truthy(a, do: pass(a), else: go(right, f))
+      end
+
+    expr(left, decide, ctx)
+  end
+
+  defp expr({:binop, _, :is, left, right}, to, ctx) do
+    slow = general(&identical?/2, to)
+
+    binary operand(left, ctx), operand(right, ctx), ctx do
+      go(slow, f, k, [a | b])
     end
   end
 
-  defp expr({:binop, _, :||, left, right}, ctx) do
-    left = expr(left, ctx)
-    right = expr(right, ctx)
-
-    ex do
-      a = ev(left)
-      if truthy?(a), do: a, else: ev(right)
-    end
-  end
-
-  defp expr({:binop, _, :is, left, right}, ctx) do
-    binary operand(left, ctx), operand(right, ctx) do
-      identical?(a, b)
-    end
-  end
-
-  defp expr({:binop, _, op, left, right}, ctx) when op in [:==, :!=] do
-    want = op == :==
+  defp expr({:binop, _, op, left, right}, to, ctx) when op in [:==, :!=] do
+    # What the operator gives for operands that are equal, and for
+    # operands that aren't. Each closure tests and then passes one of the
+    # two, because the BEAM tests `==` faster than it builds its result.
+    same = op == :==
+    different = not same
 
     case {scalar(left), scalar(right)} do
-      {nil, nil} when want ->
-        binary operand(left, ctx), operand(right, ctx) do
-          equal?(a, b)
-        end
-
       {nil, nil} ->
-        binary operand(left, ctx), operand(right, ctx) do
-          not equal?(a, b)
+        slow = general(fn a, b -> equal?(a, b) == same end, to)
+
+        binary operand(left, ctx), operand(right, ctx), ctx do
+          if is_number(a) and is_number(b) do
+            if a == b, do: pass(same), else: pass(different)
+          else
+            go(slow, f, k, [a | b])
+          end
         end
 
-      {nil, constant} ->
-        eq_constant(operand(left, ctx), constant, want)
+      # A number compares by value with any number and is unequal to
+      # anything else, and Erlang's `==` does the same.
+      {nil, {constant}} ->
+        unary operand(left, ctx), ctx do
+          if a == constant, do: pass(same), else: pass(different)
+        end
 
-      {constant, _} ->
-        eq_constant(operand(right, ctx), constant, want)
+      {{constant}, _} ->
+        unary operand(right, ctx), ctx do
+          if a == constant, do: pass(same), else: pass(different)
+        end
     end
   end
 
   for {op, accept} <- [<: [:lt], <=: [:lt, :eq], >: [:gt], >=: [:gt, :eq]] do
-    defp expr({:binop, _, unquote(op), left, right}, ctx) do
-      binary operand(left, ctx), operand(right, ctx) do
+    defp expr({:binop, _, unquote(op), left, right}, to, ctx) do
+      slow =
+        general(
+          fn a, b ->
+            Ops.compare(unquote(op), a, b, &Cost.charge_compare/1) in unquote(accept)
+          end,
+          to
+        )
+
+      binary operand(left, ctx), operand(right, ctx), ctx do
         if is_number(a) and is_number(b),
-          do: unquote(op)(a, b),
-          else: Ops.compare(unquote(op), a, b, &Cost.charge_compare/1) in unquote(accept)
+          do: pass(unquote(op)(a, b)),
+          else: go(slow, f, k, [a | b])
       end
     end
   end
 
-  defp expr({:binop, _, :+, left, right}, ctx) do
-    binary operand(left, ctx), operand(right, ctx) do
-      add(a, b)
+  for op <- [:+, :-, :*] do
+    defp expr({:binop, _, unquote(op), left, right}, to, ctx) do
+      slow = general(&arithmetic(unquote(op), &1, &2), to)
+
+      binary operand(left, ctx), operand(right, ctx), ctx do
+        if is_integer(a) and is_integer(b) do
+          case unquote(op)(a, b) do
+            # A result this large has a cap to check, which can raise.
+            n when n > @small_max or n < -@small_max -> go(slow, f, k, [a | b])
+            n -> pass(n)
+          end
+        else
+          go(slow, f, k, [a | b])
+        end
+      end
     end
   end
 
-  defp expr({:binop, _, :-, left, right}, ctx) do
-    binary operand(left, ctx), operand(right, ctx) do
-      if is_integer(a) and is_integer(b),
-        do: small(a - b),
-        else: Ops.binary(:-, a, b)
+  defp expr({:binop, _, :%, left, right}, to, ctx) do
+    slow = general(&Ops.binary(:%, &1, &2), to)
+
+    binary operand(left, ctx), operand(right, ctx), ctx do
+      if is_integer(a) and is_integer(b) and b != 0 do
+        # A floored modulo of integers is no larger than the divisor, so
+        # it needs no check against the cap. Work it out here as
+        # `Integer.mod/2` does, without a call.
+        case rem(a, b) do
+          n when n * b < 0 -> pass(n + b)
+          n -> pass(n)
+        end
+      else
+        go(slow, f, k, [a | b])
+      end
     end
   end
 
-  defp expr({:binop, _, :*, left, right}, ctx) do
-    binary operand(left, ctx), operand(right, ctx) do
-      if is_integer(a) and is_integer(b),
-        do: small(a * b),
-        else: Ops.binary(:*, a, b)
+  defp expr({:binop, _, op, left, right}, to, ctx) do
+    binary operand(left, ctx), operand(right, ctx), ctx do
+      pass_slow(Ops.binary(op, a, b))
     end
   end
 
-  defp expr({:binop, _, :%, left, right}, ctx) do
-    # A floored modulo of integers is no larger than the divisor, so it
-    # needs no check against the cap.
-    binary operand(left, ctx), operand(right, ctx) do
-      if is_integer(a) and is_integer(b) and b != 0,
-        do: Integer.mod(a, b),
-        else: Ops.binary(:%, a, b)
+  defp expr({:unop, _, :!, operand}, to, ctx) do
+    unary operand(operand, ctx), ctx do
+      if_truthy(a, do: pass(false), else: pass(true))
     end
   end
 
-  defp expr({:binop, _, op, left, right}, ctx) do
-    binary operand(left, ctx), operand(right, ctx) do
-      Ops.binary(op, a, b)
+  defp expr({:unop, _, :-, operand}, to, ctx) do
+    unary operand(operand, ctx), ctx do
+      if is_number(a), do: pass(-a), else: pass_slow(Ops.unary(:-, a))
     end
   end
 
-  defp expr({:unop, _, op, operand}, ctx) do
-    unary operand(operand, ctx) do
-      Ops.unary(op, a)
+  defp expr({:index, _, target, index}, to, ctx) do
+    slow = general(&get/2, to)
+
+    binary operand(target, ctx), operand(index, ctx), ctx do
+      case a do
+        # Read a byte with a match, which calls nothing. It fails for an
+        # index that isn't an integer from 0 up to the last byte's.
+        {:bytes, <<_::binary-size(b), byte, _::binary>>} ->
+          pass(byte)
+
+        _ ->
+          case quick_get(a, b) do
+            @slow -> go(slow, f, k, [a | b])
+            value -> pass(value)
+          end
+      end
     end
   end
 
-  defp expr({:index, _, target, index}, ctx) do
-    binary operand(target, ctx), operand(index, ctx) do
-      get(a, b)
-    end
-  end
-
-  defp expr({:call, _, {:builtin, _, module, name} = callee, args}, ctx)
+  defp expr({:call, _, {:builtin, _, module, name} = callee, args}, to, ctx)
        when length(args) in 1..3 do
-    # Call a built-in that has a function of its own directly.
-    case {Glebe.Builtins.Impl.direct(module, name, length(args)), args} do
-      {nil, _} ->
-        call(callee, args, ctx)
+    # Call a built-in that has a function of its own directly, after
+    # trying the function from `quick_builtin/3` if it has one.
+    fun = Glebe.Builtins.Impl.direct(module, name, length(args))
+    quick = quick_builtin(module, name, length(args))
 
-      {fun, [x]} ->
-        unary operand(x, ctx) do
-          fun.(a)
+    case args do
+      _ when fun == nil ->
+        call(callee, args, to, ctx)
+
+      [x] when quick == nil ->
+        unary operand(x, ctx), ctx do
+          pass_slow(fun.(a))
         end
 
-      {fun, [x, y]} ->
-        binary operand(x, ctx), operand(y, ctx) do
-          fun.(a, b)
+      [x] ->
+        unary operand(x, ctx), ctx do
+          case quick.(a) do
+            @slow -> pass_slow(fun.(a))
+            value -> pass(value)
+          end
         end
 
-      {fun, [x, y, z]} ->
-        x = expr(x, ctx)
-        y = expr(y, ctx)
-        z = expr(z, ctx)
-        ex(do: fun.(ev(x), ev(y), ev(z)))
+      [x, y] ->
+        quick = quick || fn _, _ -> @slow end
+        slow = general(fun, to)
+
+        binary operand(x, ctx), operand(y, ctx), ctx do
+          case quick.(a, b) do
+            @slow -> go(slow, f, k, [a | b])
+            value -> pass(value)
+          end
+        end
+
+      [x, y, z] ->
+        quick = quick || fn _, _, _ -> @slow end
+
+        case {operand(x, ctx), operand(y, ctx)} do
+          {left, right} when elem(left, 0) != :node and elem(right, 0) != :node ->
+            # Neither of the first two arguments needs working out, so
+            # only the third is passed along.
+            finish =
+              in_place left, right, c do
+                case quick.(a, b, c) do
+                  @slow -> pass_slow(fun.(a, b, c))
+                  value -> pass(value)
+                end
+              end
+
+            expr(z, finish, ctx)
+
+          _ ->
+            finish =
+              st [a, b, c] do
+                case quick.(a, b, c) do
+                  @slow -> pass_slow(fun.(a, b, c))
+                  value -> pass(value)
+                end
+              end
+
+            gather(args, finish, ctx)
+        end
     end
   end
 
-  defp expr({:call, _, callee, args}, ctx), do: call(callee, args, ctx)
+  defp expr({:call, _, callee, args}, to, ctx), do: call(callee, args, to, ctx)
 
-  defp expr({:fn, pos, _, _, captures}, ctx) do
+  defp expr({:fn, pos, _, _, captures}, to, ctx) do
     hash = ctx.hash
     index = ctx.layout.lambdas[pos]
 
     # A captured local is boxed, so its slot holds the box.
-    boxes = Enum.map(captures, &slot(&1, ctx))
-    ex(do: {:fn, hash, index, Ops.tuple(ev_all(boxes))})
+    slots = Enum.map(captures, &ctx.slots[&1])
+    st(do: pass_slow({:fn, hash, index, Ops.tuple(slot_values(slots))}))
   end
 
-  # Returns the closure that reads the slot of the local `id`.
-  defp slot(id, ctx) do
-    by_slot ctx.slots[id] do
-      ex(do: get_slot())
+  # Returns the closure that takes two operands as `[a | b]`, writes the
+  # fuel count back, and calls the closure `to` with `fun.(a, b)`. An
+  # operation with two operands has one closure for each pair of places
+  # the operands can be. They all call this one for operands they can't
+  # handle themselves, which keeps each of them small.
+  defp general(fun, to) do
+    st [a | b] do
+      sync(f)
+      go(to, @in_dict, k, fun.(a, b))
     end
   end
 
-  # Returns the closure for a call of `callee` with the argument nodes
-  # `args`. The arguments are evaluated before a callee that isn't known
-  # until the call.
-  defp call(callee, args, ctx) do
-    args = Enum.map(args, &expr(&1, ctx))
+  # Returns the closure that works out `nodes` in order and calls the
+  # closure `to` with the list of their values.
+  defp gather([], to, _ctx), do: st(do: go(to, f, k, []))
 
+  defp gather([x], to, ctx) do
+    unary operand(x, ctx), ctx do
+      go(to, f, k, [a])
+    end
+  end
+
+  defp gather([x, y], to, ctx) do
+    binary operand(x, ctx), operand(y, ctx), ctx do
+      go(to, f, k, [a, b])
+    end
+  end
+
+  defp gather(nodes, to, ctx) do
+    # Put each value at the head of `k`, then take them all off. The last
+    # value comes off first, so the list is built from its end.
+    collect =
+      case length(nodes) do
+        3 ->
+          st do
+            [c, b, a | k] = k
+            go(to, f, k, [a, b, c])
+          end
+
+        4 ->
+          st do
+            [d, c, b, a | k] = k
+            go(to, f, k, [a, b, c, d])
+          end
+
+        n ->
+          st do
+            {values, k} = take(k, n, [])
+            go(to, f, k, values)
+          end
+      end
+
+    nodes |> Enum.reverse() |> Enum.reduce(collect, &push(&1, &2, ctx))
+  end
+
+  # Returns the closure that puts the value of `node` at the head of `k`
+  # and runs `next`.
+  defp push(node, next, ctx) do
+    case {operand(node, ctx), node} do
+      {{:const, value}, _} ->
+        st(do: go(next, f, [value | k]))
+
+      {{:reg, _}, {:local, _, id}} ->
+        by_slot ctx.slots[id] do
+          st(do: go(next, f, [get_slot() | k]))
+        end
+
+      {{:node, node}, _} ->
+        expr(node, st(value, do: go(next, f, [value | k])), ctx)
+    end
+  end
+
+  # Takes `n` values off the head of `k`. Returns them, the last one taken
+  # first, in front of `values`, and the rest of `k`.
+  defp take(k, 0, values), do: {values, k}
+  defp take([value | k], n, values), do: take(k, n - 1, [value | values])
+
+  # Returns the closure for a call of `callee` with the argument nodes
+  # `args`. The arguments are worked out before a callee that isn't known
+  # until the call.
+  defp call(callee, args, to, ctx) do
     case callee(callee, ctx) do
       {:known, fun} ->
-        # Build the argument lists of up to four arguments without a walk
-        # over the closures.
+        # Build the argument list of one or two arguments in the closure
+        # that reads them.
         case args do
-          [] -> ex(do: fun.([]))
-          [w] -> ex(do: fun.([ev(w)]))
-          [w, x] -> ex(do: fun.([ev(w), ev(x)]))
-          [w, x, y] -> ex(do: fun.([ev(w), ev(x), ev(y)]))
-          [w, x, y, z] -> ex(do: fun.([ev(w), ev(x), ev(y), ev(z)]))
-          args -> ex(do: fun.(ev_all(args)))
+          [x] ->
+            unary operand(x, ctx), ctx do
+              pass_slow(fun.([a]))
+            end
+
+          [x, y] ->
+            binary operand(x, ctx), operand(y, ctx), ctx do
+              pass_slow(fun.([a, b]))
+            end
+
+          _ ->
+            gather(args, st(values, do: pass_slow(fun.(values))), ctx)
         end
 
-      {:value, value} ->
-        ex do
-          values = ev_all(args)
-          Code.apply_value(ev(value), values)
-        end
+      :value ->
+        apply =
+          st fun do
+            [values | k] = k
+            pass_slow(Code.apply_value(fun, values))
+          end
+
+        callee = expr(callee, apply, ctx)
+        gather(args, st(values, do: go(callee, f, [values | k])), ctx)
     end
   end
 
   # Returns `{:known, fun}`, with a function from the argument values to
-  # the result, or `{:value, closure}` for a callee that is an expression.
+  # the result, or `:value` for a callee that is an expression.
   defp callee({:fn_ref, _, path, name}, ctx) do
     layout = ctx.layouts[path]
     hash = layout.module.hash
@@ -1645,7 +1772,7 @@ defmodule Glebe.Compile do
   defp callee({:builtin, _, module, name}, _ctx),
     do: {:known, fn args -> Glebe.Builtins.Impl.call(module, name, args) end}
 
-  defp callee(expr, ctx), do: {:value, expr(expr, ctx)}
+  defp callee(_expr, _ctx), do: :value
 
   def value_node(layout, index) do
     {%Function{body: [{:return, _, node}]}, _, _} = Enum.at(layout.sources, index)
@@ -1656,6 +1783,10 @@ defmodule Glebe.Compile do
   # a bignum, as `Ops.int/1` does.
   defp small(n) when n > @small_max or n < -@small_max, do: Ops.int(n)
   defp small(n), do: n
+
+  # Returns the result of `+`, `-` or `*` on any two values.
+  defp arithmetic(:+, a, b), do: add(a, b)
+  defp arithmetic(op, a, b), do: Ops.binary(op, a, b)
 
   def equal?(a, b) when is_number(a) and is_number(b), do: a == b
   def equal?(a, b), do: Ops.equal?(a, b, &Cost.charge_compare/1)
@@ -1670,39 +1801,40 @@ defmodule Glebe.Compile do
   def scalar({:sym, _, name}), do: {{:sym, name}}
   def scalar(_node), do: nil
 
-  # Compares with a constant from `scalar/1`. A number compares by value
-  # with any number and is unequal to anything else, and Erlang's `==`
-  # does the same.
-  defp eq_constant(operand, {constant}, true) do
-    unary operand do
-      a == constant
-    end
-  end
-
-  defp eq_constant(operand, {constant}, false) do
-    unary operand do
-      a != constant
-    end
-  end
-
-  # Returns how `unary/2` and `binary/3` read `node`: `{:reg, j}` for
-  # a local that isn't boxed and has an argument of its own, `{:const,
-  # value}` for a literal or symbol, or `{:expr, closure}`.
+  # Returns the operand for `node` (see `Glebe.Compile.Shape`): `{:reg,
+  # j}` for a local that isn't boxed and has an argument of its own,
+  # `{:const, value}` for a literal, a symbol or a constant that holds
+  # one, and `{:node, node}` for anything else.
   defp operand({:local, _, id} = node, ctx) do
     case {boxed?(id, ctx), ctx.slots[id]} do
       {false, {:reg, _} = slot} -> slot
-      _ -> {:expr, expr(node, ctx)}
+      _ -> {:node, node}
     end
   end
 
   defp operand({:lit, _, value}, _ctx), do: {:const, value}
   defp operand({:sym, _, name}, _ctx), do: {:const, {:sym, name}}
-  defp operand(node, ctx), do: {:expr, expr(node, ctx)}
+
+  defp operand({:const, _, path, name} = node, ctx) do
+    layout = ctx.layouts[path]
+
+    case value_node(layout, layout.constants[name]) do
+      {:lit, _, value} -> {:const, value}
+      {:sym, _, name} -> {:const, {:sym, name}}
+      _ -> {:node, node}
+    end
+  end
+
+  defp operand(node, _ctx), do: {:node, node}
 
   # Returns whether `node` always gives `true` or `false`, so a condition
   # can skip `truthy?/1`.
   def boolean?({:binop, _, op, _, _}) when op in [:==, :!=, :<, :<=, :>, :>=, :is], do: true
   def boolean?({:unop, _, :!, _}), do: true
+
+  def boolean?({:binop, _, op, left, right}) when op in [:&&, :||],
+    do: boolean?(left) and boolean?(right)
+
   def boolean?(_node), do: false
 
   def truthy?(true), do: true
@@ -1711,252 +1843,48 @@ defmodule Glebe.Compile do
   def truthy?(value), do: Ops.truthy?(value)
 
   # ---------------------------------------------------------------------
-  # Expressions without a cost
+  # Operations without a cost
   #
-  # `quick/2` returns a second closure for an expression: one that gives
-  # the expression's value when working it out charges no fuel, raises
-  # nothing and changes nothing, and `@slow` otherwise. A statement tries
-  # it first, because it can run with the fuel count in a variable. After
-  # `@slow` the statement runs the closure from `expr/2`, which starts
-  # again from the expression's first operand. `quick/2` returns nil for
-  # an expression that has no such closure, such as a call of a function.
+  # Each function here does an operation when doing it charges no fuel
+  # and raises nothing, and otherwise returns `@slow` and changes nothing.
+  # A closure tries it first, because it runs with the fuel count in a
+  # variable.
 
-  defp quick({:lit, _, _} = node, ctx), do: expr(node, ctx)
-  defp quick({:sym, _, _} = node, ctx), do: expr(node, ctx)
-  defp quick({:local, _, _} = node, ctx), do: expr(node, ctx)
-  defp quick({:field, _, _, _} = node, ctx), do: expr(node, ctx)
+  # Returns a function that does the assignment `container[key] op value`
+  # and returns `:ok`, or returns `@slow`.
+  defp quick_write(:=), do: &quick_set/3
 
-  defp quick({:const, _, path, name} = node, ctx) do
-    layout = ctx.layouts[path]
+  defp quick_write(op) do
+    combine = quick_combine(op)
 
-    case value_node(layout, layout.constants[name]) do
-      {:lit, _, _} -> expr(node, ctx)
-      {:sym, _, _} -> expr(node, ctx)
-      _ -> nil
-    end
-  end
-
-  defp quick({:range, _, from, to, inclusive?}, ctx) do
-    with {left, right} <- quick_operands(from, to, ctx) do
-      binary left, right do
-        if is_integer(a) and is_integer(b), do: {:range, a, b, inclusive?}, else: @slow
+    fn container, key, value ->
+      case combine.(quick_get(container, key), value) do
+        @slow -> @slow
+        new -> quick_set(container, key, new)
       end
     end
   end
 
-  defp quick({:binop, _, op, left, right}, ctx) when op in [:&&, :||] do
-    stop_on = op == :||
-
-    with left when left != nil <- quick(left, ctx),
-         right when right != nil <- quick(right, ctx) do
-      ex do
-        case ev(left) do
-          @slow -> @slow
-          a -> if truthy?(a) == stop_on, do: a, else: ev(right)
-        end
-      end
-    end
-  end
-
-  defp quick({:binop, _, op, left, right}, ctx) when op in [:==, :!=] do
-    want = op == :==
-
-    case {scalar(left), scalar(right)} do
-      {nil, nil} ->
-        with {left, right} <- quick_operands(left, right, ctx) do
-          if want do
-            binary left, right do
-              if is_number(a) and is_number(b), do: a == b, else: @slow
-            end
-          else
-            binary left, right do
-              if is_number(a) and is_number(b), do: a != b, else: @slow
-            end
+  # Returns a function that applies an assignment operator other than `=`
+  # to the current value and the assigned one, or returns `@slow`. The
+  # current value can be `@slow` too.
+  for {assign, op} <- ["+=": :+, "-=": :-, "*=": :*] do
+    defp quick_combine(unquote(assign)) do
+      fn
+        a, b when is_integer(a) and is_integer(b) ->
+          case unquote(op)(a, b) do
+            # An integer this large has a cap to check, which can raise.
+            n when n > @small_max or n < -@small_max -> @slow
+            n -> n
           end
-        end
 
-      {nil, constant} ->
-        quick_eq(left, constant, want, ctx)
-
-      {constant, _} ->
-        quick_eq(right, constant, want, ctx)
-    end
-  end
-
-  for op <- [:<, :<=, :>, :>=] do
-    defp quick({:binop, _, unquote(op), left, right}, ctx) do
-      with {left, right} <- quick_operands(left, right, ctx) do
-        binary left, right do
-          if is_number(a) and is_number(b), do: unquote(op)(a, b), else: @slow
-        end
+        _, _ ->
+          @slow
       end
     end
   end
 
-  # An integer result outside the range `small/1` passes has a cap to
-  # check, which can raise.
-  for op <- [:+, :-, :*] do
-    defp quick({:binop, _, unquote(op), left, right}, ctx) do
-      with {left, right} <- quick_operands(left, right, ctx) do
-        binary left, right do
-          if is_integer(a) and is_integer(b) do
-            case unquote(op)(a, b) do
-              n when n > @small_max or n < -@small_max -> @slow
-              n -> n
-            end
-          else
-            @slow
-          end
-        end
-      end
-    end
-  end
-
-  defp quick({:binop, _, :%, left, right}, ctx) do
-    with {left, right} <- quick_operands(left, right, ctx) do
-      binary left, right do
-        if is_integer(a) and is_integer(b) and b != 0, do: Integer.mod(a, b), else: @slow
-      end
-    end
-  end
-
-  defp quick({:unop, _, :!, operand}, ctx) do
-    with operand when operand != nil <- quick_operand(operand, ctx) do
-      unary operand do
-        if a == @slow, do: @slow, else: not truthy?(a)
-      end
-    end
-  end
-
-  defp quick({:unop, _, :-, operand}, ctx) do
-    with operand when operand != nil <- quick_operand(operand, ctx) do
-      unary operand do
-        if is_number(a), do: -a, else: @slow
-      end
-    end
-  end
-
-  defp quick({:index, _, target, index}, ctx) do
-    with {left, right} <- quick_operands(target, index, ctx) do
-      binary left, right do
-        quick_get(a, b)
-      end
-    end
-  end
-
-  defp quick({:call, _, {:builtin, _, module, name}, [x]}, ctx) do
-    with fun when fun != nil <- quick_builtin(module, name, 1),
-         operand when operand != nil <- quick_operand(x, ctx) do
-      unary operand do
-        fun.(a)
-      end
-    end
-  end
-
-  defp quick({:call, _, {:builtin, _, module, name}, [x, y]}, ctx) do
-    with fun when fun != nil <- quick_builtin(module, name, 2),
-         {left, right} <- quick_operands(x, y, ctx) do
-      binary left, right do
-        fun.(a, b)
-      end
-    end
-  end
-
-  defp quick({:call, _, {:builtin, _, "Map", "get"}, [map, key, default]}, ctx) do
-    with map when map != nil <- quick(map, ctx),
-         key when key != nil <- quick(key, ctx),
-         default when default != nil <- quick(default, ctx) do
-      ex do
-        with {:obj, id} <- ev(map),
-             key when key != @slow <- ev(key),
-             default when default != @slow <- ev(default) do
-          Heap.try_map_get(id, key, default, @slow)
-        else
-          _ -> @slow
-        end
-      end
-    end
-  end
-
-  defp quick(_node, _ctx), do: nil
-
-  # Returns a closure that always gives `@slow`, to stand in where an
-  # expression has no closure from `quick/2`.
-  defp never, do: ex(do: @slow)
-
-  # Returns what `operand/2` returns, with a closure from `quick/2`, or nil.
-  defp quick_operand({:local, _, id} = node, ctx) do
-    case {boxed?(id, ctx), ctx.slots[id]} do
-      {false, {:reg, _} = slot} -> slot
-      _ -> {:expr, quick(node, ctx)}
-    end
-  end
-
-  defp quick_operand({:lit, _, value}, _ctx), do: {:const, value}
-  defp quick_operand({:sym, _, name}, _ctx), do: {:const, {:sym, name}}
-
-  defp quick_operand(node, ctx) do
-    case quick(node, ctx) do
-      nil -> nil
-      closure -> {:expr, closure}
-    end
-  end
-
-  defp quick_operands(left, right, ctx) do
-    with left when left != nil <- quick_operand(left, ctx),
-         right when right != nil <- quick_operand(right, ctx),
-         do: {left, right}
-  end
-
-  defp quick_eq(node, {constant}, want, ctx) do
-    with operand when operand != nil <- quick_operand(node, ctx) do
-      if want do
-        unary operand do
-          if a == @slow, do: @slow, else: a == constant
-        end
-      else
-        unary operand do
-          if a == @slow, do: @slow, else: a != constant
-        end
-      end
-    end
-  end
-
-  # Returns the closure that does an assignment to an element when that
-  # has no cost, or nil.
-  defp quick_write(op, target, index, expr, ctx) do
-    with container when container != nil <- quick(target, ctx),
-         key when key != nil <- quick(index, ctx),
-         value when value != nil <- quick(expr, ctx),
-         combine when combine != nil <- quick_combine(op) do
-      ex do
-        c = ev(container)
-        i = ev(key)
-        quick_set(c, i, combine.(c, i, ev(value)))
-      end
-    end
-  end
-
-  # Returns a function from a container, a key and the assigned value to
-  # the value an assignment operator stores, or to `@slow`.
-  defp quick_combine(:=), do: fn _c, _i, v -> v end
-
-  defp quick_combine(:"+="),
-    do: fn c, i, v -> quick_small(quick_get(c, i), v, &Kernel.+/2) end
-
-  defp quick_combine(:"-="),
-    do: fn c, i, v -> quick_small(quick_get(c, i), v, &Kernel.-/2) end
-
-  defp quick_combine(_op), do: nil
-
-  defp quick_small(a, b, fun) when is_integer(a) and is_integer(b) do
-    case fun.(a, b) do
-      n when n > @small_max or n < -@small_max -> @slow
-      n -> n
-    end
-  end
-
-  defp quick_small(_a, _b, _fun), do: @slow
+  defp quick_combine(_op), do: fn _, _ -> @slow end
 
   defp quick_get({:bytes, data}, i) when is_integer(i) and i >= 0 and i < byte_size(data),
     do: :binary.at(data, i)
@@ -1965,25 +1893,16 @@ defmodule Glebe.Compile do
        when is_integer(i) and i >= 0 and i < tuple_size(elements),
        do: elem(elements, i)
 
-  defp quick_get({:obj, id}, key) when key != @slow, do: Heap.try_get(id, key, @slow)
+  defp quick_get({:obj, id}, key), do: Heap.try_get(id, key, @slow)
   defp quick_get(_container, _key), do: @slow
 
-  defp quick_set({:obj, id}, key, value) when key != @slow and value != @slow,
+  defp quick_set({:obj, id}, key, value),
     do: if(Heap.try_set(id, key, value), do: :ok, else: @slow)
 
   defp quick_set(_container, _key, _value), do: @slow
 
-  defp quick_push({:obj, id}, value) when is_leaf(value) and value != @slow do
-    case Heap.list_push(id, value) do
-      :error -> @slow
-      _ -> :ok
-    end
-  end
-
-  defp quick_push(_list, _value), do: @slow
-
-  # Returns a function that gives what the built-in gives when that has
-  # no cost, and `@slow` otherwise, or nil.
+  # Returns a function that gives what the built-in gives, or `@slow`.
+  # Returns nil for a built-in that has no such function.
   defp quick_builtin("Bytes", "len", 1) do
     fn
       {:bytes, data} -> byte_size(data)
@@ -2008,16 +1927,36 @@ defmodule Glebe.Compile do
     end
   end
 
+  defp quick_builtin("List", "push", 2) do
+    fn
+      {:obj, id}, value when is_leaf(value) ->
+        case Heap.list_push(id, value) do
+          :error -> @slow
+          _ -> nil
+        end
+
+      _, _ ->
+        @slow
+    end
+  end
+
   defp quick_builtin("Map", "get", 2) do
     fn
-      {:obj, id}, key when key != @slow -> Heap.try_map_get(id, key, nil, @slow)
+      {:obj, id}, key -> Heap.try_map_get(id, key, nil, @slow)
       _, _ -> @slow
+    end
+  end
+
+  defp quick_builtin("Map", "get", 3) do
+    fn
+      {:obj, id}, key, default -> Heap.try_map_get(id, key, default, @slow)
+      _, _, _ -> @slow
     end
   end
 
   defp quick_builtin("Map", "has", 2) do
     fn
-      {:obj, id}, key when key != @slow ->
+      {:obj, id}, key ->
         case Heap.try_map_get(id, key, @missing, @slow) do
           @slow -> @slow
           @missing -> false

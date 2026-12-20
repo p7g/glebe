@@ -33,8 +33,8 @@ defmodule Chained do
 
   # n in r0, i in r1.
 
-  # 1. As the compiler does today: a statement calls an expression
-  # closure and waits for its value. The call isn't the statement's last
+  # 1. As `Glebe.Compile` did before its expressions passed their value
+  # on: a statement calls an expression closure and waits for its value. The call isn't the statement's last
   # action, so the statement saves every local on the stack before it
   # and reads them back after.
   def direct do
@@ -63,9 +63,10 @@ defmodule Chained do
     run(head, store)
   end
 
-  # 2. An expression closure doesn't return: it calls the closure that
-  # takes its value. Every call is a closure's last action, so nothing
-  # is saved.
+  # 2. As `Glebe.Compile` does now, but with the value as the last
+  # argument, not the first: an expression closure doesn't return, it
+  # calls the closure that takes its value. Every call is a closure's
+  # last action, so nothing is saved.
   def chained do
     decide = fn f, r0, r1, r2, r3, r4, r5, r6, r7, o, k, value ->
       case value do

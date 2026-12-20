@@ -184,6 +184,13 @@ defmodule Glebe.Turn do
   def left_key, do: @left
 
   @doc """
+  Returns the process dictionary key that holds the fields of the actor
+  running the turn, as a tuple, so compiled code can read a field as
+  `field/1` does without a call.
+  """
+  def fields_key, do: @fields
+
+  @doc """
   Moves fuel from the reserve to the count, after the count went below
   zero. Throws as `charge/1` does.
   """

@@ -520,6 +520,17 @@ defmodule Glebe.Heap do
     alloc({:box, value, :erlang.get(@stamp)}, 1)
   end
 
+  @doc """
+  Expands to the value in the box `id`, as `box_get/1` returns it. It
+  calls no function, so compiled code can read a box without saving
+  anything on the stack.
+  """
+  defmacro box_value(id) do
+    quote do
+      :erlang.element(2, :erlang.get(unquote(id)))
+    end
+  end
+
   @doc "Returns the value in the box `id`."
   def box_get(id) do
     {:box, value, _} = :erlang.get(id)
