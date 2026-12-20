@@ -14,13 +14,15 @@ defmodule Glebe.Compile do
   assignment to a local binds a variable and builds nothing, a loop is a
   chain of tail calls, and the BEAM saves no locals on its stack between
   closures. The locals travel as separate arguments, up to a fixed
-  number, and the rest in one tuple (see `Glebe.Compile.Shape`).
+  number, and the rest in one tuple (see `Glebe.Compile.Shape`). Two
+  locals that are never in scope together can share an argument.
 
   `k` says what runs after the innermost loop the statement is in; the
   code for `while` describes it. While an expression is worked out, `k`
   also holds the values that wait for another and found no local
-  argument free; the code for expressions describes that. A `return` returns its value from the closure it is
-  in, which returns it from the whole chain of calls.
+  argument free; the code for expressions describes that. A `return`
+  returns its value from the closure it is in, which returns it from the
+  whole chain of calls.
 
   The fuel count lives in the process running the turn (see
   `Glebe.Turn`), and so do the heap and the fields. While only operations
@@ -364,11 +366,13 @@ defmodule Glebe.Compile do
 
   defp entry(name, params, captures, body, ctx) do
     {slots, spilled} = slots(params, captures, body, ctx.boxed)
-    # The local arguments that no local has can hold a value that waits
-    # for another (see `expr/3`).
-    taken = for {:reg, j} <- Map.values(slots), do: j
-    free = Enum.to_list(0..(Shape.regs() - 1)) -- taken
-    ctx = Map.merge(ctx, %{slots: slots, free: free, try?: false, loop?: false, fors: 0})
+
+    # `slots` holds the slots of the locals in scope, and `free` the local
+    # arguments that none of them has. A free argument can hold a value
+    # that waits for another (see `expr/3`).
+    free = Enum.to_list(0..(Shape.regs() - 1))
+    ctx = Map.merge(ctx, %{all: slots, slots: %{}, free: free, try?: false, loop?: false})
+    ctx = declare(params ++ captures, ctx)
 
     # A body that ends without `return` returns nil.
     finish =
@@ -487,70 +491,143 @@ defmodule Glebe.Compile do
     end
   end
 
+  # Returns `ctx` with the locals `ids` in scope.
+  defp declare(ids, ctx) do
+    Enum.reduce(ids, ctx, fn id, ctx ->
+      slot = Map.fetch!(ctx.all, id)
+
+      free =
+        case slot do
+          {:reg, j} -> List.delete(ctx.free, j)
+          {:over, _} -> ctx.free
+        end
+
+      %{ctx | slots: Map.put(ctx.slots, id, slot), free: free}
+    end)
+  end
+
   # Returns `{slots, spilled}`: a map from each local id the entry uses to
   # its slot (see `Glebe.Compile.Shape`), and how many slots are in the
-  # tuple. Each `for` also gets a slot, under `{:for, depth}`, for the
-  # elements it hasn't reached yet, unless its variable does the counting
-  # (see `counts?/2`).
+  # tuple. Two locals share a local argument when no statement has both
+  # in scope. Each `for` also gets a slot, under `{:for, id}` for its
+  # first variable `id`, for the elements it hasn't reached yet, unless
+  # its variable does the counting (see `counts?/2`).
   defp slots(params, captures, body, boxed) do
-    weights = weigh(body, 1, {0, boxed}, Map.new(captures, &{&1, 1}))
+    weights = Map.new(captures, &{&1, 1})
+    {weights, spans, stop} = scope(body, 1, boxed, {weights, %{}, 0})
+    whole = {0, stop}
 
-    # Parameter `i` takes argument `i`. The locals used most, counting a
-    # use in a loop as 8 uses, take the arguments left over.
+    # Parameter `i` takes argument `i`.
     {in_regs, late} = Enum.split(params, Shape.regs())
+    slots = in_regs |> Enum.with_index() |> Map.new(fn {id, j} -> {id, {:reg, j}} end)
+    taken = Map.new(0..(length(in_regs) - 1)//1, &{&1, [whole]})
 
-    others =
+    # Each other local takes the first argument that no local in scope
+    # with it has. The locals used most choose first, counting a use in a
+    # loop as 8 uses. `taken` maps an argument to the spans of its locals.
+    {slots, _taken, rest} =
       weights
       |> Map.drop(params)
       |> Enum.sort_by(fn {id, weight} -> {-weight, id} end)
-      |> Enum.map(&elem(&1, 0))
+      |> Enum.reduce({slots, taken, []}, fn {id, _weight}, {slots, taken, rest} ->
+        span = Map.get(spans, id, whole)
 
-    {more, rest} = Enum.split(others, Shape.regs() - length(in_regs))
-    in_over = late ++ rest
+        j =
+          Enum.find(0..(Shape.regs() - 1), fn j ->
+            not Enum.any?(Map.get(taken, j, []), &overlap?(&1, span))
+          end)
 
-    slots =
-      Map.merge(
-        (in_regs ++ more) |> Enum.with_index() |> Map.new(fn {id, j} -> {id, {:reg, j}} end),
-        in_over |> Enum.with_index(1) |> Map.new(fn {id, i} -> {id, {:over, i}} end)
-      )
+        if j,
+          do: {Map.put(slots, id, {:reg, j}), Map.update(taken, j, [span], &[span | &1]), rest},
+          else: {slots, taken, [id | rest]}
+      end)
 
-    {slots, length(in_over)}
+    in_over = late ++ Enum.reverse(rest)
+    over = in_over |> Enum.with_index(1) |> Map.new(fn {id, i} -> {id, {:over, i}} end)
+    {Map.merge(slots, over), length(in_over)}
   end
 
-  # Adds `weight` to `acc` for each use of a local in `tree`. A lambda
-  # uses only the locals it captures; its body is another entry.
-  defp weigh({:fn, _, ids, _body, captures}, weight, _fors, acc)
+  defp overlap?({from, to}, {other_from, other_to}), do: from <= other_to and other_from <= to
+
+  # Walks the block `stmts` and returns `{weights, spans, clock}`.
+  # `weights` gains `weight` for each use of a local. `spans` maps a local
+  # to `{from, to}`, the first and the last statement that has it in
+  # scope, counting statements in the order they are written. `clock` is
+  # the count so far.
+  defp scope(stmts, weight, boxed, {_, _, from} = acc) do
+    {weights, spans, clock} = Enum.reduce(stmts, acc, &span(&1, weight, boxed, &2))
+
+    # Close the spans of the locals this block declared.
+    spans =
+      Map.new(spans, fn
+        {id, {start, :open}} when start > from -> {id, {start, clock}}
+        other -> other
+      end)
+
+    {weights, spans, clock}
+  end
+
+  defp span({:let, _, ids, expr}, weight, _boxed, {weights, spans, clock}) when is_list(ids) do
+    clock = clock + 1
+    weights = Enum.reduce(ids, weigh(expr, weight, weights), &used(&2, &1, weight))
+    {weights, Enum.reduce(ids, spans, &Map.put(&2, &1, {clock, :open})), clock}
+  end
+
+  defp span({:if, _, clauses, else_body}, weight, boxed, {weights, spans, clock}) do
+    conds = Enum.map(clauses, &elem(&1, 0))
+    acc = {weigh(conds, weight, weights), spans, clock + 1}
+
+    Enum.reduce(Enum.map(clauses, &elem(&1, 1)) ++ [else_body || []], acc, fn body, acc ->
+      scope(body, weight, boxed, acc)
+    end)
+  end
+
+  defp span({:while, _, cond, body}, weight, boxed, {weights, spans, clock}),
+    do: scope(body, weight * 8, boxed, {weigh(cond, weight * 8, weights), spans, clock + 1})
+
+  defp span({:for, _, ids, iterable, body} = node, weight, boxed, {weights, spans, clock})
+       when is_list(ids) do
+    start = clock + 1
+    hidden = if counts?(node, boxed), do: ids, else: [{:for, hd(ids)} | ids]
+    weights = Enum.reduce(hidden, weigh(iterable, weight, weights), &used(&2, &1, weight * 8))
+    {weights, spans, clock} = scope(body, weight * 8, boxed, {weights, spans, start})
+    {weights, Enum.reduce(hidden, spans, &Map.put(&2, &1, {start, clock})), clock}
+  end
+
+  defp span({:try, _, body, catch_id, catch_body, finally_body}, weight, boxed, acc) do
+    {weights, spans, clock} = acc
+    start = clock + 1
+    acc = {weights, spans, start}
+
+    {weights, spans, clock} =
+      Enum.reduce([body, catch_body || [], finally_body || []], acc, fn body, acc ->
+        scope(body, weight, boxed, acc)
+      end)
+
+    if catch_id,
+      do: {used(weights, catch_id, weight), Map.put(spans, catch_id, {start, clock}), clock},
+      else: {weights, spans, clock}
+  end
+
+  defp span(stmt, weight, _boxed, {weights, spans, clock}),
+    do: {weigh(stmt, weight, weights), spans, clock + 1}
+
+  # Adds `weight` to `acc` for each use of a local in the expression or
+  # simple statement `tree`. A lambda uses only the locals it captures;
+  # its body is another entry.
+  defp weigh({:fn, _, ids, _body, captures}, weight, acc)
        when is_list(ids) and is_list(captures),
        do: Enum.reduce(captures, acc, &used(&2, &1, weight))
 
-  defp weigh({:local, _, id}, weight, _fors, acc) when is_integer(id), do: used(acc, id, weight)
+  defp weigh({:local, _, id}, weight, acc) when is_integer(id), do: used(acc, id, weight)
 
-  defp weigh({:let, _, ids, expr}, weight, fors, acc) when is_list(ids),
-    do: weigh(expr, weight, fors, Enum.reduce(ids, acc, &used(&2, &1, weight)))
+  defp weigh(tree, weight, acc) when is_tuple(tree),
+    do: weigh(Tuple.to_list(tree), weight, acc)
 
-  defp weigh({:while, _, cond, body}, weight, fors, acc),
-    do: weigh([cond, body], weight * 8, fors, acc)
+  defp weigh(tree, weight, acc) when is_list(tree),
+    do: Enum.reduce(tree, acc, &weigh(&1, weight, &2))
 
-  defp weigh({:for, _, ids, iterable, body} = node, weight, {depth, boxed} = fors, acc)
-       when is_list(ids) do
-    acc = weigh(iterable, weight, fors, acc)
-    hidden = if counts?(node, boxed), do: ids, else: [{:for, depth} | ids]
-    acc = Enum.reduce(hidden, acc, &used(&2, &1, weight * 8))
-    weigh(body, weight * 8, {depth + 1, boxed}, acc)
-  end
-
-  defp weigh({:try, _, body, catch_id, catch_body, finally_body}, weight, fors, acc) do
-    acc = if catch_id, do: used(acc, catch_id, weight), else: acc
-    weigh([body, catch_body, finally_body], weight, fors, acc)
-  end
-
-  defp weigh(tree, weight, fors, acc) when is_tuple(tree),
-    do: weigh(Tuple.to_list(tree), weight, fors, acc)
-
-  defp weigh(tree, weight, fors, acc) when is_list(tree),
-    do: Enum.reduce(tree, acc, &weigh(&1, weight, fors, &2))
-
-  defp weigh(_leaf, _weight, _fors, acc), do: acc
+  defp weigh(_leaf, _weight, acc), do: acc
 
   defp used(acc, id, weight), do: Map.update(acc, id, weight, &(&1 + weight))
 
@@ -615,12 +692,23 @@ defmodule Glebe.Compile do
   # Returns the closure for `stmts` that leaves its first run unpaid, so
   # the caller pays `first_cost(stmts)` before it.
   defp body(stmts, next, ctx) do
-    {code, _cost} =
+    # Pair each statement with the locals in scope where it starts.
+    {runs, _ctx} =
       stmts
       |> runs()
+      |> Enum.map_reduce(ctx, fn run, ctx ->
+        Enum.map_reduce(run, ctx, fn
+          {:let, _, ids, _} = stmt, ctx -> {{stmt, ctx}, declare(ids, ctx)}
+          stmt, ctx -> {{stmt, ctx}, ctx}
+        end)
+      end)
+
+    {code, _cost} =
+      runs
       |> Enum.reverse()
       |> Enum.reduce({next, 0}, fn run, after_run ->
-        {run(run, after_run, ctx), paid(run_cost(run), ctx)}
+        cost = run |> Enum.map(&elem(&1, 0)) |> run_cost()
+        {run(run, after_run, ctx), paid(cost, ctx)}
       end)
 
     code
@@ -639,14 +727,15 @@ defmodule Glebe.Compile do
 
   defp run_cost(stmts), do: stmts |> Enum.map(&prepaid_cost/1) |> Enum.sum()
 
-  # Returns the closure for the run `stmts`, unpaid. `after_run` is the
-  # target for what runs after it.
+  # Returns the closure for the run `stmts`, unpaid. Each statement comes
+  # with its own `ctx`. `after_run` is the target for what runs after the
+  # run.
   defp run(stmts, {code, cost} = after_run, ctx) do
     next = charge(cost, code, ctx)
 
     stmts
     |> Enum.reverse()
-    |> Enum.reduce(next, fn stmt, next ->
+    |> Enum.reduce(next, fn {stmt, ctx}, next ->
       # Only a run's last statement is compound, so what follows it is
       # `after_run`.
       if compound?(stmt),
@@ -674,8 +763,12 @@ defmodule Glebe.Compile do
 
   defp charge(_cost, next, _ctx), do: next
 
-  defp simple({:let, _, [id], expr}, next, ctx), do: expr(expr, store(id, true, next, ctx), ctx)
-  defp simple({:let, _, ids, expr}, next, ctx), do: expr(expr, unpack(ids, next, ctx), ctx)
+  # A `let` works out its value before its locals are in scope.
+  defp simple({:let, _, [id], expr}, next, ctx),
+    do: expr(expr, store(id, true, next, declare([id], ctx)), ctx)
+
+  defp simple({:let, _, ids, expr}, next, ctx),
+    do: expr(expr, unpack(ids, next, declare(ids, ctx)), ctx)
 
   defp simple({:assign, _, :=, {:local, _, id}, expr}, next, ctx),
     do: expr(expr, store(id, false, next, ctx), ctx)
@@ -992,16 +1085,18 @@ defmodule Glebe.Compile do
 
   defp compound({:for, _, ids, iterable, body} = node, next, _after_run, ctx) do
     # The run that ends with this for has paid for the iterable.
-    inner = %{ctx | loop?: true, fors: ctx.fors + 1}
+    counts? = counts?(node, ctx.boxed)
+    hidden = {:for, hd(ids)}
+    inner = declare(if(counts?, do: ids, else: [hidden | ids]), %{ctx | loop?: true})
     # Charge 1 per iteration.
     cost = paid(1 + first_cost(body), ctx)
 
-    if counts?(node, ctx.boxed) do
+    if counts? do
       [id] = ids
 
       # The loop variable holds the integer of the iteration before.
       step =
-        by_slot ctx.slots[id] do
+        by_slot inner.slots[id] do
           st do
             case get_slot() + 1 do
               i when i <= elem(k, 3) ->
@@ -1018,7 +1113,7 @@ defmodule Glebe.Compile do
 
       # Because of `counts?/2`, we know the iterable is a range.
       start =
-        by_slot ctx.slots[id] do
+        by_slot inner.slots[id] do
           st all do
             {from, last} = iteration(all)
             put_slot(from - 1)
@@ -1032,7 +1127,7 @@ defmodule Glebe.Compile do
       # anything else that the loop hasn't reached. In `k`, a range has a
       # last integer and anything else has nil there, and the body's place
       # holds the closure that takes an element and binds it.
-      slot = ctx.slots[{:for, ctx.fors}]
+      slot = inner.slots[hidden]
 
       step =
         by_slot slot do
@@ -1056,8 +1151,8 @@ defmodule Glebe.Compile do
 
       bind =
         case ids do
-          [id] -> store(id, true, body, ctx)
-          ids -> unpack(ids, body, ctx)
+          [id] -> store(id, true, body, inner)
+          ids -> unpack(ids, body, inner)
         end
 
       start =
@@ -1094,7 +1189,13 @@ defmodule Glebe.Compile do
       end
 
     body = block(body, done, inner)
-    handler = catch_body && store(catch_id, true, block(catch_body, done, inner), ctx)
+
+    handler =
+      if catch_body do
+        caught = declare([catch_id], inner)
+        store(catch_id, true, block(catch_body, done, caught), caught)
+      end
+
     finally = finally_body && block(finally_body, done, inner)
     in_loop? = ctx.loop?
     in_try? = ctx.try?
@@ -1311,16 +1412,18 @@ defmodule Glebe.Compile do
   # `to` gets the `k` that the expression's closure was called with.
   #
   # In `f(x) + g(y)` the first value must wait while the second is worked
-  # out. It waits in a local argument that no local of the function has,
-  # and each closure passes it on with the locals. A value that waits
-  # while another already does takes the next such argument. When none is
-  # left, the value waits at the head of `k`, which is a list until the
-  # value is taken off again.
+  # out. It waits in a local argument that no local in scope has, and
+  # each closure passes it on with the locals. No local comes into scope
+  # inside an expression, so we know that nothing else stores to that
+  # argument while the value waits. A value that waits while another
+  # already does takes the next such argument. When none is left, the
+  # value waits at the head of `k`, which is a list until the value is
+  # taken off again.
 
   defp expr(node, to, ctx) do
     # Keep the left value of two that both need working out in a local
-    # argument no local of this function has, when there is one. The
-    # closure for the operation then reads it there as it reads a local.
+    # argument that no local in scope has, when there is one. The closure
+    # for the operation then reads it there as it reads a local.
     with [j | free] <- ctx.free,
          {left, right, rebuild} <- pair(node),
          {:node, _} <- operand(left, ctx),
@@ -1809,7 +1912,7 @@ defmodule Glebe.Compile do
   # we know that reading it late gives the value it had at its turn. The
   # last of the other nodes hands its value to the closure that reads the
   # places. Each one before it leaves its value in a local argument that
-  # no local has, or at the head of `k` when none is left.
+  # no local in scope has, or at the head of `k` when none is left.
   #
   # A step is `{node, how, ctx}`. `ctx` leaves out the arguments that hold
   # the values of the nodes before it.

@@ -788,6 +788,121 @@ defmodule Glebe.CompileTest do
     end
   end
 
+  describe "locals that share a slot" do
+    # Returns `{lines, log, n}` for a block of random statements: its
+    # source lines, what it appends to `log` when it runs, and the next
+    # unused number. `scope` holds `{expression, value}` for each local in
+    # scope. Every block ends by logging the values of all of them, so a
+    # local whose slot another local or a waiting value took shows up as a
+    # wrong log.
+    defp random_block(scope, depth, n) do
+      {lines, log, scope, n} =
+        Enum.reduce(1..(2 + :rand.uniform(4)), {[], [], scope, n}, fn _, {lines, log, scope, n} ->
+          {more, logged, scope, n} = random_stmt(:rand.uniform(9), scope, depth, n)
+          {lines ++ more, log ++ logged, scope, n}
+        end)
+
+      {exprs, values} = Enum.unzip(scope)
+      {lines ++ ["List.push(log, [#{Enum.join(exprs, ", ")}])"], log ++ [values], n}
+    end
+
+    defp random_stmt(kind, scope, _depth, n) when kind <= 2,
+      do: {["let v#{n} = #{n}"], [], [{"v#{n}", n} | scope], n + 1}
+
+    # A value that waits while a call runs.
+    defp random_stmt(3, scope, _depth, n),
+      do: {["let v#{n} = id(#{n - 1}) + id(1)"], [], [{"v#{n}", n} | scope], n + 1}
+
+    defp random_stmt(4, [], depth, n), do: random_stmt(1, [], depth, n)
+
+    defp random_stmt(4, [{expr, value} | _] = scope, _depth, n) do
+      line = "let f#{n} = fn() { return #{expr} }"
+      {[line], [], [{"f#{n}()", value} | scope], n + 1}
+    end
+
+    defp random_stmt(_kind, scope, 0, n), do: random_stmt(1, scope, 0, n)
+
+    defp random_stmt(5, scope, depth, n) do
+      {yes, yes_log, n} = random_block(scope, depth - 1, n)
+      {no, no_log, n} = random_block(scope, depth - 1, n)
+      taken = :rand.uniform(2) - 1
+      lines = ["if id(#{taken}) == 1 {"] ++ yes ++ ["} else {"] ++ no ++ ["}"]
+      {lines, if(taken == 1, do: yes_log, else: no_log), scope, n}
+    end
+
+    defp random_stmt(6, scope, depth, n) do
+      {body, log, next} = random_block(scope, depth - 1, n + 1)
+      lines = ["let c#{n} = 0", "while c#{n} < 2 {"] ++ body ++ ["c#{n} += 1", "}"]
+      {lines, log ++ log, [{"c#{n}", 2} | scope], next}
+    end
+
+    defp random_stmt(7, scope, depth, n) do
+      {body, log, next} = random_block([{"e#{n}", n} | scope], depth - 1, n + 1)
+      {["for e#{n} in [#{n}, #{n}] {"] ++ body ++ ["}"], log ++ log, scope, next}
+    end
+
+    defp random_stmt(8, scope, depth, n) do
+      {body, log, next} = random_block(scope, depth - 1, n + 1)
+      lines = ["for i#{n} in 0..3 {"] ++ body ++ ["if i#{n} == 1 { break }", "}"]
+      {lines, log ++ log, scope, next}
+    end
+
+    defp random_stmt(9, scope, depth, n) do
+      {body, body_log, e} = random_block(scope, depth - 1, n)
+      caught_scope = [{~s|err#{e}["kind"]|, "x"} | scope]
+      {caught, caught_log, n} = random_block(caught_scope, depth - 1, e + 1)
+      {finally, finally_log, n} = random_block(scope, depth - 1, n)
+
+      lines =
+        ["try {"] ++
+          body ++
+          [~s|raise {"kind": "x"}|, "} catch err#{e} {"] ++
+          caught ++ ["} finally {"] ++ finally ++ ["}"]
+
+      {lines, body_log ++ caught_log ++ finally_log, scope, n}
+    end
+
+    test "every local in scope keeps its value in random nested blocks" do
+      # The BEAM back end takes most of a second to compile each program.
+      for seed <- 1..40 do
+        :rand.seed(:exsss, {seed, 0, 0})
+        {lines, log, _n} = random_block([], 3, 1)
+        body = Enum.join(["let log = []"] ++ lines ++ ["return log"], "\n")
+        assert {seed, value(body, "fn id(x) { return x }")} == {seed, log}
+      end
+    end
+
+    test "locals of blocks that follow one another fit in the local arguments" do
+      # Twelve locals, of which no statement has more than five in scope.
+      body = """
+      let sum = 0
+      for i in 0..3 {
+        if i == 0 {
+          let a = 1
+          let b = 2
+          let c = 3
+          sum += a + b + c
+        }
+        if i == 1 {
+          let d = 4
+          let e = 5
+          let f = 6
+          sum += d * e * f
+        }
+        if i == 2 {
+          let g = 7
+          let h = 8
+          let j = 9
+          sum += g + h * j
+        }
+      }
+      return sum
+      """
+
+      assert value(body) == 6 + 120 + 79
+    end
+  end
+
   describe "built-ins" do
     test "lists" do
       assert value("let xs = [3, 1, 2]\nreturn (List.sort(xs), xs)") == {[1, 2, 3], [3, 1, 2]}
