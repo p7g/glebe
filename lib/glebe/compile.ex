@@ -1756,7 +1756,8 @@ defmodule Glebe.Compile do
     # compares it without a call. Comparing two whole symbols calls the
     # runtime, as comparing two names does: 11 ns, where this takes 1.
     # A number that isn't negative belongs to one name only (see
-    # `Ops.symbol_number/1`), so only a longer name is compared.
+    # `Ops.symbol_number/1`), so the names are compared only when the
+    # number is negative.
     unary operand(node, ctx), ctx do
       case a do
         {:sym, ^number, other} when number >= 0 or other == name -> pass(same)
@@ -1865,33 +1866,22 @@ defmodule Glebe.Compile do
         {:bytes, <<_::binary-size(b), byte, _::binary>>} ->
           pass(byte)
 
+        {:tup, elements, _} when is_integer(b) and b >= 0 and b < tuple_size(elements) ->
+          pass(:erlang.element(b + 1, elements))
+
+        # Read an element of a short list or an entry of a map here.
+        # Like the read of a tuple above, it calls nothing, so this
+        # closure saves nothing on the stack: `s = xs[i]` on a list of 4
+        # takes 8.5 ns through a function and 4.3 ns here.
+        {:obj, id} ->
+          Heap.read_element(id, b, value, object,
+            found: pass(value),
+            long: hand(long_element(object, id, a, b, to), f, k),
+            other: hand(general(slow, a, b, to), f, k)
+          )
+
         _ ->
-          # Read an element of a short list or of a tuple, or an entry
-          # of a map, here, because the read calls nothing, so this
-          # closure saves nothing on the stack. `s = xs[i]` on a list of 4 takes 8.5 ns through
-          # `quick_get/2` and 4.3 ns here.
-          found =
-            case a do
-              {:obj, id} ->
-                Heap.quick_element(id, b, @slow)
-
-              {:tup, elements, _} when is_integer(b) and b >= 0 and b < tuple_size(elements) ->
-                :erlang.element(b + 1, elements)
-
-              _ ->
-                @slow
-            end
-
-          case found do
-            @slow ->
-              case quick_get(a, b) do
-                @slow -> hand(general(slow, a, b, to), f, k)
-                value -> pass(value)
-              end
-
-            value ->
-              pass(value)
-          end
+          hand(general(slow, a, b, to), f, k)
       end
     end
   end
@@ -1986,6 +1976,19 @@ defmodule Glebe.Compile do
   defst general(fun, a, b, to) do
     sync(f)
     go(to, @in_dict, k, fun.(a, b))
+  end
+
+  # Passes element `key` of the longer list `id`, whose contents are
+  # `object`, to `to`. `list` is the list's value.
+  defst long_element(object, id, list, key, to) do
+    case Heap.long_element(object, id, key, @slow) do
+      @slow ->
+        sync(f)
+        go(to, @in_dict, k, get(list, key))
+
+      value ->
+        go(to, f, k, value)
+    end
   end
 
   # Returns the closure that works out `nodes` in order and calls the
@@ -2390,16 +2393,6 @@ defmodule Glebe.Compile do
   end
 
   defp quick_combine(_op), do: fn _, _ -> @slow end
-
-  defp quick_get({:bytes, data}, i) when is_integer(i) and i >= 0 and i < byte_size(data),
-    do: :binary.at(data, i)
-
-  defp quick_get({:tup, elements, _}, i)
-       when is_integer(i) and i >= 0 and i < tuple_size(elements),
-       do: elem(elements, i)
-
-  defp quick_get({:obj, id}, key), do: Heap.try_get(id, key, @slow)
-  defp quick_get(_container, _key), do: @slow
 
   defp quick_set({:obj, id}, key, value),
     do: if(Heap.try_set(id, key, value), do: :ok, else: @slow)

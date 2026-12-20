@@ -166,29 +166,55 @@ defmodule Glebe.Heap do
   end
 
   @doc """
-  Expands to the element or entry `key` of the object `id` when it is a
-  short list and `key` is an integer from 0 up to its last index, or a
-  map that has `key`, an integer, a string, nil, a boolean or a symbol. Expands to
-  `default` otherwise. It calls no function, so compiled code can read a
-  short list or a map without saving anything on the stack. `key` must
-  be a variable.
+  Expands to a read of the element or entry `key` of the object `id`
+  that calls no function where it can, so compiled code reads a short
+  list or a map without saving anything on the stack. `key` must be a
+  variable. It expands to one of three expressions:
+
+    * `found`, with the variable `value` bound to the element or entry,
+      when the object is a short list and `key` is an integer from 0 up
+      to its last index, or a map that has `key`, an integer, a string,
+      nil, a boolean or a symbol;
+    * `long`, with the variable `object` bound to the object's contents,
+      when it is a longer list, for `long_element/4` to read;
+    * `other` for anything else.
   """
-  defmacro quick_element(id, key, default) do
+  defmacro read_element(id, key, value, object, found: found, long: long, other: other) do
     quote generated: true do
       case :erlang.get(unquote(id)) do
         {:list, items, _}
         when is_integer(unquote(key)) and unquote(key) >= 0 and unquote(key) < tuple_size(items) ->
-          :erlang.element(unquote(key) + 1, items)
+          unquote(value) = :erlang.element(unquote(key) + 1, items)
+          unquote(found)
 
-        {:map, %{^unquote(key) => {_, value, _}}, _, _}
+        {:map, %{^unquote(key) => {_, unquote(value), _}}, _, _}
         when unquote(__MODULE__).is_plain_key(unquote(key)) ->
-          value
+          unquote(found)
+
+        {:list, _, _, _, _} = unquote(object) ->
+          unquote(long)
 
         _ ->
-          unquote(default)
+          unquote(other)
       end
     end
   end
+
+  @doc """
+  Returns element `key` of the longer list `id`, whose contents are
+  `object`, or `default` where `get/3` would raise.
+  """
+  def long_element({:list, array, pushed, size, _}, id, key, _default)
+      when is_integer(key) and key >= 0 and key < size do
+    if pushed == [] or key < :array.size(array) do
+      :array.get(key, array)
+    else
+      {:list, array, [], _, _} = settled(id)
+      :array.get(key, array)
+    end
+  end
+
+  def long_element(_object, _id, _key, default), do: default
 
   @doc """
   Returns element `index` of the list `id`. A negative index counts from
@@ -542,22 +568,14 @@ defmodule Glebe.Heap do
       {:list, items, _} when is_integer(key) and key >= 0 and key < tuple_size(items) ->
         :erlang.element(key + 1, items)
 
-      {:list, array, pushed, size, _} when is_integer(key) and key >= 0 and key < size ->
-        if pushed == [] or key < :array.size(array) do
-          :array.get(key, array)
-        else
-          {:list, array, [], _, _} = settled(id)
-          :array.get(key, array)
-        end
-
       {:map, entries, _, _} when is_plain_key(key) ->
         case entries do
           %{^key => {_key, value, _order}} -> value
           _ -> default
         end
 
-      _ ->
-        default
+      object ->
+        long_element(object, id, key, default)
     end
   end
 
