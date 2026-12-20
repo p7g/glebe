@@ -91,7 +91,8 @@ defmodule Glebe.Builtins do
       "to_base64url" => [1],
       "from_base64url" => [1],
       "hash" => [2],
-      "hmac" => [3]
+      "hmac" => [3],
+      "hmac_verify" => [4]
     },
     "URL" => %{
       "encode" => [1],

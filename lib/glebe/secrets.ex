@@ -6,7 +6,8 @@ defmodule Glebe.Secrets do
       {:ok, secrets} =
         Glebe.Secrets.start(rt,
           secrets: %{
-            "anthropic" => %{"value" => key, "origins" => ["https://api.anthropic.com"]}
+            "anthropic" => %{"value" => key, "origins" => ["https://api.anthropic.com"]},
+            "github-webhook" => %{"value" => token, "origins" => [], "hmac" => "verify"}
           }
         )
 
@@ -23,9 +24,17 @@ defmodule Glebe.Secrets do
   A secret reaches guest code as a value of its own kind (see
   `Glebe.Secret`). Guest code can store it in fields and send it, and
   `inspect` shows only its name. Its value stays in an ETS table this
-  actor owns and never enters a guest heap, a message or a log. A native
-  opens it: `Glebe.HTTP` takes a secret as a header value and sends it
-  only to an origin the secret is bound to.
+  actor owns and never enters a guest heap, a message or a log. Two
+  things open it:
+
+    * `Glebe.HTTP` takes a secret as a header value and sends it only to
+      an origin the secret is bound to.
+    * `Bytes.hmac_verify(alg, key, data, mac)` takes a secret as `key`
+      when its record has `"hmac"` set to `"verify"` or `"sign"`, and
+      returns only whether `mac` matches. `Bytes.hmac(alg, key, data)`
+      returns a MAC made with the secret, which another server might
+      accept in place of the secret, so it takes one only when `"hmac"`
+      is `"sign"`.
 
   The values live as long as this actor, which lives as long as its
   runtime. A secret kept after that opens to nothing.
@@ -38,8 +47,10 @@ defmodule Glebe.Secrets do
 
   @doc """
   Starts the actor in the runtime `rt` with the option `:secrets`, a map
-  from name to a map with `"value"`, a non-empty string, and
-  `"origins"`, a list of origins such as `"https://api.example.com"`.
+  from name to a map with `"value"`, a non-empty string, `"origins"`, a
+  list of origins such as `"https://api.example.com"`, and optionally
+  `"hmac"`, `"verify"` or `"sign"`, which lets `Bytes.hmac_verify`, or
+  both it and `Bytes.hmac`, use the secret as a key.
   Returns what `Glebe.Native.start/3` returns, with a `type` error for a
   secret that isn't valid. No error quotes a value.
   """
@@ -51,8 +62,8 @@ defmodule Glebe.Secrets do
       table = :ets.new(__MODULE__, [:set, :protected, read_concurrency: true])
 
       handles =
-        Map.new(secrets, fn {name, value, origins} ->
-          :ets.insert(table, {name, value})
+        Map.new(secrets, fn {name, value, origins, hmac} ->
+          :ets.insert(table, {name, value, hmac})
           {name, %Secret{name: name, origins: origins, table: table}}
         end)
 
@@ -60,8 +71,9 @@ defmodule Glebe.Secrets do
     end
   end
 
-  # Returns `{:ok, [{name, value, origins}]}`, with each origin as
-  # `Glebe.HTTP.Request.origin_text/1` writes it, or `{:error, error}`.
+  # Returns `{:ok, [{name, value, origins, hmac}]}`, with each origin as
+  # `Glebe.HTTP.Request.origin_text/1` writes it and `hmac` nil, :verify
+  # or :sign, or `{:error, error}`.
   defp secrets(map) when is_map(map) do
     Enum.reduce_while(map, {:ok, []}, fn {name, secret}, {:ok, acc} ->
       case secret(name, secret) do
@@ -73,14 +85,19 @@ defmodule Glebe.Secrets do
 
   defp secrets(_), do: {:error, type("secrets are a map from name to secret")}
 
-  defp secret(name, %{"value" => value, "origins" => origins})
+  defp secret(name, %{"value" => value, "origins" => origins} = secret)
        when is_binary(name) and name != "" do
+    hmac = Map.get(secret, "hmac")
+
     cond do
       not (is_binary(value) and value != "") ->
         {:error, "the secret #{name}'s value is a non-empty string"}
 
       not is_list(origins) ->
         {:error, "the secret #{name}'s origins are a list"}
+
+      hmac not in [nil, "verify", "sign"] ->
+        {:error, "the secret #{name}'s \"hmac\" is \"verify\" or \"sign\""}
 
       true ->
         Enum.reduce_while(origins, {:ok, []}, fn text, {:ok, acc} ->
@@ -90,8 +107,12 @@ defmodule Glebe.Secrets do
           end
         end)
         |> case do
-          {:ok, texts} -> {:ok, {name, value, texts |> Enum.uniq() |> Enum.sort()}}
-          error -> error
+          {:ok, texts} ->
+            hmac = %{nil => nil, "verify" => :verify, "sign" => :sign}[hmac]
+            {:ok, {name, value, texts |> Enum.uniq() |> Enum.sort(), hmac}}
+
+          error ->
+            error
         end
     end
   end
@@ -116,7 +137,7 @@ defmodule Glebe.Secrets do
         %{
           "name" => "get",
           "params" => ["name"],
-          "doc" => "Returns the secret named `name`, which only a native can open."
+          "doc" => "Returns the secret named `name`, which code can pass on but not read."
         },
         %{"name" => "names", "params" => [], "doc" => "Returns the names reached, sorted."},
         %{

@@ -76,6 +76,22 @@ defmodule Glebe.SecretsTest do
       return value == this.held
     }
 
+    on verify(data, mac) {
+      try {
+        return Bytes.hmac_verify(:sha256, this.held, data, mac)
+      } catch err {
+        return (err["kind"], err["message"])
+      }
+    }
+
+    on sign(data) {
+      try {
+        return Bytes.hmac(:sha256, this.held, data)
+      } catch err {
+        return (err["kind"], err["message"])
+      }
+    }
+
     on post(http, url, headers) {
       try {
         let response = Http.request(http, {"url": url, "limit": 1000, "headers": headers, "redirects": 1})
@@ -226,6 +242,98 @@ defmodule Glebe.SecretsTest do
         assert message =~ expected
         refute message =~ @value
       end
+    end
+  end
+
+  describe "a secret as an HMAC key" do
+    setup %{rt: rt} do
+      {:ok, secrets} =
+        Secrets.start(rt,
+          secrets: %{
+            "api" => %{"value" => @value, "origins" => ["https://api.example.com"]},
+            "webhook" => %{"value" => @value, "origins" => [], "hmac" => "verify"},
+            "signer" => %{"value" => @value, "origins" => [], "hmac" => "sign"}
+          }
+        )
+
+      %{secrets: secrets, mac: :crypto.mac(:hmac, :sha256, @value, "payload")}
+    end
+
+    test "checks a MAC when its record allows verifying", %{rt: rt, secrets: secrets, mac: mac} do
+      keeper = keeper(rt)
+      {:ok, _} = Runtime.call(rt, keeper, {:take, secrets, "webhook"})
+
+      assert {:ok, true} = Runtime.call(rt, keeper, {:verify, "payload", %Glebe.Bytes{data: mac}})
+
+      assert {:ok, false} =
+               Runtime.call(rt, keeper, {:verify, "payloaD", %Glebe.Bytes{data: mac}})
+
+      short = binary_part(mac, 0, 16)
+
+      assert {:ok, false} =
+               Runtime.call(rt, keeper, {:verify, "payload", %Glebe.Bytes{data: short}})
+
+      assert {:ok, false} = Runtime.call(rt, keeper, {:verify, "payload", ""})
+
+      assert {:ok, {"type", message}} = Runtime.call(rt, keeper, {:sign, "payload"})
+      assert message =~ "doesn't allow making them"
+      refute message =~ @value
+      refute process_dump(keeper.pid) =~ @value
+    end
+
+    test "makes a MAC only when its record allows signing", %{rt: rt, secrets: secrets, mac: mac} do
+      keeper = keeper(rt)
+      {:ok, _} = Runtime.call(rt, keeper, {:take, secrets, "signer"})
+
+      assert {:ok, %Glebe.Bytes{data: ^mac}} = Runtime.call(rt, keeper, {:sign, "payload"})
+      assert {:ok, true} = Runtime.call(rt, keeper, {:verify, "payload", %Glebe.Bytes{data: mac}})
+    end
+
+    test "is refused for a secret whose record allows neither", %{rt: rt, secrets: secrets} do
+      keeper = keeper(rt)
+      {:ok, _} = Runtime.call(rt, keeper, {:take, secrets, "api"})
+
+      for message <- [{:verify, "payload", ""}, {:sign, "payload"}] do
+        assert {:ok, {"type", text}} = Runtime.call(rt, keeper, message)
+        assert text =~ "the secret api's record doesn't allow it as an HMAC key"
+        refute text =~ @value
+      end
+    end
+
+    test "costs the same fuel whatever the secret's length", %{rt: rt} do
+      {:ok, secrets} =
+        Secrets.start(rt,
+          secrets: %{
+            "short" => %{"value" => "k", "origins" => [], "hmac" => "verify"},
+            "long" => %{"value" => String.duplicate("k", 60), "origins" => [], "hmac" => "verify"}
+          }
+        )
+
+      source = ~s|fn main(key) { return Bytes.hmac_verify(:sha256, key, "payload", "") }|
+
+      spent =
+        for name <- ["short", "long"] do
+          {:ok, secret} = Runtime.call(rt, secrets, {:get, name})
+          {:ok, false, fuel} = Glebe.TestRun.fuel(source, "main", [secret])
+          fuel
+        end
+
+      assert [same, same] = spent
+    end
+
+    test "checks a MAC with a plain key too", %{rt: rt, mac: mac} do
+      keeper = keeper(rt)
+      {:ok, _} = Runtime.call(rt, keeper, {:take_value, @value})
+      assert {:ok, true} = Runtime.call(rt, keeper, {:verify, "payload", %Glebe.Bytes{data: mac}})
+    end
+
+    test "is checked when the secrets actor starts", %{rt: rt} do
+      assert {:error, %{"kind" => "type", "message" => message}} =
+               Secrets.start(rt,
+                 secrets: %{"w" => %{"value" => @value, "origins" => [], "hmac" => "both"}}
+               )
+
+      assert message == ~s(the secret w's "hmac" is "verify" or "sign")
     end
   end
 

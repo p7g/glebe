@@ -171,6 +171,14 @@ defmodule Glebe.BytesTest do
       assert run(~s|return Bytes.hmac(:sha512, "key", "msg")|) ==
                {:ok, bytes(:crypto.mac(:hmac, :sha512, "key", "msg"))}
 
+      mac = :crypto.mac(:hmac, :sha, "key", "msg")
+
+      assert run(~s|return Bytes.hmac_verify(:sha1, "key", "msg", a0)|, [bytes(mac)]) ==
+               {:ok, true}
+
+      assert run(~s|return Bytes.hmac_verify(:sha1, "kez", "msg", a0)|, [bytes(mac)]) ==
+               {:ok, false}
+
       assert {:error, %{"kind" => "type"}} = run(~s|return Bytes.hash(:md5, "abc")|)
       assert {:error, %{"kind" => "type"}} = run(~s|return Bytes.hash("sha256", "abc")|)
     end

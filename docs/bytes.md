@@ -66,9 +66,36 @@ string's UTF-8 bytes.
 | `Bytes.from_base64url(text)` | the bytes the URL-safe base64 `text` spells, padded or not. |
 | `Bytes.hash(alg, b)` | the digest of `b` as bytes. `alg` is `:sha1`, `:sha256` or `:sha512`. |
 | `Bytes.hmac(alg, key, b)` | the HMAC of `b` under `key` as bytes, with `alg` as for `hash`. |
+| `Bytes.hmac_verify(alg, key, b, mac)` | whether `mac` is the HMAC of `b` under `key`, compared in constant time. |
 
 The decoding functions raise `bad_value` for text that isn't in their
 encoding. The encoding and hashing functions take bytes or a string.
+
+`key` may also be a secret (see `Glebe.Secrets`), whose value guest code
+can't read, when the host allowed that use when adding it:
+
+- A secret added with `"hmac": "verify"` works only in
+  `Bytes.hmac_verify`, which returns true or false and never a MAC. Give
+  a webhook's signing secret this use.
+- A secret added with `"hmac": "sign"` also works in `Bytes.hmac`. The MAC
+  it returns can stand in for the secret wherever a server accepts that
+  MAC, so allow it only for a key that exists to sign requests.
+- Any other secret raises `type` in both.
+
+A secret's value is its UTF-8 bytes. A check of a webhook's signature
+sent as hexadecimal looks like this:
+
+```js
+// The header reads "sha256=" and the MAC in hexadecimal.
+let signature = Http.header(headers, "x-hub-signature-256")
+let mac = Bytes.from_hex(String.replace(signature, "sha256=", ""))
+if !Bytes.hmac_verify(:sha256, this.webhook_secret, body, mac) {
+  raise {"kind": "forbidden", "message": "the signature doesn't match"}
+}
+```
+
+A secret counts as one block of the hash (64 bytes, or 128 for
+`:sha512`) in the fuel charged, whatever its length.
 
 A WebSocket client's handshake, for example, checks the server's
 `Sec-WebSocket-Accept` header like this:
