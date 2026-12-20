@@ -55,12 +55,12 @@ defmodule Glebe.Eval do
         # moves on.
         Enum.each(module.refs, &Glebe.Actor.turn_code/1)
 
-        entry = elem(module.entries, Map.fetch!(module.functions, @entry))
+        index = Map.fetch!(module.functions, @entry)
         depth = Process.get(@depth, 0)
         Process.put(@depth, depth + 1)
 
         try do
-          Code.invoke(entry, values, {:tup, {}, 0})
+          Code.invoke(module, index, values)
         after
           Process.put(@depth, depth)
         end

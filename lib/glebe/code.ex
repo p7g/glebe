@@ -271,8 +271,8 @@ defmodule Glebe.Code do
   # give one. The module that finds the integer taken is stored under
   # `{Glebe.Code, hash}` instead, and found there after the integer's
   # entry turns out to hold another hash.
-  defp store(key, %Module{hash: hash, entries: entries} = module) do
-    calls = entries |> Tuple.to_list() |> Enum.map(& &1.body) |> List.to_tuple()
+  defp store(key, %Module{hash: hash} = module) do
+    calls = entry_bodies(module)
 
     if key != nil and :persistent_term.get(key, nil) == nil do
       :persistent_term.put(key, {hash, module, calls})
@@ -346,42 +346,53 @@ defmodule Glebe.Code do
   @doc "As `call/3`, given `key(hash)` as `key`, which saves working it out."
   def call(key, hash, index, args) do
     case :persistent_term.get(key, nil) do
-      {^hash, _, bodies} -> run(elem(bodies, index), args, {:tup, {}, 0})
-      _ -> run(body(hash, index), args, {:tup, {}, 0})
+      {^hash, _, bodies} -> run(elem(bodies, index), args, {:tup, {}, 0}, bodies)
+      _ -> run(hash, index, args, {:tup, {}, 0})
     end
   end
 
-  @doc "Returns the `body` of entry `index` of the module `hash`."
-  def body(hash, index), do: elem(fetch(hash).entries, index).body
+  @doc "Returns the tuple of the entry bodies of the module `hash`."
+  def bodies(hash) do
+    case lookup(hash) do
+      {_, _, bodies} -> bodies
+      nil -> collected(hash)
+    end
+  end
 
   @regs Glebe.Compile.Shape.regs()
 
   @doc """
   Calls the entry body `body` with the fuel count `f`, the argument list
-  `args` and `captures`, and returns `[value | f]`, the result and the
-  fuel count after it (see `Glebe.Code.Entry`).
+  `args`, `captures`, and `bodies`, the entry bodies of its module. Returns
+  `[value | f]`, the result and the fuel count after it (see
+  `Glebe.Code.Entry`).
   """
-  def enter(body, f, args, captures)
+  def enter(body, f, args, captures, bodies)
 
   for n <- 0..@regs do
     args = Macro.generate_arguments(n, __MODULE__)
     unused = List.duplicate(nil, @regs - n)
 
-    def enter(body, f, unquote(args), captures),
-      do: body.(nil, f, unquote_splicing(args), unquote_splicing(unused), nil, captures)
+    def enter(body, f, unquote(args), captures, bodies),
+      do: body.(nil, f, unquote_splicing(args), unquote_splicing(unused), nil, captures, bodies)
   end
 
-  def enter(body, f, args, captures) do
+  def enter(body, f, args, captures, bodies) do
     {first, rest} = Enum.split(args, @regs)
-    apply(body, [nil, f | first] ++ [rest, captures])
+    apply(body, [nil, f | first] ++ [rest, captures, bodies])
   end
 
-  # Calls `body` as `enter/4` does, with the fuel count in the process
+  # Calls `body` as `enter/5` does, with the fuel count in the process
   # dictionary before and after, and returns the result.
-  defp run(body, args, captures) do
-    [value | f] = enter(body, :in_dict, args, captures)
+  defp run(body, args, captures, bodies) when is_function(body) do
+    [value | f] = enter(body, :in_dict, args, captures, bodies)
     if is_integer(f), do: :erlang.put(@left, f)
     value
+  end
+
+  defp run(hash, index, args, captures) do
+    bodies = bodies(hash)
+    run(elem(bodies, index), args, captures, bodies)
   end
 
   @doc """
@@ -395,7 +406,7 @@ defmodule Glebe.Code do
       raise_error(:type, "the function takes #{entry.arity} arguments, not #{length(args)}")
     end
 
-    run(entry.body, args, captures)
+    run(hash, index, args, captures)
   end
 
   def apply_value({:builtin, module, name}, args) do
@@ -422,9 +433,10 @@ defmodule Glebe.Code do
   """
   def callable({:fn, hash, index, captures} = f, arity) do
     entry = elem(fetch(hash).entries, index)
+    bodies = bodies(hash)
 
     if entry.arity == arity,
-      do: fn args -> invoke(entry, args, captures) end,
+      do: fn args -> run(elem(bodies, index), args, captures, bodies) end,
       else: fn args -> apply_value(f, args) end
   end
 
@@ -440,8 +452,15 @@ defmodule Glebe.Code do
   def callable(f, _arity), do: fn args -> apply_value(f, args) end
 
   @doc """
-  Runs `entry` with `args` and a lambda's `captures`, a tuple value, and
-  returns its result, or nil when its body ends without `return`.
+  Runs entry `index` of `module`, which needn't be registered, with
+  `args`, and returns its result, or nil when its body ends without
+  `return`.
   """
-  def invoke(%Entry{body: body}, args, captures), do: run(body, args, captures)
+  def invoke(%Module{} = module, index, args) do
+    bodies = entry_bodies(module)
+    run(elem(bodies, index), args, {:tup, {}, 0}, bodies)
+  end
+
+  defp entry_bodies(%Module{entries: entries}),
+    do: entries |> Tuple.to_list() |> Enum.map(& &1.body) |> List.to_tuple()
 end

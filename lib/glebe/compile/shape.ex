@@ -5,7 +5,9 @@ defmodule Glebe.Compile.Shape do
   # place.
   #
   # Every closure takes the same arguments: a value, the fuel count `f`,
-  # the locals, and `k`. The value is what the closure before it worked
+  # the locals, `k`, and the entry bodies of its module (see
+  # `Glebe.Code.Entry`), a tuple, so a call of a function in the same
+  # module finds it there. The value is what the closure before it worked
   # out, for a closure that takes one, and anything at all for a closure
   # that doesn't. The locals are `@regs` values and one tuple holding the
   # locals that didn't get an argument of their own. `Glebe.Compile`
@@ -38,6 +40,7 @@ defmodule Glebe.Compile.Shape do
   defp locals, do: regs_ast() ++ [over()]
   defp fuel, do: Macro.var(:f, nil)
   defp rest, do: Macro.var(:k, nil)
+  defp own, do: {:glebe_m, [generated: true], nil}
 
   defp value, do: {:glebe_v, [generated: true], nil}
 
@@ -49,7 +52,8 @@ defmodule Glebe.Compile.Shape do
       fn unquote(arg) = unquote(value()),
          unquote(fuel()),
          unquote_splicing(locals()),
-         unquote(rest()) ->
+         unquote(rest()),
+         unquote(own()) ->
         _ = unquote(value())
         _ = unquote(fuel())
         _ = unquote(rest())
@@ -74,36 +78,65 @@ defmodule Glebe.Compile.Shape do
   """
   defmacro go(next, f) do
     quote do
-      unquote(next).(unquote(value()), unquote(f), unquote_splicing(locals()), unquote(rest()))
+      unquote(next).(
+        unquote(value()),
+        unquote(f),
+        unquote_splicing(locals()),
+        unquote(rest()),
+        unquote(own())
+      )
     end
   end
 
   @doc "As `go/2`, passing `k` in place of the closure's own."
   defmacro go(next, f, k) do
     quote do
-      unquote(next).(unquote(value()), unquote(f), unquote_splicing(locals()), unquote(k))
+      unquote(next).(
+        unquote(value()),
+        unquote(f),
+        unquote_splicing(locals()),
+        unquote(k),
+        unquote(own())
+      )
     end
   end
 
   @doc "As `go/3`, passing `arg` as the value argument."
   defmacro go(next, f, k, arg) do
     quote do
-      unquote(next).(unquote(arg), unquote(f), unquote_splicing(locals()), unquote(k))
+      unquote(next).(
+        unquote(arg),
+        unquote(f),
+        unquote_splicing(locals()),
+        unquote(k),
+        unquote(own())
+      )
     end
   end
 
   @doc """
   Expands to a call of `body`, the first closure of an entry (see
   `Glebe.Code.Entry`), with the fuel count `f`, the argument values
-  `args`, a list of at most `regs/0` expressions, and `captures`.
+  `args`, a list of at most `regs/0` expressions, `captures`, and
+  `bodies`, the entry bodies of the entry's module.
   """
-  defmacro enter(body, f, args, captures) when is_list(args) do
+  defmacro enter(body, f, args, captures, bodies) when is_list(args) do
     unused = List.duplicate(nil, @regs - length(args))
 
     quote do
-      unquote(body).(nil, unquote(f), unquote_splicing(args ++ unused), nil, unquote(captures))
+      unquote(body).(
+        nil,
+        unquote(f),
+        unquote_splicing(args ++ unused),
+        nil,
+        unquote(captures),
+        unquote(bodies)
+      )
     end
   end
+
+  @doc "Expands to the entry bodies of the module the closure belongs to."
+  defmacro bodies, do: own()
 
   @doc """
   As `go/2`, passing `over` as the tuple of the locals that have no
@@ -116,7 +149,8 @@ defmodule Glebe.Compile.Shape do
         unquote(f),
         unquote_splicing(regs_ast()),
         unquote(over),
-        unquote(rest())
+        unquote(rest()),
+        unquote(own())
       )
     end
   end
@@ -133,7 +167,7 @@ defmodule Glebe.Compile.Shape do
   locals and `k` are passed after them.
   """
   defmacro hand({name, meta, args}, f, k) do
-    {name, meta, args ++ [f | locals()] ++ [k]}
+    {name, meta, args ++ [f | locals()] ++ [k, own()]}
   end
 
   @doc """
@@ -142,7 +176,7 @@ defmodule Glebe.Compile.Shape do
   """
   defmacro defst({name, meta, args}, do: body) do
     quote generated: true do
-      defp unquote({name, meta, args ++ [fuel() | locals()] ++ [rest()]}) do
+      defp unquote({name, meta, args ++ [fuel() | locals()] ++ [rest(), own()]}) do
         _ = unquote(fuel())
         _ = unquote(rest())
         unquote(body)
@@ -300,7 +334,8 @@ defmodule Glebe.Compile.Shape do
             unquote(a),
             unquote(fuel()),
             unquote_splicing(locals()),
-            [unquote(a) | unquote(k)]
+            [unquote(a) | unquote(k)],
+            unquote(own())
           )
         end
       )

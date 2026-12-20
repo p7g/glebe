@@ -125,13 +125,21 @@ defmodule Glebe.Compile do
     end
   end
 
-  # Expands to the `body` closure of entry `index` of the module `hash`,
-  # found as `Code.call/4` finds it.
-  defmacrop entry_body(key, hash, index) do
-    quote do
-      case :persistent_term.get(unquote(key), nil) do
-        {found, _, bodies} when found == unquote(hash) -> elem(bodies, unquote(index))
-        _ -> Code.body(unquote(hash), unquote(index))
+  # Expands to the entry bodies of the module a call's callee is in.
+  # `key` is `:own` for the module the closure belongs to. For any other
+  # module it is `Code.key(hash)`, and the bodies are found as
+  # `Code.call/4` finds them.
+  defmacrop callee_bodies(key, hash) do
+    quote generated: true do
+      case unquote(key) do
+        :own ->
+          bodies()
+
+        key ->
+          case :persistent_term.get(key, nil) do
+            {found, _, bodies} when found == unquote(hash) -> bodies
+            _ -> Code.bodies(unquote(hash))
+          end
       end
     end
   end
@@ -1983,19 +1991,22 @@ defmodule Glebe.Compile do
         case args do
           [] ->
             st do
-              [value | f] = enter(entry_body(key, hash, index), f, [], @none)
+              m = callee_bodies(key, hash)
+              [value | f] = enter(elem(m, index), f, [], @none, m)
               go(to, f, k, value)
             end
 
           [x] ->
             unary operand(x, ctx), ctx do
-              [value | f] = enter(entry_body(key, hash, index), f, [a], @none)
+              m = callee_bodies(key, hash)
+              [value | f] = enter(elem(m, index), f, [a], @none, m)
               go(to, f, k, value)
             end
 
           [x, y] ->
             binary operand(x, ctx), operand(y, ctx), ctx do
-              [value | f] = enter(entry_body(key, hash, index), f, [a, b], @none)
+              m = callee_bodies(key, hash)
+              [value | f] = enter(elem(m, index), f, [a, b], @none, m)
               go(to, f, k, value)
             end
         end
@@ -2003,7 +2014,8 @@ defmodule Glebe.Compile do
       {:entry, key, hash, index} ->
         call =
           st values do
-            [value | f] = Code.enter(entry_body(key, hash, index), f, values, @none)
+            m = callee_bodies(key, hash)
+            [value | f] = Code.enter(elem(m, index), f, values, @none, m)
             go(to, f, k, value)
           end
 
@@ -2040,17 +2052,18 @@ defmodule Glebe.Compile do
   end
 
   # Returns `{:entry, key, hash, index}` for a function or helper, with
-  # `key` as `Code.key/1` returns it, `{:known, fun}` for a built-in, with
-  # a function from the argument values to the result, or `:value` for a
-  # callee that is an expression.
+  # `key` as `callee_bodies/2` takes it, `{:known, fun}` for a built-in,
+  # with a function from the argument values to the result, or `:value`
+  # for a callee that is an expression.
   defp callee({:fn_ref, _, path, name}, ctx) do
     layout = ctx.layouts[path]
     hash = layout.module.hash
-    {:entry, Code.key(hash), hash, layout.functions[name]}
+    key = if hash == ctx.hash, do: :own, else: Code.key(hash)
+    {:entry, key, hash, layout.functions[name]}
   end
 
   defp callee({:helper, _, name}, ctx),
-    do: {:entry, Code.key(ctx.hash), ctx.hash, ctx.actor.helpers[name]}
+    do: {:entry, :own, ctx.hash, ctx.actor.helpers[name]}
 
   defp callee({:builtin, _, module, name}, _ctx),
     do: {:known, fn args -> Glebe.Builtins.Impl.call(module, name, args) end}
