@@ -29,6 +29,81 @@ defmodule Glebe.ValueTest do
     assert :binary.referenced_byte_size(kept) == byte_size(whole)
   end
 
+  describe "a list of numbers, symbols, booleans and nil" do
+    @plain [1, 2.5, Ops.symbol("a"), Ops.symbol("a_longer_symbol"), true, false, nil, 10 ** 30]
+
+    test "packs as the heap keeps it, short or long, and counts each element" do
+      short = Heap.new_list(@plain)
+      assert {{{:obj, 0}, {{:items, items}}}, count} = Value.pack(short, Value.max_message())
+      assert Tuple.to_list(items) == @plain
+      assert count == 1 + length(@plain)
+
+      many = List.flatten(List.duplicate(@plain, 10))
+      long = Heap.new_list(many)
+      assert {{{:obj, 0}, {{:array, _}}}, count} = Value.pack(long, Value.max_message())
+      assert count == 1 + length(many)
+    end
+
+    test "arrives with the same elements, and the copy is its own" do
+      for items <- [[], @plain, List.flatten(List.duplicate(@plain, 10))] do
+        {:obj, id} = list = Heap.new_list(items)
+        # Leave elements pushed and popped since the list was built.
+        Heap.list_push(id, 7)
+        Heap.list_push(id, 8)
+        Heap.list_pop(id)
+        {:obj, copy_id} = copy(list)
+
+        assert Heap.list_items(copy_id) == items ++ [7]
+        Heap.list_set(copy_id, 0, :changed)
+        Heap.list_push(copy_id, 9)
+        assert Heap.list_items(id) == items ++ [7]
+      end
+    end
+
+    test "counts the memory that building it counts" do
+      counters = fn -> {Heap.allocated(), Heap.stored()} end
+
+      for items <- [@plain, List.flatten(List.duplicate(@plain, 10))] do
+        {allocated, stored} = counters.()
+        list = Heap.new_list(items)
+        {built_allocated, built_stored} = counters.()
+        {packed, _count} = Value.pack(list, Value.max_message())
+        Value.unpack(packed)
+        {unpacked_allocated, unpacked_stored} = counters.()
+
+        assert {unpacked_allocated - built_allocated, unpacked_stored - built_stored} ==
+                 {built_allocated - allocated, built_stored - stored}
+      end
+    end
+
+    test "is erased by a rollback of the turn that unpacked it" do
+      {packed, _count} = Value.pack(Heap.new_list(@plain), Value.max_message())
+      before = Heap.ids()
+      checkpoint = Heap.begin()
+      Value.unpack(packed)
+      Heap.rollback(checkpoint)
+      assert Heap.ids() == before
+    end
+  end
+
+  test "a list that holds anything else packs element by element" do
+    others = [
+      "s",
+      {:bytes, "b"},
+      Ops.tuple([1]),
+      Heap.new_list([]),
+      {:ref, self(), []},
+      {:range, 1, 3, true}
+    ]
+
+    for other <- others, items <- [[1, other], List.duplicate(1, 40) ++ [other]] do
+      list = Heap.new_list(items)
+      {{_root, objects}, _count} = Value.pack(list, Value.max_message())
+      assert {:list, packed} = elem(objects, 0)
+      assert length(packed) == length(items)
+    end
+  end
+
   test "values without lists, maps or boxes pack to themselves" do
     ref = {:ref, self(), []}
     tuple = Ops.tuple([1, Ops.symbol("a"), "s", ref, {:range, 1, 3, true}, nil])

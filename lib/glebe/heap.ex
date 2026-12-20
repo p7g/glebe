@@ -735,6 +735,69 @@ defmodule Glebe.Heap do
     id
   end
 
+  @doc """
+  Returns `{stored, n}` when the list `id` holds only numbers, symbols,
+  booleans and nil, and nil otherwise. `stored` is the list's `n`
+  elements in the form the heap keeps them in, for `fill_stored/2` to
+  store as they are in another process. Such elements hold no object,
+  no code and no binary that `Glebe.Value.pack/3` would copy, so nothing
+  in them needs rewriting on the way.
+  """
+  def list_stored(id) do
+    case :erlang.get(id) do
+      {:list, items, _} ->
+        n = tuple_size(items)
+        if plain_items?(items, n), do: {{:items, items}, n}
+
+      {:list, _, _, _, _} ->
+        {:list, array, [], size, _} = settled(id)
+        if plain_array?(array), do: {{:array, array}, size}
+    end
+  end
+
+  # A value that is the same term in every process and has no size (see
+  # `Glebe.Ops.size/1`).
+  defguardp is_plain(value)
+            when is_number(value) or is_atom(value) or
+                   (is_tuple(value) and tuple_size(value) == 3 and elem(value, 0) == :sym)
+
+  defp plain_items?(_items, 0), do: true
+
+  defp plain_items?(items, i) when is_plain(:erlang.element(i, items)),
+    do: plain_items?(items, i - 1)
+
+  defp plain_items?(_items, _i), do: false
+
+  defp plain_array?(array) do
+    :array.foldl(
+      fn
+        _i, value, true when is_plain(value) -> true
+        _i, _value, _ -> throw(:not_plain)
+      end,
+      true,
+      array
+    )
+  catch
+    :not_plain -> false
+  end
+
+  @doc """
+  Makes the reserved id `id` a list holding the elements `stored`, which
+  `list_stored/1` returned, and counts them as `fill_list/2` does.
+  """
+  def fill_stored(id, {:items, items}) do
+    :erlang.put(id, {:list, items, :erlang.get(@stamp)})
+    bump(@allocated, 1 + tuple_size(items))
+    :ok
+  end
+
+  def fill_stored(id, {:array, array}) do
+    n = :array.size(array)
+    :erlang.put(id, {:list, array, [], n, :erlang.get(@stamp)})
+    bump(@allocated, 1 + n)
+    :ok
+  end
+
   @doc "Makes the reserved id `id` a list holding `items`, as `new_list/1` does."
   def fill_list(id, items) do
     n = length(items)

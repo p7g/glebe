@@ -177,7 +177,9 @@ defmodule Glebe.Value do
 
   `packed` is `{root, objects}`. `objects` is an Elixir tuple holding each
   list, map and box reachable from `value` once, as `{:list, items}`,
-  `{:map, pairs}` in insertion order, or `{:box, value}`. In `root` and in
+  `{:map, pairs}` in insertion order, or `{:box, value}`. A list that
+  holds only numbers, symbols, booleans and nil is `{:items, tuple}` or
+  `{:array, array}` instead, its elements as `Glebe.Heap` keeps them. In `root` and in
   `objects`, each `{:obj, id}` becomes `{:obj, i}`, with `i` the object's
   position in `objects`, so objects shared within the value, and cycles,
   stay shared. A string or bytes value that is a view of a larger binary
@@ -289,9 +291,20 @@ defmodule Glebe.Value do
   defp object(id, state) do
     case Heap.kind(id) do
       :list ->
-        items = Heap.list_items(id)
-        {items, state} = walk_all(items, count(state, length(items)))
-        {{:list, items}, state}
+        # A list of numbers, symbols, booleans and nil goes as the heap
+        # keeps it. Turning it into an Elixir list here and back into a
+        # tuple or an array in `unpack/1` would build the same elements
+        # twice more. It counts and charges as its elements one by one
+        # would.
+        case Heap.list_stored(id) do
+          {stored, n} ->
+            {stored, count(state, n)}
+
+          nil ->
+            items = Heap.list_items(id)
+            {items, state} = walk_all(items, count(state, length(items)))
+            {{:list, items}, state}
+        end
 
       :map ->
         pairs = Heap.map_entries(id)
@@ -383,6 +396,11 @@ defmodule Glebe.Value do
 
   defp fill([{:list, items} | rest], id, base) do
     Heap.fill_list(id, relink_all(items, base))
+    fill(rest, id + 1, base)
+  end
+
+  defp fill([{kind, _} = stored | rest], id, base) when kind in [:items, :array] do
+    Heap.fill_stored(id, stored)
     fill(rest, id + 1, base)
   end
 
