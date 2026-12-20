@@ -194,6 +194,36 @@ defmodule Glebe.Builtins.Bytes do
     {:bytes, :crypto.mac(:hmac, alg, key, data)}
   end
 
+  # Returns whether `signature` is `alg`'s signature of `message` under
+  # `key`. A key that doesn't hold a public key of `alg` raises
+  # `bad_value`; a signature that isn't one, or isn't this key's, is just
+  # false.
+  def call("verify", [alg, key, message, signature]) do
+    alg = signature_algorithm!(alg)
+    key = public_key!(alg, key)
+    message = part!(message, "Bytes.verify")
+    signature = part!(signature, "Bytes.verify")
+    Cost.charge("Bytes.verify #{alg}", 1)
+    Cost.charge("Bytes.hash", byte_size(message))
+    verified(alg, key, message, signature)
+  end
+
+  # :crypto answers false for a signature it can't read, and raises for
+  # a key it can't use, which `public_key!/2` has already checked. Catch
+  # a raise anyway, since a signature that isn't a signature mustn't
+  # fail the turn.
+  defp verified(:ecdsa_p256, point, message, signature) do
+    :crypto.verify(:ecdsa, :sha256, message, signature, [point, :secp256r1])
+  catch
+    :error, _ -> false
+  end
+
+  defp verified(:ed25519, point, message, signature) do
+    :crypto.verify(:eddsa, :none, message, signature, [point, :ed25519])
+  catch
+    :error, _ -> false
+  end
+
   @doc """
   Returns whether `data` is UTF-8 text, as `String.valid?/1` does: no
   surrogates, no overlong forms, nothing past U+10FFFF.
@@ -253,6 +283,130 @@ defmodule Glebe.Builtins.Bytes do
   end
 
   defp algorithm!(alg, fun), do: type_error(fun, "the algorithm :sha1, :sha256 or :sha512", alg)
+
+  @signature_algorithms %{"ecdsa_p256" => :ecdsa_p256, "ed25519" => :ed25519}
+
+  defp signature_algorithm!({:sym, name} = alg) do
+    case Map.fetch(@signature_algorithms, name) do
+      {:ok, alg} -> alg
+      :error -> type_error("Bytes.verify", "the algorithm :ecdsa_p256 or :ed25519", alg)
+    end
+  end
+
+  defp signature_algorithm!(alg),
+    do: type_error("Bytes.verify", "the algorithm :ecdsa_p256 or :ed25519", alg)
+
+  # The DER header of a SubjectPublicKeyInfo holding a P-256 point or an
+  # Ed25519 key, which is all that precedes the key itself.
+  @p256_spki Base.decode16!("3059301306072A8648CE3D020106082A8648CE3D030107034200")
+  @ed25519_spki Base.decode16!("302A300506032B6570032100")
+
+  # P-256's field prime and the constant of its curve, y^2 = x^3 - 3x + b.
+  @p256_p 0xFFFFFFFF00000001000000000000000000000000FFFFFFFFFFFFFFFFFFFFFFFF
+  @p256_b 0x5AC635D8AA3A93E7B3EBBD55769886BC651D06B0CC53B0F63BCE3C3E27D2604B
+
+  # COSE's labels (RFC 9053): kty, alg, and the curve, x and y parameters,
+  # with the values of P-256 and Ed25519.
+  @cose_kty 1
+  @cose_alg 3
+  @cose_crv -1
+  @cose_x -2
+  @cose_y -3
+
+  # Returns the public key in the form `:crypto` takes: for P-256 the
+  # uncompressed point, for Ed25519 the 32 bytes. `key` is that already,
+  # a SubjectPublicKeyInfo (what a browser's `getPublicKey()` gives), or
+  # a COSE key as a map with integer keys. Raises `bad_value` for anything
+  # else, and for a P-256 point that isn't on the curve.
+  defp public_key!(alg, key) do
+    case key do
+      {:bytes, data} -> raw_key(alg, data)
+      {:obj, id} -> cose_key(alg, id)
+      _ -> type_error("Bytes.verify", "a key as bytes or a COSE key map", key)
+    end
+  end
+
+  defp raw_key(:ecdsa_p256, <<@p256_spki, point::binary-size(65)>>),
+    do: raw_key(:ecdsa_p256, point)
+
+  defp raw_key(:ed25519, <<@ed25519_spki, point::binary-size(32)>>), do: point
+
+  defp raw_key(:ecdsa_p256, <<4, x::unsigned-size(256), y::unsigned-size(256)>> = point) do
+    if on_p256?(x, y),
+      do: point,
+      else: raise_error(:bad_value, "Bytes.verify takes a key whose point is on the curve P-256")
+  end
+
+  defp raw_key(:ed25519, point) when byte_size(point) == 32, do: point
+
+  defp raw_key(:ecdsa_p256, _),
+    do:
+      raise_error(
+        :bad_value,
+        "Bytes.verify takes a P-256 key as 65 bytes, 04 and the point's x and y, or as SubjectPublicKeyInfo"
+      )
+
+  defp raw_key(:ed25519, _),
+    do:
+      raise_error(
+        :bad_value,
+        "Bytes.verify takes an Ed25519 key as 32 bytes or as SubjectPublicKeyInfo"
+      )
+
+  defp on_p256?(x, y) when x < @p256_p and y < @p256_p,
+    do: rem(y * y - (x * x * x - 3 * x + @p256_b), @p256_p) == 0
+
+  defp on_p256?(_x, _y), do: false
+
+  # Reads a COSE key from the map `id`, whose `alg` entry, when present,
+  # must be the one asked for.
+  defp cose_key(alg, id) do
+    heap = Turn.heap()
+
+    if Heap.kind(heap, id) != :map,
+      do: type_error("Bytes.verify", "a key as bytes or a COSE key map", {:obj, id})
+
+    field = fn label ->
+      case Heap.map_fetch(heap, id, label) do
+        {:ok, value} -> value
+        :error -> nil
+      end
+    end
+
+    {kty, crv, cose_alg} =
+      case alg do
+        :ecdsa_p256 -> {2, 1, -7}
+        :ed25519 -> {1, 6, -8}
+      end
+
+    ok =
+      field.(@cose_kty) == kty and field.(@cose_crv) == crv and
+        field.(@cose_alg) in [nil, cose_alg]
+
+    unless ok do
+      raise_error(
+        :bad_value,
+        "Bytes.verify takes a COSE key with kty #{kty}, crv #{crv} and alg #{cose_alg} for #{alg}"
+      )
+    end
+
+    case alg do
+      :ecdsa_p256 ->
+        with {:bytes, <<_::binary-size(32)>> = x} <- field.(@cose_x),
+             {:bytes, <<_::binary-size(32)>> = y} <- field.(@cose_y) do
+          raw_key(:ecdsa_p256, <<4, x::binary, y::binary>>)
+        else
+          _ ->
+            raise_error(:bad_value, "Bytes.verify takes a COSE key with x and y as 32 bytes each")
+        end
+
+      :ed25519 ->
+        case field.(@cose_x) do
+          {:bytes, <<_::binary-size(32)>> = x} -> x
+          _ -> raise_error(:bad_value, "Bytes.verify takes a COSE key with x as 32 bytes")
+        end
+    end
+  end
 
   # Returns the binary of a bytes value or a string.
   defp part!({:bytes, data}, _name), do: data

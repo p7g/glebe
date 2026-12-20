@@ -66,6 +66,7 @@ string's UTF-8 bytes.
 | `Bytes.from_base64url(text)` | the bytes the URL-safe base64 `text` spells, padded or not. |
 | `Bytes.hash(alg, b)` | the digest of `b` as bytes. `alg` is `:sha1`, `:sha256` or `:sha512`. |
 | `Bytes.hmac(alg, key, b)` | the HMAC of `b` under `key` as bytes, with `alg` as for `hash`. |
+| `Bytes.verify(alg, key, message, signature)` | whether `signature` is `alg`'s signature of `message` under the public key `key`. `alg` is `:ecdsa_p256` (ECDSA on P-256 with SHA-256) or `:ed25519`. See "Signatures". |
 
 The decoding functions raise `bad_value` for text that isn't in their
 encoding. The encoding and hashing functions take bytes or a string.
@@ -82,6 +83,53 @@ let expected = Bytes.to_base64(Bytes.hash(:sha1, key + guid))
 `Bytes.uint` take the same time whatever the size: they don't copy. A
 slice shares the bytes of the value it was cut from, so it costs no
 memory of its own while the larger value is alive.
+
+## Signatures
+
+`Bytes.verify(alg, key, message, signature)` checks a signature with a
+public key, for the passkeys (WebAuthn) and signed messages a host
+receives. It returns `true` or `false`, and raises only for a key or an
+argument of the wrong kind:
+
+- A `signature` that isn't a signature, whatever its length or content,
+  gives `false`: a wrong length, DER that doesn't parse, or the right
+  form made for another message or key.
+- A `key` that isn't a public key of `alg` raises `bad_value`, including
+  a P-256 point that isn't on the curve. An argument of the wrong type
+  (a number for a key, an unknown `alg`) raises `type`.
+- `message` and `signature` are bytes or strings.
+
+`:ecdsa_p256` takes the signature as DER, `SEQUENCE { r, s }`, which is
+how WebAuthn writes it, and hashes `message` with SHA-256. It accepts
+both signatures `(r, s)` and `(r, n - s)` for one message, since
+WebAuthn doesn't ask for the low `s`. `:ed25519` takes the 64 bytes of
+RFC 8032 and hashes nothing first (it is the "pure" Ed25519).
+
+A `key` is one of:
+
+| `alg` | Bytes | COSE key (a map) |
+| --- | --- | --- |
+| `:ecdsa_p256` | the 65-byte point `04 \|\| x \|\| y`, or the 91-byte `SubjectPublicKeyInfo` DER a browser's `getPublicKey()` returns | `{1: 2, 3: -7, -1: 1, -2: x, -3: y}` |
+| `:ed25519` | the 32 bytes, or the 44-byte `SubjectPublicKeyInfo` | `{1: 1, 3: -8, -1: 6, -2: x}` |
+
+A COSE key is the map a WebAuthn credential's public key decodes to
+(RFC 9053), with integer keys and bytes values: `1` is the key type,
+`3` the algorithm, `-1` the curve, and `-2` and `-3` the coordinates, 32
+bytes each. Entries `1` and `-1` must match `alg`, and `3` must either
+match or be missing; other entries are ignored. The host takes the
+decoded map rather than CBOR bytes, so no CBOR decoder is built in. A
+guest that checks a passkey registration decodes CBOR to read the
+credential's `authData` anyway, and passes the map it finds there.
+
+```js
+// `key` is the decoded COSE key stored when the passkey was registered.
+let signed = authenticator_data + Bytes.hash(:sha256, client_data_json)
+if Bytes.verify(:ecdsa_p256, key, signed, signature) { ... }
+```
+
+A call costs about 3,600 fuel for P-256 and 3,350 for Ed25519, plus 0.1
+per byte of `message`, so one turn's default budget covers some 280
+verifications.
 
 ## The URL module
 
