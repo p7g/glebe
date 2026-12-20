@@ -2,8 +2,8 @@ defmodule Glebe.Socket.Connection do
   @moduledoc false
   # One open connection of `Glebe.Socket`, as a native actor of its own,
   # so a write that waits on a slow server delays only this connection.
-  # Its declaration below documents the messages it takes and the ones
-  # it sends to its owner.
+  # The library module glebe/socket documents the messages it takes and
+  # the ones it sends to its owner.
   #
   # The process owns the socket in active-once mode. It reads ahead into
   # a buffer until the buffer holds `read_size` bytes, and then stops
@@ -13,38 +13,13 @@ defmodule Glebe.Socket.Connection do
   use Glebe.Native,
     path: "glebe/socket",
     doc: """
-    An open TCP or TLS connection, which `connect` returns. The bytes
-    that arrive go to its owner, the `target` of `connect`, one chunk
-    each time the owner asks with `next`, so a slow owner is never
-    flooded. The owner gets its messages as if it had sent them to
-    itself. A connection ends after `close`, after it delivers
-    `(:socket_closed, ...)`, when a write fails, and when its owner
-    ends; a message to an ended connection raises `stopped`. `write` and
-    `next` must be called, not sent, since they charge the calling turn
-    fuel per byte: `write` for the bytes written, `next` for the bytes
-    delivered since the previous `next`.
+    An open TCP or TLS connection, which `connect` returns. Guest code
+    reaches it through the functions of the library module glebe/socket.
     """,
     handlers: [
-      {"write(data)",
-       """
-       Writes `data`, a string, bytes, or a list of strings and bytes
-       written one after another, and returns nil once the bytes are
-       handed to the operating system. Takes at most the host's maximum
-       at once (16 MiB by default). A list saves joining the parts first.
-       Raises `socket` with reason "closed", "stall" or "too_large".
-       """},
-      {"next()",
-       """
-       Asks for the next bytes, and returns nil at once. They arrive at
-       the owner as `(:socket_data, conn, bytes)`, where `conn` is the
-       connection's reference, with at most "read_size" bytes. Nothing
-       more arrives until the owner asks again. When the server has
-       closed the connection and every byte has been delivered, the ask
-       brings `(:socket_closed, conn, reason)` instead: `reason` is
-       "closed" for an orderly close and "error" for a failed
-       connection.
-       """},
-      {"close()", "Closes the connection and returns nil. Nothing more arrives at the owner."}
+      {"write(data)", "Writes bytes; see `Socket.write`."},
+      {"next()", "Asks for the next bytes; see `Socket.next`."},
+      {"close()", "Closes the connection; see `Socket.close`."}
     ]
 
   alias Glebe.{Actor, Cost, Native, Net, Ref}

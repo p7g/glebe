@@ -36,42 +36,13 @@ defmodule Glebe.Socket do
     path: "glebe/socket",
     doc: """
     Opens TCP connections, optionally over TLS, to the hosts and ports
-    its scope allows. The library module glebe/socket wraps these
-    messages and those of the connections, the native actor Connection.
-
-    Every connection goes only to a host and port within the
-    reference's scope, and only to an address the host's policy allows:
-    by default the public internet, with no loopback or private
-    address. With "tls" true, the server's certificate must lead to a
-    trusted authority and name `host`, as HTTPS checks it.
-
-    A connection that fails raises an error of kind `socket` whose
-    "reason" is "forbidden" (outside the scope or the address policy),
-    "resolve", "connect", "tls", "timeout" or "busy" (too many
-    connections open) for `connect`, and "closed", "stall" (the server
-    stopped reading) or "too_large" for a write. Arguments of the wrong
-    form raise `type`.
+    its scope allows. Guest code reaches it, and the connections it
+    opens (the native actor Connection), through the functions of the
+    library module glebe/socket.
     """,
     handlers: [
-      {"connect(host, port, target, opts)",
-       """
-       Connects to `port` on `host` and returns a reference to the
-       connection, a Connection. The bytes that arrive go to the
-       reference `target`, whose actor owns the connection. `opts` is a
-       map, which may be empty, with any of "tls", true to speak TLS 1.2
-       or 1.3 (false by default); "timeout", the seconds for resolving,
-       connecting and the handshake together (10 by default, at most the
-       host's maximum); and "read_size", the most bytes one
-       `(:socket_data, ...)` message carries (65,536 by default). Must be
-       called, not sent, since its reply is the connection.
-       """},
-      {"scope(host, port)",
-       """
-       Returns a reference to the same actor that connects only to
-       `host`, and only to `port` unless `port` is nil. A scoped
-       reference can only be scoped within its own scope: nothing widens
-       a scope.
-       """}
+      {"connect(host, port, target, opts)", "Opens a connection; see `Socket.connect`."},
+      {"scope(host, port)", "Returns a reference with a narrower scope; see `Socket.scope`."}
     ]
 
   alias Glebe.{Native, Ref, Runtime}
@@ -91,7 +62,7 @@ defmodule Glebe.Socket do
   @read_size 65_536
 
   @doc """
-  Starts a socket native in the runtime `rt`. Returns what
+  Starts a socket native actor in the runtime `rt`. Returns what
   `Glebe.Native.start/3` returns, with a `type` error for an option that
   isn't valid. Its options:
 

@@ -8,26 +8,12 @@ defmodule Glebe.Clock do
   use Glebe.Native,
     path: "glebe/clock",
     doc: """
-    Tells the time and sends messages later. The library module
-    glebe/clock wraps these messages. Messages waiting to be sent are
-    lost if the clock ends.
+    Tells the time and sends messages later. Guest code reaches it
+    through the functions of the library module glebe/clock.
     """,
     handlers: [
-      {"now()",
-       """
-       Returns the seconds since the Unix epoch, as a float with
-       microsecond precision, from the node's system clock.
-       """},
-      {"after(seconds, target, msg, on_error)",
-       """
-       Sends `msg` to the reference `target` once `seconds` have passed,
-       and returns nil at once. The message is sent as if `target` had
-       sent it to itself, so a failure brings `on_error`, with the error
-       appended, back to `target`; with `on_error` nil, it goes to the
-       runtime's `on_error`. `seconds` is a number from 0 to about 49
-       days. Raises `type` for a larger number or a message that isn't a
-       tuple.
-       """}
+      {"now()", "Returns the time; see `Clock.now`."},
+      {"after(seconds, target, msg, on_error)", "Sends a message later; see `Clock.after`."}
     ]
 
   alias Glebe.{Actor, Native, Ref}

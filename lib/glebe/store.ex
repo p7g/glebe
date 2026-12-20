@@ -13,30 +13,15 @@ defmodule Glebe.Store do
     path: "glebe/store",
     doc: """
     Keeps values by string key, and outlives restarts when the host's
-    backend does. The library module glebe/store wraps these messages. A
-    value can be anything a message can hold except a reference, a
-    function, an actor definition or a secret, since those mean nothing
-    once the runtime restarts.
+    backend does. Guest code reaches it through the functions of the
+    library module glebe/store.
     """,
     handlers: [
-      {"get(key)", "Returns the value stored under `key`, or nil."},
-      {"put(key, value)",
-       """
-       Stores `value` under `key`. Returns nil. Raises `bad_value` for a
-       value that holds a reference, function, definition or secret.
-       """},
-      {"delete(key)", "Removes `key`. Returns nil."},
-      {"keys(prefix?)",
-       """
-       Returns the keys that start with `prefix`, or every key without
-       it, sorted.
-       """},
-      {"scope(prefix)",
-       """
-       Returns a reference to the same store that sees only the keys
-       under `prefix`, with `prefix` removed from them. A scope of a
-       scope adds the prefixes.
-       """}
+      {"get(key)", "Returns the value under `key`; see `Store.get`."},
+      {"put(key, value)", "Stores a value; see `Store.put`."},
+      {"delete(key)", "Removes a key; see `Store.delete`."},
+      {"keys(prefix?)", "Returns the keys; see `Store.keys` and `Store.keys_under`."},
+      {"scope(prefix)", "Returns a reference to part of the store; see `Store.scope`."}
     ]
 
   alias Glebe.Native

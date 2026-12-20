@@ -1,31 +1,58 @@
-// Functions over an HTTP listener reference, which a host makes with
-// Glebe.Listener.start, and over the respond references it hands out.
+// Accepts HTTP/1.1 requests through a listener reference, and answers
+// them through the respond references it hands out. The host chose the
+// address the listener is bound to, and no function changes it, so
+// code that holds the reference decides only which actor answers. An
+// actor gets a listener reference in a message, from the host or from
+// an actor that holds one.
+//
+// The listener answers some requests itself: 400 for one it can't
+// parse, 413 for a body over the limit, 503 when no handler is set or
+// the listener has ended, 504 when no response comes within the
+// deadline, and 500 when the handler raises or returns something that
+// isn't a response or nil. A failure of the handler goes where the
+// runtime's unhandled errors go. Streaming bodies and protocol upgrades
+// such as WebSocket aren't supported. A request reaches the handler as
+// a message from the host, which costs it no fuel. Its response costs
+// what any reply costs.
 
-/// Hands every request the listener accepts to `handler`, or to none
-/// when `handler` is nil, and returns nil. The handler gets
-/// `(:request, req, respond)`, with `req` a map of "method", "path"
-/// (still percent-encoded), "query" (the text after "?", or ""),
-/// "headers" (a list of `(name, value)` tuples, names lowercase) and
-/// "body" (bytes). It returns `(status, headers, body)`, or returns nil
-/// and later it or another actor calls `respond(respond, ...)`.
-/// `options` may set "limit", the most body bytes to accept, and
-/// "deadline", the seconds to respond; each defaults to the host's
-/// maximum. A request over the limit gets 413 and a late one 504,
-/// without reaching guest code.
+/// Hands every request from now on to the reference `handler`, or to
+/// none when `handler` is nil, and returns nil.
+///
+/// The listener calls the handler with `(:request, req, respond)`.
+/// `req` is a map: "method", such as "GET"; "path", the path of the
+/// request target as sent, starting with `/` and still percent-encoded
+/// (`URL.decode` decodes it); "query", the text after the first `?`, or
+/// "" (`URL.decode_form` decodes it); "headers", a list of
+/// `(name, value)` tuples in the order they arrived, names lowercase;
+/// and "body", the body as bytes, empty when there is none. The handler
+/// returns a response `(status, headers, body)`, or returns nil and
+/// later it, or any actor it passes `respond` to, answers with
+/// `Listener.respond`. So one actor can route requests to others and go
+/// on at once.
+///
+/// `options` is a map with any of "limit", the most bytes of request
+/// body to accept, and "deadline", the seconds the handler has to
+/// respond. "limit" runs from 0 to the host's maximum, and "deadline"
+/// is more than 0 and at most the host's maximum; each defaults to the
+/// host's maximum. Raises `type` for anything else.
 fn serve(listener, handler, options) {
   return call(listener, (:serve, handler, options))
 }
 
-/// Returns `(ip, port)`, the address the listener is bound to.
+/// Returns `(ip, port)`, the address the listener is bound to, with
+/// `ip` as text.
 fn address(listener) {
   return call(listener, (:address,))
 }
 
-/// Answers the request that `respond` came with: `status` an integer
-/// from 200 to 599, `headers` a map or a list of `(name, value)` tuples,
-/// and `body` a string, bytes or nil. Returns nil. Raises
-/// `request_ended` when the request already has a response or has
-/// ended, and `type` for a malformed response.
+/// Answers the request that `respond` came with, and returns nil.
+/// `status` is an integer from 200 to 599, `headers` a map from name to
+/// value or a list of `(name, value)` tuples, and `body` a string, bytes
+/// or nil. A response may not set Content-Length, Transfer-Encoding,
+/// Connection, Date or the other fields that frame a message or belong
+/// to one hop. Only the first response counts. Raises `request_ended`
+/// when the request already has a response or has ended, and `type` for
+/// a malformed response.
 fn respond(respond, status, headers, body) {
   return call(respond, (:respond, status, headers, body))
 }

@@ -1,8 +1,14 @@
-// Functions over a registry reference, which a host makes with
-// Glebe.Registry.start.
+// Maps module paths to the versions registered at them, through a
+// registry reference. An actor gets one in a message, from the host or
+// from an actor that holds one, and `Runtimes.registry` in
+// glebe/runtimes returns the registry of a runtime it started.
+//
+// Looking up code grants no authority, since a module acts only on the
+// references passed to it. Moving names does: it changes what every
+// later lookup, spawn by name and upgrade gets.
 
 /// Returns the definition `name`, a module path, a dot and an actor
-/// name, at its registered version, or nil.
+/// name such as "tasks.TaskList", at its registered version, or nil.
 fn lookup(registry, name) {
   return call(registry, (:lookup, name))
 }
@@ -23,7 +29,10 @@ fn source(registry, path) {
 /// Loads `sources`, a map from module path to source text, and moves
 /// the registry's names to the new versions, with those of the
 /// registered modules that import them. Returns a map from definition
-/// name to definition. Raises `eval` for code that doesn't check.
+/// name to definition for every module compiled. Raises `eval` for code
+/// that doesn't check, with each problem in its "issues" list,
+/// including a path that a native actor or the standard library holds.
+/// A read-only reference raises `no_handler`.
 fn load(registry, sources) {
   return call(registry, (:load, sources))
 }

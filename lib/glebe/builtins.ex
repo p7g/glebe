@@ -594,8 +594,7 @@ defmodule Glebe.Builtins do
 
      Each byte a socket writes or delivers costs a tenth of a unit of
      fuel, and `glebe/websocket` sends a masked 64 KB message and reads
-     its echo for about 26,000 fuel in all. The prices are in
-     `Glebe.Cost`, measured by `bench/micro.exs`.
+     its echo for about 26,000 fuel in all.
 
      No built-in yet does compression, a constant-time comparison other
      than `Bytes.hmac_verify`'s, character encodings other than UTF-8,

@@ -15,22 +15,13 @@ defmodule Glebe.Random do
   use Glebe.Native,
     path: "glebe/random",
     doc: """
-    Returns random values. The library module glebe/random wraps these
-    messages. Unless the host seeded it for tests, its bytes come from a
-    cryptographically strong source, so they can make tokens.
+    Returns random values. Guest code reaches it through the functions of
+    the library module glebe/random.
     """,
     handlers: [
-      {"int(low, high)",
-       """
-       Returns an integer from `low` to `high`, both included. Raises
-       `type` unless both are integers with `low <= high`.
-       """},
-      {"float()", "Returns a float from 0.0 up to but not including 1.0."},
-      {"bytes(n)",
-       """
-       Returns `n` random bytes, at most 65,536, as a bytes value.
-       Raises `type` for any other `n`.
-       """}
+      {"int(low, high)", "Returns a random integer; see `Random.int`."},
+      {"float()", "Returns a random float; see `Random.float`."},
+      {"bytes(n)", "Returns random bytes; see `Random.bytes`."}
     ]
 
   alias Glebe.Native

@@ -1,18 +1,33 @@
-// Functions over a files reference, which a host makes with
-// Glebe.Files.start. A name is one path segment that doesn't start
-// with a dot. Offsets and counts are in bytes.
+// Keeps files in one directory, through a files reference. An actor
+// gets one in a message, from the host or from an actor that holds one.
+//
+// A name is one path segment: 1 to 255 bytes, with no `/`, `\`, NUL or
+// other control character, and not starting with `.`. A name that is a
+// symbolic link or anything but a regular file is refused, so a name
+// can't reach outside the directory. A file that doesn't exist has size
+// 0 and reads as "", and deleting one does nothing.
+//
+// Offsets and counts are in bytes. A read that starts inside a
+// character raises `bad_value`, since its bytes aren't text; offsets
+// from `append` and from a read's `next` never do. A malformed argument
+// raises `type`. A refused name, a name the reference doesn't reach, or
+// a failure of the file system raises `file_failed` with the name and
+// the system's reason.
 
 /// Adds `data`, a string or bytes, to the end of the file `name`,
 /// creating it if needed, and returns the byte offset at which `data`
-/// begins.
+/// begins. Returns once the data is on disk, unless the host turned
+/// that off.
 fn append(files, name, data) {
   return call(files, (:append, name, data))
 }
 
 /// Returns `(text, next)`: at most `count` bytes of the file `name` from
-/// byte `offset`, cut back to whole characters, and the offset just
-/// after them. `text` is "" at or past the end, or for a file that
-/// doesn't exist. `count` is at least 4.
+/// byte `offset`, cut back to whole UTF-8 characters, and the offset
+/// just after them. `text` is "" at or past the end, or for a file that
+/// doesn't exist. `count` is an integer from 4 to the host's largest
+/// read (1 MiB by default), so a read always takes at least one
+/// character.
 fn read(files, name, offset, count) {
   return call(files, (:read, name, offset, count))
 }
@@ -20,7 +35,8 @@ fn read(files, name, offset, count) {
 /// Returns `(bytes, next)`: at most `count` bytes of the file `name`
 /// from byte `offset` as a bytes value, whatever they hold, and the
 /// offset just after them. `bytes` is empty at or past the end, or for a
-/// file that doesn't exist. `count` is at least 1.
+/// file that doesn't exist. `count` is an integer from 1 to the host's
+/// largest read.
 fn read_bytes(files, name, offset, count) {
   return call(files, (:read_bytes, name, offset, count))
 }
@@ -31,8 +47,9 @@ fn size(files, name) {
 }
 
 /// Replaces the contents of the file `name` with `data`, a string or
-/// bytes, atomically, and returns nil. An append-only reference raises
-/// `no_handler`.
+/// bytes, and returns nil. The write is atomic: a reader sees the old
+/// contents or the new. Returns once the data is on disk, unless the
+/// host turned that off. An append-only reference raises `no_handler`.
 fn write(files, name, data) {
   return call(files, (:write, name, data))
 }
@@ -43,14 +60,16 @@ fn delete(files, name) {
   return call(files, (:delete, name))
 }
 
-/// Returns a reference to the same directory that only appends, reads
-/// and sizes, so it can't change what is already written.
+/// Returns a reference to the same directory that takes only `append`,
+/// `read`, `read_bytes`, `size`, `append_only` and `only`, so it can't
+/// change what is already written.
 fn append_only(files) {
   return call(files, (:append_only,))
 }
 
 /// Returns a reference to the same directory that reaches only the file
-/// `name`, with the same messages as `files`.
+/// `name`, with the same messages as `files`. A reference that reaches
+/// one file can only make another to that same file.
 fn only(files, name) {
   return call(files, (:only, name))
 }

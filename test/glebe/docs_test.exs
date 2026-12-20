@@ -124,7 +124,7 @@ defmodule Glebe.DocsTest do
     assert doc =~ "A native actor that keeps values by key"
     assert doc =~ ~s|## Messages\n\nGuest code reads what follows with `docs("glebe/store")`.|
     assert doc =~ "\nKeeps values by string key"
-    assert doc =~ "  * `(:get, key)` - Returns the value stored under `key`, or nil.\n"
+    assert doc =~ "  * `(:get, key)` - Returns the value under `key`; see `Store.get`.\n"
     assert doc =~ "  * `(:keys, prefix?)` - Returns the keys"
   end
 

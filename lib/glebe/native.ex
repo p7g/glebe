@@ -162,12 +162,18 @@ defmodule Glebe.Native do
       underscores, separated by `/`. Several actors may share a path,
       and a standard library module may sit at it too. No Glebe module
       can take it. Required.
-    * `:doc` - what the actor is for and what its handlers share.
+    * `:doc` - what the actor is for and what its handlers share, or,
+      when a library module at the same path wraps its handlers, what
+      the actor is and that guest code reaches it through that module.
       Required.
     * `:handlers` - each message the actor takes, as `{signature, doc}`,
       where the signature is the handler's name and parameters, such as
       `"keys(prefix?)"` (see `Glebe.Declaration`). A doc starts with a
-      verb and says what the handler returns and raises. Required.
+      verb and says what the handler returns and raises. When a library
+      module at the same path wraps the handler, its doc is one line
+      that names the function, such as "Returns the time; see
+      `Clock.now`.", and the function's `///` doc holds the rest.
+      Required.
     * `:name` - the name `describe` gives the actor. The module's last
       name by default.
 
