@@ -3,9 +3,10 @@ defmodule Glebe.HTTP.Client do
   # Sends one request for `Glebe.HTTP`, following redirects, over HTTP/1.1
   # on `:gen_tcp` and `:ssl`.
   #
-  # We resolve each host ourselves, check every address against the
-  # policy, and connect only to the addresses that pass, so a name can't
-  # resolve one way for the check and another for the connection.
+  # We resolve each host ourselves with `Glebe.Net`, which checks every
+  # address against the policy and connects only to the addresses that
+  # pass, so a name can't resolve one way for the check and another for
+  # the connection.
   # `:httpc` resolves on its own when it connects, which is why we don't
   # use it.
   #
@@ -13,7 +14,8 @@ defmodule Glebe.HTTP.Client do
   # there is no pool and no stale connection to retry. A request is never
   # sent twice.
 
-  alias Glebe.HTTP.{Address, Request}
+  alias Glebe.HTTP.Request
+  alias Glebe.Net
 
   @line_bytes 8 * 1024
   @head_bytes 64 * 1024
@@ -133,121 +135,36 @@ defmodule Glebe.HTTP.Client do
   end
 
   defp resolve(url, opts) do
-    host = String.trim_trailing(url.host, ".")
+    case Net.resolve(url.host, opts.policy, opts) do
+      {:ok, ips} ->
+        {:ok, ips}
 
-    with {:ok, ips} <- lookup(host, opts) do
-      case Enum.filter(ips, &Address.allowed?(&1, opts.policy)) do
-        [] ->
-          {:error, "not_sent", "forbidden",
-           "#{Request.origin_text(url.origin)} resolves only to addresses this reference may not reach"}
+      {:error, "forbidden", _message} ->
+        {:error, "not_sent", "forbidden",
+         "#{Request.origin_text(url.origin)} resolves only to addresses this reference may not reach"}
 
-        allowed ->
-          {:ok, allowed |> Enum.map(&Address.connectable/1) |> Enum.uniq()}
-      end
+      {:error, reason, message} ->
+        {:error, "not_sent", reason, message}
     end
   end
 
-  defp lookup(host, opts) do
-    case :inet.parse_strict_address(String.to_charlist(host)) do
-      {:ok, ip} ->
-        {:ok, [ip]}
+  defp connect(ips, url, opts) do
+    tcp = [active: false, nodelay: true, send_timeout: opts.stall, send_timeout_close: true]
 
-      {:error, _} ->
-        name = String.to_charlist(host)
-
-        # Ask for both families. A name with no address in one family
-        # answers :nxdomain for it.
-        results =
-          for family <- [:inet6, :inet] do
-            with {:ok, left} <- left(opts) do
-              :inet.getaddrs(name, family, left)
-            end
-          end
-
-        case Enum.flat_map(results, fn
-               {:ok, ips} -> ips
-               _ -> []
-             end) do
-          [] ->
-            if Enum.any?(
-                 results,
-                 &(match?({:error, :timeout}, &1) or match?({:error, _, "timeout", _}, &1))
-               ),
-               do:
-                 {:error, "not_sent", "timeout", "the deadline passed while resolving the host"},
-               else: {:error, "not_sent", "resolve", "the host has no address"}
-
-          ips ->
-            {:ok, Enum.uniq(ips)}
-        end
+    with {:ok, socket} <- Net.connect(ips, url.port, tcp, opts) |> not_sent(),
+         {:ok, socket} <- maybe_tls(socket, url, opts) do
+      transport = if url.scheme == "https", do: :ssl, else: :gen_tcp
+      {:ok, conn(transport, socket)}
     end
   end
 
-  defp connect([], _url, _opts),
-    do: {:error, "not_sent", "connect", "no address accepted a connection"}
+  defp maybe_tls(socket, %{scheme: "https", host: host}, opts),
+    do: Net.tls(socket, host, Map.put(opts, :alpn, ["http/1.1"])) |> not_sent()
 
-  defp connect([ip | rest], url, opts) do
-    with {:ok, left} <- left(opts) do
-      tcp = [
-        :binary,
-        active: false,
-        packet: :raw,
-        nodelay: true,
-        send_timeout: opts.stall,
-        send_timeout_close: true
-      ]
+  defp maybe_tls(socket, _url, _opts), do: {:ok, socket}
 
-      case :gen_tcp.connect(ip, url.port, tcp, min(left, opts.stall)) do
-        {:ok, socket} ->
-          if url.scheme == "https",
-            do: tls(socket, url, opts),
-            else: {:ok, conn(:gen_tcp, socket)}
-
-        {:error, _} when rest != [] ->
-          connect(rest, url, opts)
-
-        {:error, :timeout} ->
-          if left <= opts.stall,
-            do: {:error, "not_sent", "timeout", "the deadline passed while connecting"},
-            else: {:error, "not_sent", "connect", "the connection attempt stalled"}
-
-        {:error, reason} ->
-          {:error, "not_sent", "connect", "the connection failed: #{reason}"}
-      end
-    end
-  end
-
-  defp tls(socket, url, opts) do
-    host = String.trim_trailing(url.host, ".") |> String.to_charlist()
-
-    ssl = [
-      verify: :verify_peer,
-      cacerts: opts.cacerts,
-      versions: [:"tlsv1.3", :"tlsv1.2"],
-      alpn_advertised_protocols: ["http/1.1"],
-      server_name_indication: host,
-      customize_hostname_check: [match_fun: :public_key.pkix_verify_hostname_match_fun(:https)],
-      depth: 10
-    ]
-
-    with {:ok, left} <- left(opts) do
-      case :ssl.connect(socket, ssl, min(left, opts.stall)) do
-        {:ok, tls} ->
-          {:ok, conn(:ssl, tls)}
-
-        {:error, :timeout} ->
-          :gen_tcp.close(socket)
-          {:error, "not_sent", "timeout", "the deadline passed during the TLS handshake"}
-
-        {:error, reason} ->
-          :gen_tcp.close(socket)
-          {:error, "not_sent", "tls", "the TLS handshake failed: #{tls_reason(reason)}"}
-      end
-    end
-  end
-
-  defp tls_reason({:tls_alert, {_alert, description}}), do: to_string(description)
-  defp tls_reason(reason), do: inspect(reason)
+  defp not_sent({:error, reason, message}), do: {:error, "not_sent", reason, message}
+  defp not_sent(ok), do: ok
 
   defp conn(transport, socket), do: %{transport: transport, socket: socket, buffer: <<>>}
 
@@ -635,9 +552,9 @@ defmodule Glebe.HTTP.Client do
 
   # Returns `{:ok, ms}` left before the deadline, or a not_sent timeout.
   defp left(opts) do
-    case opts.deadline - now() do
-      ms when ms > 0 -> {:ok, ms}
-      _ -> {:error, "not_sent", "timeout", "the request's deadline passed"}
+    case Net.left(opts) do
+      {:ok, ms} -> {:ok, ms}
+      {:error, _, _} -> {:error, "not_sent", "timeout", "the request's deadline passed"}
     end
   end
 
