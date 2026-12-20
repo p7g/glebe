@@ -6,9 +6,11 @@
 /// to it. The runtime holds no references until its holder passes them
 /// to its actors. `limits` is a map with any of "fuel", "memory",
 /// "actors" and "seconds", which bound all its actors together, or nil;
-/// a limit left out takes the most `runtimes` allows. Going over a limit
-/// ends the runtime. Raises `eval` for code that doesn't check, and
-/// `limits` for a limit above what `runtimes` allows.
+/// a limit left out takes the most `runtimes` allows. Going over the
+/// fuel, memory or seconds ends the runtime; a `spawn` past the actors
+/// limit raises `limits` and the runtime goes on. Raises `eval` for code
+/// that doesn't check, and `limits` for a limit above what `runtimes`
+/// allows.
 fn start(runtimes, sources, limits) {
   return call(runtimes, (:start, sources, limits))
 }
@@ -33,15 +35,17 @@ fn usage(rt) {
 }
 
 /// Changes the limits of the runtime `rt`, key by key, up to those of
-/// the reference that started it. Limits below what it has used end it.
+/// the reference that started it. A fuel, memory or seconds limit below
+/// what it has used ends it; an actors limit below its live actors only
+/// refuses new ones.
 fn limits(rt, limits) {
   return call(rt, (:limits, limits))
 }
 
 /// Sends `msg`, with the error that ended the runtime `rt` appended, to
 /// `target` once `rt` ends, or at once when it has already ended. The
-/// error's kind is the limit it went over, "fuel", "memory", "actors" or
-/// "time", or "stopped".
+/// error's kind is the limit it went over, "fuel", "memory" or "time",
+/// or "stopped".
 fn watch(rt, target, msg) {
   return call(rt, (:watch, target, msg))
 }

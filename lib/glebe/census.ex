@@ -2,9 +2,8 @@ defmodule Glebe.Census do
   @moduledoc """
   Counts the live actors in each actor's subtree, against a limit.
 
-  A counter is an `:atomics` array of three elements: the count, the
-  limit, which the subtree's control capability can change, and the
-  number of actors it has refused. Each actor
+  A counter is an `:atomics` array of two elements: the count, and the
+  limit, which the subtree's control capability can change. Each actor
   holds the counters of the subtrees it belongs to, from its own up to
   its root's. `enter/1` adds an actor to each before it starts,
   and the census process, one per node, removes it when the actor ends,
@@ -23,7 +22,7 @@ defmodule Glebe.Census do
 
   @doc "Returns a new counter for a subtree of at most `limit` actors."
   def new_counter(limit) do
-    counter = :atomics.new(3, signed: true)
+    counter = :atomics.new(2, signed: true)
     :atomics.put(counter, 2, limit)
     counter
   end
@@ -47,7 +46,6 @@ defmodule Glebe.Census do
 
       if :atomics.add_get(counter, 1, 1) > limit do
         :atomics.sub(counter, 1, 1)
-        :atomics.add(counter, 3, 1)
         Enum.each(done, &:atomics.sub(&1, 1, 1))
         raise_error(:limits, "the actor tree already holds its limit of #{limit} live actors")
       end
@@ -66,9 +64,6 @@ defmodule Glebe.Census do
 
   @doc "Returns the number of live actors `counter` counts."
   def count(counter), do: :atomics.get(counter, 1)
-
-  @doc "Returns the number of actors `counter` has refused for its limit."
-  def refused(counter), do: :atomics.get(counter, 3)
 
   @impl true
   def init(nil) do

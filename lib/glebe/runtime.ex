@@ -35,7 +35,8 @@ defmodule Glebe.Runtime do
   ## Budgets
 
   A runtime started with the option `:budget` meters every actor in it
-  together, and ends when it uses more than its budget allows:
+  together. It ends when it uses more fuel, memory or time than its
+  budget allows, and refuses actors past its budget:
 
     * `:fuel` - the fuel all turns may use together. Checked after each
       turn, so the runtime can go over by what the turns running at
@@ -44,16 +45,16 @@ defmodule Glebe.Runtime do
       large binaries each refers to. Checked every 50 milliseconds.
       Each actor's own `:memory` limit stays in force between checks.
     * `:actors` - the most live actors at once. A `spawn` past it raises
-      `limits` in the spawner, and the runtime ends within 50
-      milliseconds.
+      `limits` in the spawner, and the runtime goes on. A budget lowered
+      below the live count ends no actor.
     * `:time` - the milliseconds the runtime may run, from its start.
 
   Each is a positive integer, or nil for no limit. The default limits
   of root actors are lowered to fit the budget: a turn's fuel to at most
   the budget's fuel, an actor's memory to at most the budget's memory.
 
-  A runtime that goes over its budget stops with the reason
-  `{:shutdown, {:budget, key}}`, with `key` the limit it passed. Start
+  A runtime that goes over its fuel, memory or time stops with the
+  reason `{:shutdown, {:budget, key}}`, with `key` the limit it passed. Start
   it with `start/1` rather than `start_link/1`, or trap exits, since
   that reason ends a linked process. `usage/1` reads what the runtime
   has used so far, and `set_budget/2` changes the budget.
@@ -83,10 +84,12 @@ defmodule Glebe.Runtime do
   @limit_keys [:fuel, :memory, :cpu, :watchdog, :actors, :message]
   @budget_keys [:fuel, :memory, :actors, :time]
 
-  # How often a runtime with a memory or actors budget checks it.
+  # How often a runtime with a memory budget checks it.
   @sample_ms 50
 
-  # The census limit of a runtime with no actors budget.
+  # The census limit of a runtime with no actors budget. Every root
+  # actor's tree counts against the runtime's census counter, which
+  # refuses spawns past the budget.
   @unlimited 1 <<< 60
 
   @doc """
@@ -184,7 +187,8 @@ defmodule Glebe.Runtime do
   Changes the budget of the runtime `rt`, started with one, key by key:
   `budget` takes the keys `:budget` in `start_link/1` takes, and keys
   left out keep their values. The time limit still counts from the
-  runtime's start. A budget below what the runtime has used ends it.
+  runtime's start. A fuel, memory or time budget below what the
+  runtime has used ends it.
   Returns `:ok`, or `{:error, :no_budget}` for a runtime started
   without a budget. Raises `ArgumentError` for an invalid budget.
   """
@@ -445,7 +449,7 @@ defmodule Glebe.Runtime do
         Process.send_after(self(), {:glebe_budget, :time}, max(budget.time - elapsed(state), 0))
 
     state = %{state | budget: budget, timer: timer}
-    sampling = budget.memory != nil or budget.actors != nil
+    sampling = budget.memory != nil
     if sampling and not state.sampling, do: send(self(), :glebe_sample)
     %{state | sampling: sampling}
   end
@@ -585,8 +589,6 @@ defmodule Glebe.Runtime do
     cond do
       budget.fuel && :atomics.get(state.meter, 1) > budget.fuel -> :fuel
       budget.time && elapsed(state) >= budget.time -> :time
-      budget.actors && Census.refused(state.census) > 0 -> :actors
-      budget.actors && Census.count(state.census) > budget.actors -> :actors
       budget.memory && memory(state.members) > budget.memory -> :memory
       true -> nil
     end

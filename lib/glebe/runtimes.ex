@@ -32,7 +32,11 @@ defmodule Glebe.Runtimes do
   ## Limits
 
   The limits bound all the runtime's actors together, and the runtime
-  that started it enforces them:
+  that started it enforces them. Going over the fuel, memory or seconds
+  ends the runtime: every actor in it ends at once, and its holder
+  learns why from `(:usage,)` and `(:watch, target, msg)`. A `spawn`
+  past the actors limit raises `limits` in the spawner, and the runtime
+  goes on.
 
     * `"fuel"` - the fuel all its turns may use together.
     * `"memory"` - the bytes all its actors may hold together.
@@ -40,9 +44,7 @@ defmodule Glebe.Runtimes do
     * `"seconds"` - how long it may run, from its start.
 
   Each is a positive number, or nil for no limit where this reference
-  has none. A limit left out takes this reference's. Going over any of
-  them ends the runtime: every actor in it ends at once, and its holder
-  learns why from `(:usage,)` and `(:watch, target, msg)`. See
+  has none. A limit left out takes this reference's. See
   `Glebe.Runtime` for when each is checked.
 
   ## The runtime reference
@@ -59,8 +61,9 @@ defmodule Glebe.Runtimes do
       now), `"seconds"`, its `"limits"`, and `"ended"`, nil while it runs
       and then the error that ended it.
     * `(:limits, limits)` - changes its limits, key by key, up to those
-      of the reference that started it. Limits below what it has used
-      end it.
+      of the reference that started it. A fuel, memory or seconds limit
+      below what it has used ends it; an actors limit below its live
+      actors only refuses new ones.
     * `(:watch, target, msg)` - sends `msg` with the error that ended the
       runtime appended to the reference `target`, once it ends, as if
       `target` had sent it to itself. Sends at once when it has already
@@ -70,7 +73,7 @@ defmodule Glebe.Runtimes do
     * `(:stop,)` - ends the runtime and every actor in it. Returns nil.
 
   The error that ends a runtime has the kind of the limit it went over,
-  `"fuel"`, `"memory"`, `"actors"` or `"time"`, or `"stopped"` when its
+  `"fuel"`, `"memory"` or `"time"`, or `"stopped"` when its
   holder stopped it. Calls waiting on its actors fail with `stopped`.
 
   The runtime ends when the runtime that started it ends. The reference
@@ -486,7 +489,6 @@ defmodule Glebe.Runtimes do
         case key do
           :fuel -> "the runtime used more than its #{limits.fuel} fuel"
           :memory -> "the runtime's actors held more than #{limits.memory} bytes"
-          :actors -> "the runtime tried to hold more than #{limits.actors} live actors"
           :time -> "the runtime ran longer than its #{limits.seconds} seconds"
         end
 

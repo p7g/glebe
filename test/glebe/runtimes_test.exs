@@ -346,10 +346,21 @@ defmodule Glebe.RuntimesTest do
       assert %{"ended" => %{"kind" => "memory"}} = usage(ctx)
     end
 
-    test "actors: a spawn past the limit fails and ends the runtime", ctx do
+    test "actors: a spawn past the limit raises limits, and the runtime goes on", ctx do
       {_child, app, _} = start_child(ctx, %{"actors" => 5})
       assert {:error, %{"kind" => "limits"}} = Runtime.call(ctx.rt, app, {:fan, 10})
-      assert ended_kind(ctx) == "actors"
+      # The failed turn rolled back, but the workers it spawned still live.
+      assert %{"actors" => 5, "ended" => nil} = usage(ctx)
+      Process.sleep(80)
+      assert {:ok, []} = Runtime.call(ctx.rt, ctx.holder, {:heard_end})
+      assert {:ok, 0} = Runtime.call(ctx.rt, app, {:spin, 0})
+
+      assert {:error, %{"kind" => "limits"}} =
+               Runtime.call(ctx.rt, ctx.holder, {:spawn, "app.Worker"})
+
+      # Raising the limit lets spawns through again.
+      assert {:ok, nil} = Runtime.call(ctx.rt, ctx.holder, {:limits, %{"actors" => 7}})
+      assert {:ok, {_worker, _}} = Runtime.call(ctx.rt, ctx.holder, {:spawn, "app.Worker"})
     end
 
     test "seconds: running too long ends the runtime", ctx do
