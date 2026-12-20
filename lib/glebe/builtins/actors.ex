@@ -153,6 +153,11 @@ defmodule Glebe.Builtins.Actors do
       {:ok, packed} ->
         Turn.alloc(&Value.unpack(packed, &1))
 
+      # A native actor's reply that charges for the work it did.
+      {:ok, packed, fuel} ->
+        Turn.charge(fuel)
+        Turn.alloc(&Value.unpack(packed, &1))
+
       {:error, packed} ->
         throw({:glebe_raise, Turn.alloc(&Value.unpack(packed, &1))})
 

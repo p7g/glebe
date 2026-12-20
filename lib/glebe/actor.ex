@@ -305,6 +305,8 @@ defmodule Glebe.Actor do
       case request(pid, {:glebe_call, :reply_to, packed, timeout, gates}, timeout) do
         {:down, reason} -> {:error, error_map(down_error(reason))}
         {:ok, packed} -> Value.packed_to_elixir_result(packed)
+        # Fuel charged by a native actor: no turn here pays it.
+        {:ok, packed, _fuel} -> Value.packed_to_elixir_result(packed)
         # A timeout error, made by `request/3`.
         {:error, %{}} = error -> error
         {:error, packed} -> {:error, Value.packed_to_elixir(packed)}

@@ -27,7 +27,8 @@ defmodule Glebe.Native do
   A native actor handles one message at a time, like a guest actor. Its
   state is ordinary Elixir state, with no fuel, memory limit or turn
   rollback: its code is the host's, which the runtime trusts. It lives
-  until its runtime stops or the host stops it with `stop/1`.
+  until its runtime stops, the host stops it with `stop/1`, or its
+  `handle_info/2` returns `{:stop, state}`.
 
   Messages arrive as Elixir terms, converted as `Glebe.Value` converts
   them, so a symbol arrives as an atom when that atom exists. Replies go
@@ -83,10 +84,11 @@ defmodule Glebe.Native do
 
   @doc """
   Handles any other Elixir message the process receives, such as a
-  timer's. Returns `{:noreply, state}`. Without it, such messages are
-  dropped.
+  timer's. Returns `{:noreply, state}`, or `{:stop, state}` to end the
+  actor as `stop/1` does. Without it, such messages are dropped.
   """
-  @callback handle_info(message :: term(), state :: term()) :: {:noreply, term()}
+  @callback handle_info(message :: term(), state :: term()) ::
+              {:noreply, term()} | {:stop, term()}
 
   @doc """
   Returns what `describe` returns for this actor: a map with the string
@@ -155,13 +157,34 @@ defmodule Glebe.Native do
   Answers the call `from` with `value`, for a `handle_message/3` that
   returned `{:noreply, state}`. Any process may call it, once per call.
   Does nothing for a message that came by `send`. Returns `:ok`.
+
+  A positive `fuel` charges the calling turn that many units once the
+  reply arrives, as a built-in charges for work that grows with its
+  input. The turn ends with `fuel` if that passes its budget, though the
+  work is done. A message that came by `send` has no turn waiting, so
+  nothing is charged for it.
   """
-  def reply({:call, reply_to, max, _facet}, value) do
-    send(reply_to, {:glebe_reply, reply_to, pack_reply(value, max)})
+  def reply(from, value, fuel \\ 0)
+
+  def reply({:call, reply_to, max, _facet}, value, fuel) do
+    result =
+      case pack_reply(value, max) do
+        {:ok, packed} when fuel > 0 -> {:ok, packed, fuel}
+        result -> result
+      end
+
+    send(reply_to, {:glebe_reply, reply_to, result})
     :ok
   end
 
-  def reply({:send, _sender, _on_error, _msg, _context, _facet}, _value), do: :ok
+  def reply({:send, _sender, _on_error, _msg, _context, _facet}, _value, _fuel), do: :ok
+
+  @doc """
+  Returns true when `from` is a `call`, whose caller waits for the reply,
+  and false for a `send`.
+  """
+  def call?({:call, _reply_to, _max, _facet}), do: true
+  def call?({:send, _sender, _on_error, _msg, _context, _facet}), do: false
 
   @doc """
   Fails the call or send `from` with `error`, as if `handle_message/3`
@@ -282,7 +305,10 @@ defmodule Glebe.Native do
         loop(s)
 
       other ->
-        s |> info(other) |> loop()
+        case info(s, other) do
+          {:stop, s} -> finish(s)
+          s -> loop(s)
+        end
     end
   end
 
@@ -374,6 +400,7 @@ defmodule Glebe.Native do
     if function_exported?(s.module, :handle_info, 2) do
       case s.module.handle_info(message, s.state) do
         {:noreply, state} -> %{s | state: state}
+        {:stop, state} -> {:stop, %{s | state: state}}
         other -> crashed(s, nil, nil, "handle_info returned #{inspect(other)}")
       end
     else
