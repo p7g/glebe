@@ -370,4 +370,39 @@ defmodule Glebe.SignatureTest do
                )
     end
   end
+
+  describe "from Elixir" do
+    test "public_key/2 reads SubjectPublicKeyInfo, and spki/2 gives it back" do
+      assert {:ok, <<4, _::binary-size(64)>> = point} =
+               Bytes.public_key(:ecdsa_p256, @p256_spki.data)
+
+      assert Bytes.spki(:ecdsa_p256, point) == @p256_spki.data
+      assert {:ok, ^point} = Bytes.public_key(:ecdsa_p256, point)
+
+      assert {:ok, <<_::binary-size(32)>> = key} = Bytes.public_key(:ed25519, @ed25519_spki.data)
+      assert Bytes.spki(:ed25519, key) == @ed25519_spki.data
+    end
+
+    test "public_key/2 refuses a point off the curve and a key of the wrong size" do
+      {:ok, <<4, x::binary-size(32), y::unsigned-size(256)>>} =
+        Bytes.public_key(:ecdsa_p256, @p256_spki.data)
+
+      assert {:error, "a key whose point is on the curve P-256"} =
+               Bytes.public_key(:ecdsa_p256, <<4, x::binary, y + 1::unsigned-size(256)>>)
+
+      assert {:error, _} = Bytes.public_key(:ed25519, @p256_spki.data)
+      assert {:error, _} = Bytes.public_key(:ecdsa_p256, "short")
+    end
+
+    test "verify/4 checks a signature and never raises" do
+      {:ok, p256} = Bytes.public_key(:ecdsa_p256, @p256_spki.data)
+      {:ok, ed} = Bytes.public_key(:ed25519, @ed25519_spki.data)
+
+      assert Bytes.verify(:ecdsa_p256, p256, @message.data, @p256_signature.data)
+      refute Bytes.verify(:ecdsa_p256, p256, "another message", @p256_signature.data)
+      refute Bytes.verify(:ecdsa_p256, p256, @message.data, "not DER")
+      assert Bytes.verify(:ed25519, ed, @message.data, @ed25519_signature.data)
+      refute Bytes.verify(:ed25519, ed, @message.data, "short")
+    end
+  end
 end
