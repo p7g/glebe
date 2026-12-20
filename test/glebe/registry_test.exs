@@ -118,6 +118,23 @@ defmodule Glebe.RegistryTest do
     assert source =~ "///"
   end
 
+  test "source returns the built-ins' doc comments, which can't be imported", c do
+    assert {:ok, bytes} = Runtime.call(c.rt, c.registry, {:source, "glebe/builtins/bytes"})
+    assert bytes == Glebe.Builtins.source("glebe/builtins/bytes")
+    assert bytes =~ ~r/^\/\/ The built-in module Bytes\./
+
+    assert bytes =~
+             ~r/^\/\/\/ Returns the position of the first `part`.*\n(\/\/\/.*\n)*fn index_of\(b, part, from\?\)\n/m
+
+    assert {:ok, globals} = Runtime.call(c.rt, c.registry, {:source, "glebe/builtins"})
+    assert globals =~ "\nfn spawn(definition, limits?)\n"
+    assert globals =~ "glebe/builtins/url"
+    assert {:ok, nil} = Runtime.call(c.rt, c.registry, {:source, "glebe/builtins/nope"})
+
+    assert {:error, %{"kind" => "eval"}} =
+             Runtime.call(c.rt, c.agent, {:eval_import, ~s|import "glebe/builtins/bytes"\n1|})
+  end
+
   test "a load through the code reference moves no names", c do
     before = Runtime.registry(c.rt)
 
