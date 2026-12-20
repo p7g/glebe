@@ -3,7 +3,7 @@ defmodule Glebe.CostTest do
 
   alias Glebe.TestRun
 
-  # The fuel each program uses with version 9 of the price table. A change
+  # The fuel each program uses with version 10 of the price table. A change
   # to the compiler's charging or to a price changes these, and a
   # deliberate change updates them along with `Glebe.Cost.version/0`.
   @recorded [
@@ -266,6 +266,49 @@ defmodule Glebe.CostTest do
 
     assert byte_size(message) < 300
     assert String.ends_with?(message, "...")
+  end
+
+  describe "eval's source charge" do
+    alias Glebe.{Cost, Heap, Turn}
+
+    # Returns the fuel `Cost.charge_source/1` charges for `source`.
+    defp source_fuel(source) do
+      {:ok, _, _, _, fuel} = Turn.run(Heap.new(), {}, 1_000_000, fn -> Cost.charge_source(source) end)
+      fuel
+    end
+
+    test "a 23 KB literal costs the copy rate" do
+      literal = ~s|let s = "#{String.duplicate("x", 23_000)}"\nreturn s|
+      assert source_fuel(literal) == Cost.price("eval", byte_size(literal) - 23_000) + Cost.price("eval literal", 23_000)
+      assert source_fuel(literal) < 3000
+    end
+
+    test "code of the same size costs the full price" do
+      code = String.duplicate("let a = 1\n", 2300)
+      assert source_fuel(code) == Cost.price("eval", byte_size(code))
+      assert source_fuel(code) > 40_000
+    end
+
+    test "escapes count as written, and a closing quote ends the literal" do
+      source = ~S|let a = "\"\\"; let b = 1|
+      literal = 4
+      assert source_fuel(source) ==
+               Cost.price("eval", byte_size(source) - literal) + Cost.price("eval literal", literal)
+    end
+
+    test "quotes in comments and unterminated strings start no literal" do
+      comment = ~s|// say "hello there"\nlet a = 1|
+      assert source_fuel(comment) == Cost.price("eval", byte_size(comment))
+      open = ~s|let a = "never closed\nlet b = 1|
+      assert source_fuel(open) == Cost.price("eval", byte_size(open))
+    end
+
+    test "a 23 KB literal passed through eval fits in a workspace's fuel" do
+      text = ~s|let s = "#{String.duplicate("x", 23_000)}"\nreturn String.len(s)|
+      assert {:ok, 23_000, fuel} = TestRun.fuel("fn main(text) { return eval(text, {}) }", "main", [text])
+      assert fuel < 50_000
+      assert fuel < 500_000
+    end
   end
 
   defp source(body) do
