@@ -92,6 +92,25 @@ defmodule Glebe.HTTP do
   them: they live in the actor's state, which `inspect` shows as
   redacted, and no error quotes them.
 
+  ## Unix sockets
+
+  The host can send an origin's requests to a Unix socket instead of
+  the network, with the option `:unix_sockets`, a map from `http`
+  origin to the socket's path:
+
+      Glebe.HTTP.start(rt,
+        addresses: [],
+        unix_sockets: %{"http://local-tailscaled.sock" => "/var/run/tailscale/tailscaled.sock"}
+      )
+
+  A request to such an origin connects to its socket and sends the
+  origin's host in `Host`; the host is never resolved, and the address
+  policy doesn't apply to it. Every reference to the actor whose scope
+  allows the origin reaches the socket, and so does a redirect to the
+  origin. To grant guest code the socket alone, start the client with an
+  address policy that allows nothing else, as above, and grant a
+  reference scoped to the socket's origin.
+
   ## Limits
 
   Every response body is bounded by its request's `"limit"`, and one
@@ -153,6 +172,7 @@ defmodule Glebe.HTTP do
   @defaults [
     addresses: [:public],
     credentials: %{},
+    unix_sockets: %{},
     max_body: 16 * 1024 * 1024,
     max_deadline: 600,
     stall: 30,
@@ -169,6 +189,9 @@ defmodule Glebe.HTTP do
       ranges (`Glebe.HTTP.Address`). `[:public]` by default.
     * `:credentials` - a map from origin text to a map from header name
       to value, added to that origin's requests. None by default.
+    * `:unix_sockets` - a map from `http` origin text to the path of a
+      Unix socket that the origin's requests connect to. None by
+      default.
     * `:max_body` - the largest `"limit"` a request may name, in bytes.
       16 MiB by default.
     * `:max_deadline` - the longest `"deadline"`, in seconds. 600 by
@@ -190,11 +213,13 @@ defmodule Glebe.HTTP do
 
     with {:ok, policy} <- wrap(Address.policy(opts[:addresses])),
          {:ok, credentials} <- credentials(opts[:credentials]),
+         {:ok, unix_sockets} <- unix_sockets(opts[:unix_sockets]),
          :ok <- positive(opts, [:max_body, :max_deadline, :stall, :max_stall, :max_requests]) do
       {:ok,
        %{
          policy: policy,
          credentials: %Credentials{by_origin: credentials},
+         unix_sockets: unix_sockets,
          max_body: opts[:max_body],
          max_deadline: opts[:max_deadline],
          stall: round(opts[:stall] * 1000),
@@ -227,6 +252,24 @@ defmodule Glebe.HTTP do
   end
 
   defp credentials(_), do: {:error, type("credentials are a map from origin to fields")}
+
+  # Returns `{:ok, %{origin => path}}`. TLS over a Unix socket would need
+  # a certificate for a name nobody resolves, so only `http` origins may
+  # name one.
+  defp unix_sockets(map) when is_map(map) do
+    Enum.reduce_while(map, {:ok, %{}}, fn {origin, path}, {:ok, acc} ->
+      with {:ok, {"http", _, _} = origin} <- Request.origin(origin),
+           true <- is_binary(path) and String.starts_with?(path, "/") and String.valid?(path) do
+        {:cont, {:ok, Map.put(acc, origin, path)}}
+      else
+        {:ok, _} -> {:halt, {:error, type("unix sockets: only an http origin names a socket")}}
+        {:error, message} -> {:halt, {:error, type("unix sockets: " <> message)}}
+        false -> {:halt, {:error, type("unix sockets: a socket's path is absolute")}}
+      end
+    end)
+  end
+
+  defp unix_sockets(_), do: {:error, type("unix sockets are a map from origin to path")}
 
   defp fields(map) do
     Enum.reduce_while(Enum.sort(map), {:ok, []}, fn {name, value}, {:ok, acc} ->
@@ -296,6 +339,7 @@ defmodule Glebe.HTTP do
         policy: state.policy,
         origins: origins,
         credentials: state.credentials.by_origin,
+        unix_sockets: state.unix_sockets,
         stall: request.stall,
         cacerts: state.cacerts
       }

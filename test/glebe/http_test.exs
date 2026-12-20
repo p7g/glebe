@@ -637,6 +637,82 @@ defmodule Glebe.HTTPTest do
     end
   end
 
+  describe "unix sockets" do
+    # A socket's path must fit in about 100 bytes, so it goes under the
+    # system's temporary directory rather than the test's.
+    defp socket_path do
+      Path.join(System.tmp_dir!(), "glebe-#{System.unique_integer([:positive])}.sock")
+    end
+
+    test "carry an origin's requests, and only that origin's", %{rt: rt} do
+      path = socket_path()
+      on_exit(fn -> File.rm(path) end)
+
+      HTTPServer.start(
+        fn req, conn -> HTTPServer.respond(conn, 200, [{"etag", "e1"}], req.body) end,
+        unix: path
+      )
+
+      network = HTTPServer.start(ok("network"))
+      origin = "http://local-api.sock"
+      http = start(rt, addresses: [], unix_sockets: %{origin => path})
+
+      req = %{
+        "url" => origin <> "/v0/config?x=1",
+        "method" => "POST",
+        "headers" => %{"if-match" => "e0"},
+        "body" => "{}",
+        "limit" => 100
+      }
+
+      assert {:ok, {200, headers, "{}"}} = request(rt, http, req)
+      assert {"etag", "e1"} in headers
+      assert_received {:http_request, ^path, seen}
+      assert seen.target == "/v0/config?x=1"
+      assert HTTPServer.header(seen, "host") == "local-api.sock"
+      assert HTTPServer.header(seen, "if-match") == "e0"
+
+      # The address policy still governs every other origin, and a
+      # scoped reference reaches the socket's origin alone.
+      assert_refused(
+        request(rt, http, %{"url" => network.url, "limit" => 10}),
+        "not_sent",
+        "forbidden"
+      )
+
+      {:ok, scoped} = Runtime.call(rt, http, {:scope, origin})
+      assert {:ok, {200, _, ""}} = request(rt, scoped, %{"url" => origin, "limit" => 10})
+
+      assert_refused(
+        request(rt, scoped, %{"url" => "http://local-api.sock:81/", "limit" => 10}),
+        "not_sent",
+        "forbidden"
+      )
+    end
+
+    test "a socket nobody listens on refuses before anything is sent", %{rt: rt} do
+      http = start(rt, addresses: [], unix_sockets: %{"http://api.sock" => socket_path()})
+
+      assert_refused(
+        request(rt, http, %{"url" => "http://api.sock/", "limit" => 10}),
+        "not_sent",
+        "connect"
+      )
+    end
+
+    test "only an http origin names an absolute path", %{rt: rt} do
+      for sockets <- [
+            %{"https://api.sock" => "/tmp/api.sock"},
+            %{"http://api.sock/v0" => "/tmp/api.sock"},
+            %{"http://api.sock" => "api.sock"},
+            %{"http://api.sock" => :api},
+            [{"http://api.sock", "/tmp/api.sock"}]
+          ] do
+        assert {:error, %{"kind" => "type"}} = HTTP.start(rt, unix_sockets: sockets)
+      end
+    end
+  end
+
   describe "guest code" do
     test "uses the library module", %{rt: rt} do
       server =
