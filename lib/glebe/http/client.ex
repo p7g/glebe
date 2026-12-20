@@ -35,7 +35,11 @@ defmodule Glebe.HTTP.Client do
   # once some server has responded to the guest's request, after which
   # every failure is `bad_response`.
   defp hop(req, ctx, opts, left, answered) do
-    case exchange(req, opts) do
+    # Open the secrets on each hop, for that hop's origin only. `follow/3`
+    # works from `req`, whose fields still hold them unopened.
+    result = with {:ok, opened} <- open(req), do: exchange(opened, opts)
+
+    case result do
       {:ok, {status, headers, _body} = response}
       when status in [301, 302, 303, 307, 308] and left > 0 ->
         case follow(req, status, headers) do
@@ -50,6 +54,16 @@ defmodule Glebe.HTTP.Client do
       {:error, sent, reason, message} ->
         sent = if answered, do: "bad_response", else: sent
         {:error, error(sent, reason, message)}
+    end
+  end
+
+  # Returns `{:ok, req}` with the secrets in `req`'s fields opened for
+  # its origin, or the error `exchange/2` returns for a request it
+  # didn't send.
+  defp open(req) do
+    case Request.open(req.headers, req.url.origin) do
+      {:ok, headers} -> {:ok, %{req | headers: headers}}
+      {:error, message} -> {:error, "not_sent", "forbidden", message}
     end
   end
 
@@ -72,7 +86,10 @@ defmodule Glebe.HTTP.Client do
           headers =
             if url.origin == req.url.origin,
               do: headers,
-              else: Enum.reject(headers, fn {lower, _, _} -> lower in Request.origin_bound() end)
+              else:
+                headers
+                |> Enum.reject(fn {lower, _, _} -> lower in Request.origin_bound() end)
+                |> Request.drop_unbound(url.origin)
 
           {:ok, %{req | url: url, method: method, body: body, headers: headers}}
         end

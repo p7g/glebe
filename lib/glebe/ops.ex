@@ -444,6 +444,7 @@ defmodule Glebe.Ops do
   end
 
   defp show({:ref, _, _}, _heap, _seen, state), do: emit("<reference>", state)
+  defp show({:secret, s}, _heap, _seen, state), do: emit("<secret #{s.name}>", state)
   defp show({:def, _, _}, _heap, _seen, state), do: emit("<actor definition>", state)
   defp show(_value, _heap, _seen, state), do: emit("<function>", state)
 
@@ -513,6 +514,7 @@ defmodule Glebe.Ops do
   def describe({:obj, id}, heap), do: "a #{Heap.kind(heap, id)}"
   def describe({:def, _, _}, _heap), do: "an actor definition"
   def describe({:ref, _, _}, _heap), do: "a reference"
+  def describe({:secret, _}, _heap), do: "a secret"
   def describe(_value, _heap), do: "a function"
 
   # ---------------------------------------------------------------------
