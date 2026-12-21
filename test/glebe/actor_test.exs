@@ -122,6 +122,35 @@ defmodule Glebe.ActorTest do
       assert Actor.call(c, {:get}) == {:ok, 15}
     end
 
+    test "a bare name reads and writes a field unless a local shadows it" do
+      source = """
+      let count = 100
+
+      actor Bare {
+        count = 0
+
+        fn add(by) {
+          count += by
+        }
+
+        on inc(by) {
+          this.add(by)
+          let later = fn() => count
+          count = count * 2
+          return later()
+        }
+
+        on shadowed(count) {
+          return count + this.count
+        }
+      }
+      """
+
+      c = start(source, "Bare")
+      assert Actor.call(c, {:inc, 3}) == {:ok, 6}
+      assert Actor.call(c, {:shadowed, 1}) == {:ok, 7}
+    end
+
     test "a failed turn leaves the state as it was" do
       c = start(@counter, "Counter")
       Actor.call(c, {:inc, 5})

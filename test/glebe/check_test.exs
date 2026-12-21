@@ -431,6 +431,33 @@ defmodule Glebe.CheckTest do
                {2, "a field's initial value can't use `this`"}
     end
 
+    test "a bare name reaches a field after locals and before the module's names" do
+      assert check!("let x = 1\n" <> actor("x = 2\non f() { x += 1\nreturn x }"))
+      assert check!(actor("x = 2\non f(x) { return x + this.x }"))
+      assert check!(actor("x = 2\non f() { return fn() => x }"))
+
+      # A field's initial value has no `this`, so another field's name
+      # reaches nothing.
+      assert error(actor("x = 1\ny = x")) == {3, "x is not defined"}
+    end
+
+    test "this.name reaches a helper too" do
+      assert check!(actor("fn h(x) { return x }\non f() { return this.h(1) }"))
+
+      assert error(actor("fn h(x) { return x }\non f() { this.h = 1 }")) ==
+               {3, "h is a helper and can't be assigned to"}
+    end
+
+    test "a field and a helper can't share a name" do
+      assert error(actor("h = 1\nfn h() {}")) ==
+               {3, "h is both a field and a helper of this actor"}
+    end
+
+    test "a migration reaches no field by bare name" do
+      assert error(actor("version 2\nx = 1\nmigrate(1, old, p) { return {\"x\": x} }")) ==
+               {4, "x is not defined"}
+    end
+
     test "an undeclared field is an error" do
       assert error(actor("on f() { this.nope = 1 }")) ==
                {2, "field nope isn't declared in this actor"}

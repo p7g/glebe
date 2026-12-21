@@ -6,8 +6,9 @@ defmodule Glebe.Check do
   rewrites each function body so later passes never look a name up. It
   changes these nodes of the tree `Glebe.Syntax` describes:
 
-      {:var, pos, name}               becomes one of
+      {:var, pos, name}               becomes one of, in this order
         {:local, pos, id}               a local variable or parameter
+        {:field, pos, name, index}      a field of the current actor
         {:helper, pos, name}            a helper of the current actor
         {:const, pos, module, name}     a module's constant
         {:fn_ref, pos, module, name}    a module's function
@@ -16,7 +17,9 @@ defmodule Glebe.Check do
       {:qualified, pos, alias, name}  becomes a :const, :fn_ref or :def_ref
                                       node, or
         {:builtin, pos, module, name}   a built-in module's function
-      {:field, pos, name}             becomes {:field, pos, name, index}
+      {:field, pos, name}             becomes {:field, pos, name, index}, or
+                                      {:helper, pos, name} when `name` is a
+                                      helper of the current actor
       {:let, pos, names, expr}        becomes {:let, pos, ids, expr}
       {:for, pos, names, iter, body}  becomes {:for, pos, ids, iter, body}
       {:try, ...}                     holds the catch variable's id, or nil
@@ -423,6 +426,17 @@ defmodule Glebe.Check do
 
     errors = unique(members.functions, "helper", path, errors)
     errors = unique(members.handlers, "handler", path, errors)
+
+    # A bare name reaches both fields and helpers, so one name can't be
+    # both.
+    field_names = MapSet.new(fields, & &1.name)
+
+    errors =
+      Enum.reduce(members.functions, errors, fn {:fn_def, pos, n, _, _}, errors ->
+        if MapSet.member?(field_names, n),
+          do: error(errors, path, pos, "#{n} is both a field and a helper of this actor"),
+          else: errors
+      end)
 
     actor_ctx = %{
       fields: fields |> Enum.with_index() |> Map.new(fn {field, i} -> {field.name, i} end),
@@ -902,7 +916,10 @@ defmodule Glebe.Check do
   end
 
   defp target({:var, pos, name} = node, st) do
-    case lookup(st, name) do
+    case lookup(st, name) || field(st, name) do
+      {:field, index} ->
+        {{:field, pos, name, index}, st}
+
       {id, _depth} ->
         {{:local, pos, id}, capture(st, id, name)}
 
@@ -919,6 +936,16 @@ defmodule Glebe.Check do
           end
 
         {node, add_error(st, pos, message)}
+    end
+  end
+
+  defp target({:field, pos, name} = node, st) do
+    case expr(node, st) do
+      {{:helper, _, _}, st} ->
+        {node, add_error(st, pos, "#{name} is a helper and can't be assigned to")}
+
+      result ->
+        result
     end
   end
 
@@ -952,7 +979,10 @@ defmodule Glebe.Check do
   defp expr({kind, _, _} = node, st) when kind in [:lit, :sym], do: {node, st}
 
   defp expr({:var, pos, name} = node, st) do
-    case lookup(st, name) do
+    case lookup(st, name) || field(st, name) do
+      {:field, index} ->
+        {{:field, pos, name, index}, st}
+
       {id, _depth} ->
         {{:local, pos, id}, capture(st, id, name)}
 
@@ -1026,6 +1056,9 @@ defmodule Glebe.Check do
 
       index = st.ctx.actor.fields[name] ->
         {{:field, pos, name, index}, st}
+
+      Map.has_key?(st.ctx.actor.helpers, name) ->
+        helper(pos, name, st)
 
       true ->
         {node, add_error(st, pos, "field #{name} isn't declared in this actor")}
@@ -1236,6 +1269,20 @@ defmodule Glebe.Check do
     do: Builtins.module?(name) or Map.has_key?(st.ctx.top.imports, name)
 
   defp lookup(st, name), do: Enum.find_value(st.scopes, &Map.get(&1, name))
+
+  # Returns `{:field, index}` when bare `name` reaches a field, or nil.
+  # A bare name reaches a field after locals and before the module's
+  # names, as an inner scope would. Field initial values and migrations
+  # have no `this`, so they reach no field.
+  defp field(%{ctx: %{actor: %{fields: fields}} = ctx}, name)
+       when not ctx.migration? and is_nil(ctx.initializer) do
+    case fields do
+      %{^name => index} -> {:field, index}
+      _ -> nil
+    end
+  end
+
+  defp field(_st, _name), do: nil
 
   # A local declared outside the current lambda is captured: it needs a
   # box, and each lambda between its declaration and this use captures it.
