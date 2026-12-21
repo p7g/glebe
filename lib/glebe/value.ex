@@ -179,7 +179,8 @@ defmodule Glebe.Value do
   list, map and box reachable from `value` once, as `{:list, items}`,
   `{:map, pairs}` in insertion order, or `{:box, value}`. A list that
   holds only numbers, symbols, booleans and nil is `{:items, tuple}` or
-  `{:array, array}` instead, its elements as `Glebe.Heap` keeps them. In `root` and in
+  `{:tree, root, count}` (see `Glebe.Heap.Tree`) instead, its elements as
+  `Glebe.Heap` keeps them. In `root` and in
   `objects`, each `{:obj, id}` becomes `{:obj, i}`, with `i` the object's
   position in `objects`, so objects shared within the value, and cycles,
   stay shared. A string or bytes value that is a view of a larger binary
@@ -293,7 +294,7 @@ defmodule Glebe.Value do
       :list ->
         # A list of numbers, symbols, booleans and nil goes as the heap
         # keeps it. Turning it into an Elixir list here and back into a
-        # tuple or an array in `unpack/1` would build the same elements
+        # tuple or a tree in `unpack/1` would build the same elements
         # twice more. It counts and charges as its elements one by one
         # would.
         case Heap.list_stored(id) do
@@ -399,7 +400,7 @@ defmodule Glebe.Value do
     fill(rest, id + 1, base)
   end
 
-  defp fill([{kind, _} = stored | rest], id, base) when kind in [:items, :array] do
+  defp fill([stored | rest], id, base) when elem(stored, 0) in [:items, :tree] do
     Heap.fill_stored(id, stored)
     fill(rest, id + 1, base)
   end

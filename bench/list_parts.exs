@@ -151,11 +151,11 @@ defmodule ListParts do
   end
 
   # The read and the write with nothing but what they need: one read of
-  # the dictionary, one :array call, one write of the dictionary.
+  # the dictionary, one tree call, one write of the dictionary.
   loop :bare_read, id, pos, _ do
     case :erlang.get(id) do
       {:list, items, _} -> :erlang.element(pos + 1, items)
-      {:list, array, [], _, _} -> :array.get(pos, array)
+      {:list, root, count, [], _, _} -> Heap.Tree.get(root, count, pos)
     end
   end
 
@@ -164,8 +164,8 @@ defmodule ListParts do
       {:list, items, s} ->
         :erlang.put(id, {:list, :erlang.setelement(pos + 1, items, i), s})
 
-      {:list, array, [], size, s} ->
-        :erlang.put(id, {:list, :array.set(pos, i, array), [], size, s})
+      {:list, root, size, [], size, s} ->
+        :erlang.put(id, {:list, Heap.Tree.set(root, size, pos, i), size, [], size, s})
     end
   end
 
