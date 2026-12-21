@@ -1,11 +1,17 @@
-// Keeps files in one directory, through a files reference. An actor
-// gets one in a message, from the host or from an actor that holds one.
+// Keeps files in one directory and the directories below it, through a
+// files reference. An actor gets one in a message, from the host or from
+// an actor that holds one.
 //
-// A name is one path segment: 1 to 255 bytes, with no `/`, `\`, NUL or
-// other control character, and not starting with `.`. A name that is a
-// symbolic link or anything but a regular file is refused, so a name
-// can't reach outside the directory. A file that doesn't exist has size
-// 0 and reads as "", and deleting one does nothing.
+// A name is a path relative to the reference's directory, such as
+// "notes" or "docs/plan.md": segments joined by `/`, each 1 to 255
+// bytes, with no `\`, NUL or other control character, and not starting
+// with `.`, so no name reaches `..` or a hidden file such as `.git`. A
+// name is at most 4096 bytes and 64 segments. A name that is a symbolic
+// link or anything but a regular file is refused, and so is one that
+// passes through a link or a file, so a name can't reach outside the
+// directory. A file that doesn't exist has size 0 and reads as "", and
+// deleting one does nothing. Writing or appending to a file makes the
+// directories its name passes through.
 //
 // Offsets and counts are in bytes. A read that starts inside a
 // character raises `bad_value`, since its bytes aren't text; offsets
@@ -60,9 +66,18 @@ fn delete(files, name) {
   return call(files, (:delete, name))
 }
 
+/// Returns the entries of the directory `dir`, "" for the reference's
+/// own, sorted: each file's name, and each directory's name with a `/`
+/// after it, such as "docs/". Leaves out names that start with `.` and
+/// anything but files and directories, such as links. Raises
+/// `file_failed` when `dir` isn't a directory.
+fn list(files, dir) {
+  return call(files, (:list, dir))
+}
+
 /// Returns a reference to the same directory that takes only `append`,
-/// `read`, `read_bytes`, `size`, `append_only` and `only`, so it can't
-/// change what is already written.
+/// `read`, `read_bytes`, `size`, `list`, `append_only`, `only` and
+/// `subdir`, so it can't change what is already written.
 fn append_only(files) {
   return call(files, (:append_only,))
 }
@@ -72,4 +87,16 @@ fn append_only(files) {
 /// one file can only make another to that same file.
 fn only(files, name) {
   return call(files, (:only, name))
+}
+
+/// Returns a reference to the directory `dir` below the reference's
+/// own, which reaches only the files under it, with the same messages
+/// as `files`; names it takes are relative to `dir`. `dir` must exist.
+/// Raises `file_failed` when it isn't a directory, or when `files`
+/// reaches only one file.
+///
+///     let task = Files.subdir(files, "tasks/home-3")
+///     Files.write(task, "docs/plan.md", "...")
+fn subdir(files, dir) {
+  return call(files, (:subdir, dir))
 }

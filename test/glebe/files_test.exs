@@ -95,13 +95,25 @@ defmodule Glebe.FilesTest do
     on_exit(fn -> File.rm(outside) end)
     File.ln_s!(outside, Path.join(c.dir, "link"))
     File.mkdir!(Path.join(c.dir, "sub"))
+    File.write!(Path.join(c.dir, "plain"), "")
+    File.ln_s!(Path.dirname(outside), Path.join(c.dir, "dirlink"))
+    File.ln_s!(Path.dirname(outside), Path.join([c.dir, "sub", "up"]))
 
     for name <- [
           "..",
           ".",
           "../x",
           "/etc/passwd",
-          "a/b",
+          "a//b",
+          "a/",
+          "/a",
+          "a/../b",
+          "a/./b",
+          "sub/.hidden",
+          ".git/config",
+          "dirlink/" <> Path.basename(outside),
+          "sub/up/" <> Path.basename(outside),
+          "plain/x",
           "a\\b",
           "",
           ".hidden",
@@ -118,6 +130,17 @@ defmodule Glebe.FilesTest do
 
     assert File.read!(outside) == "secret"
     assert {:error, %{"kind" => "type"}} = call(c, {:read, :name, 0, 10})
+
+    for dir <- ["dirlink", "sub/up", "plain", "link", "missing", ".", "..", "/"] do
+      assert {:error, %{"kind" => "file_failed"}} = call(c, {:list, dir}), inspect(dir)
+      assert {:error, %{"kind" => "file_failed"}} = call(c, {:subdir, dir}), inspect(dir)
+    end
+
+    # Writes never follow a link out either, and make nothing outside.
+    assert {:error, %{"kind" => "file_failed"}} =
+             call(c, {:write, "dirlink/new", "x"})
+
+    refute File.exists?(Path.join(Path.dirname(outside), "new"))
   end
 
   test "the append-only facet refuses anything but appends and reads", c do
@@ -165,6 +188,71 @@ defmodule Glebe.FilesTest do
     assert {:ok, one} = call(c, also, {:only, "log"})
     assert {:error, %{"kind" => "no_handler"}} = call(c, one, {:delete, "log"})
     assert {:ok, {"secret", 6}} = call(c, {:read, "other", 0, 10})
+  end
+
+  test "names are paths, and writes make the directories they pass through", c do
+    assert {:ok, nil} = call(c, {:write, "docs/notes/plan.md", "plan"})
+    assert {:ok, 0} = call(c, {:append, "docs/log", "a"})
+    assert File.read!(Path.join([c.dir, "docs", "notes", "plan.md"])) == "plan"
+    assert {:ok, {"plan", 4}} = call(c, {:read, "docs/notes/plan.md", 0, 10})
+    assert {:ok, 4} = call(c, {:size, "docs/notes/plan.md"})
+    assert {:ok, {"", 0}} = call(c, {:read, "missing/dir/file", 0, 10})
+    assert {:ok, 0} = call(c, {:size, "missing/file"})
+    assert {:ok, nil} = call(c, {:delete, "missing/file"})
+
+    File.write!(Path.join([c.dir, "docs", ".hidden"]), "")
+    File.ln_s!("/etc", Path.join([c.dir, "docs", "etc"]))
+    assert {:ok, ["docs/"]} = call(c, {:list, ""})
+    assert {:ok, ["log", "notes/"]} = call(c, {:list, "docs"})
+
+    assert {:ok, nil} = call(c, {:delete, "docs/notes/plan.md"})
+    refute File.exists?(Path.join([c.dir, "docs", "notes", "plan.md"]))
+    assert {:ok, []} = call(c, {:list, "docs/notes"})
+  end
+
+  test "a subdirectory reference reaches only what is below it", c do
+    assert {:ok, nil} = call(c, {:write, "secret", "s"})
+    assert {:ok, nil} = call(c, {:write, "tasks/a/main.glebe", "a"})
+    assert {:ok, nil} = call(c, {:write, "tasks/b/main.glebe", "b"})
+    assert {:ok, tasks} = call(c, {:subdir, "tasks"})
+    assert {:ok, a} = call(c, tasks, {:subdir, "a"})
+
+    assert {:ok, {"a", 1}} = call(c, a, {:read, "main.glebe", 0, 10})
+    assert {:ok, ["main.glebe"]} = call(c, a, {:list, ""})
+    assert {:ok, nil} = call(c, a, {:write, "src/new.glebe", "n"})
+    assert File.read!(Path.join([c.dir, "tasks", "a", "src", "new.glebe"])) == "n"
+
+    # Nothing climbs out of it, by name or by narrowing.
+    for name <- ["../b/main.glebe", "../../secret", "/secret"] do
+      assert {:error, %{"kind" => "file_failed"}} = call(c, a, {:read, name, 0, 10})
+      assert {:error, %{"kind" => "file_failed"}} = call(c, a, {:subdir, name})
+    end
+
+    # It keeps the mode it was made with, and narrows further.
+    assert {:ok, log} = call(c, a, {:append_only})
+    assert {:ok, src} = call(c, log, {:subdir, "src"})
+    assert {:error, %{"kind" => "no_handler"}} = call(c, src, {:write, "new.glebe", "x"})
+    assert {:ok, 1} = call(c, src, {:append, "new.glebe", "x"})
+    assert {:ok, one} = call(c, a, {:only, "src/new.glebe"})
+    assert {:ok, {"nx", 2}} = call(c, one, {:read, "src/new.glebe", 0, 10})
+    assert {:error, %{"kind" => "file_failed"}} = call(c, one, {:read, "main.glebe", 0, 10})
+    assert {:error, %{"kind" => "file_failed"}} = call(c, one, {:list, ""})
+    assert {:error, %{"kind" => "file_failed"}} = call(c, one, {:subdir, "src"})
+
+    # A directory swapped for a link afterwards is refused too.
+    File.rm_rf!(Path.join([c.dir, "tasks", "b"]))
+    File.ln_s!(c.dir, Path.join([c.dir, "tasks", "b"]))
+    assert {:error, %{"kind" => "file_failed"}} = call(c, tasks, {:subdir, "b"})
+    assert {:error, %{"kind" => "file_failed"}} = call(c, tasks, {:read, "b/secret", 0, 10})
+    assert {:error, %{"kind" => "file_failed"}} = call(c, tasks, {:list, "b"})
+
+    # So is a reference made before the swap.
+    File.rm_rf!(Path.join([c.dir, "tasks", "a"]))
+    File.ln_s!(c.dir, Path.join([c.dir, "tasks", "a"]))
+    assert {:error, %{"kind" => "file_failed"}} = call(c, a, {:read, "secret", 0, 10})
+    assert {:error, %{"kind" => "file_failed"}} = call(c, a, {:list, ""})
+    assert {:error, %{"kind" => "file_failed"}} = call(c, a, {:write, "secret", "x"})
+    assert File.read!(Path.join(c.dir, "secret")) == "s"
   end
 
   test "guest code uses the library module", c do
