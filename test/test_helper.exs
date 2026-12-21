@@ -116,4 +116,18 @@ end
 # processes, which no collection pass can search.
 Application.put_env(:glebe, :collect_code_after, :never)
 
-ExUnit.start()
+# Run the tests of the operating system sandbox only where one exists,
+# and those of one platform's sandbox only on that platform.
+sandbox_exclusions =
+  case :os.type() do
+    {:unix, :darwin} ->
+      [:linux | if(File.exists?("/usr/bin/sandbox-exec"), do: [], else: [:sandbox])]
+
+    {:unix, :linux} ->
+      if System.find_executable("bwrap"), do: [], else: [:sandbox, :linux]
+
+    _ ->
+      [:sandbox, :linux]
+  end
+
+ExUnit.start(exclude: sandbox_exclusions)

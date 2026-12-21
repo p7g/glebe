@@ -1,0 +1,606 @@
+defmodule Glebe.SandboxPolicyTest do
+  use ExUnit.Case, async: true
+
+  import Bitwise
+
+  alias Glebe.Sandbox.Policy
+
+  setup do
+    dir = Path.join(System.tmp_dir!(), "glebe-policy-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(Path.join(dir, "a/b"))
+    on_exit(fn -> File.rm_rf!(dir) end)
+    {:ok, real} = Policy.real_path(dir)
+    %{dir: dir, real: real}
+  end
+
+  test "real paths follow links and drop dot segments", c do
+    File.ln_s!("a/b", Path.join(c.dir, "rel"))
+    File.ln_s!(Path.join(c.real, "a"), Path.join(c.dir, "abs"))
+
+    assert {:ok, real_b} = Policy.real_path(Path.join(c.dir, "a/b"))
+    assert real_b == Path.join(c.real, "a/b")
+    assert Policy.real_path(Path.join(c.dir, "rel")) == {:ok, real_b}
+    assert Policy.real_path(Path.join(c.dir, "abs/b")) == {:ok, real_b}
+    assert Policy.real_path(Path.join(c.dir, "a/./b/../b")) == {:ok, real_b}
+    assert Policy.real_path(Path.join(c.dir, "rel/..")) == {:ok, Path.join(c.real, "a")}
+    assert {:error, :enoent} = Policy.real_path(Path.join(c.dir, "none"))
+    assert {:error, :relative} = Policy.real_path("a/b")
+
+    File.ln_s!("loop", Path.join(c.dir, "loop"))
+    assert {:error, :eloop} = Policy.real_path(Path.join(c.dir, "loop"))
+  end
+
+  test "a directory is inside itself and its ancestors, not beside them" do
+    assert Policy.inside?("/a/b", "/a")
+    assert Policy.inside?("/a", "/a")
+    assert Policy.inside?("/a", "/")
+    refute Policy.inside?("/ab", "/a")
+    refute Policy.inside?("/a", "/a/b")
+  end
+
+  @scope %{
+    read: ["/srv/repo", "/srv/task"],
+    write: ["/srv/task"],
+    env: %{},
+    cpu: 1,
+    memory: 1,
+    wall: 1,
+    output: 1
+  }
+
+  test "the Seatbelt profile denies by default and names paths only as parameters" do
+    args =
+      Policy.seatbelt(@scope, [{"/usr", "/usr"}, {"/etc", "/private/etc"}], "git", ["status"])
+
+    ["-p", profile | rest] = args
+
+    assert profile =~ "(deny default)"
+    refute profile =~ "network"
+    refute profile =~ "mach-lookup"
+    refute profile =~ "/srv"
+    refute profile =~ "/usr"
+    assert profile =~ ~s{(allow file-read* file-write* (subpath (param "W0")))}
+
+    {defines, ["--", "git", "status"]} = Enum.split_while(rest, &(&1 != "--"))
+
+    params =
+      defines
+      |> Enum.chunk_every(2)
+      |> Map.new(fn ["-D", kv] -> List.to_tuple(String.split(kv, "=", parts: 2)) end)
+
+    assert params["S0"] == "/usr"
+    assert params["S1"] == "/private/etc"
+    # The writable directory is readable through its write rule.
+    assert params["R0"] == "/srv/repo"
+    refute Map.has_key?(params, "R1")
+    assert params["W0"] == "/srv/task"
+    assert "/srv" in Map.values(params)
+    assert "/private" in Map.values(params)
+  end
+
+  test "bubblewrap binds read-only directories, then the writable ones inside them" do
+    scope = %{@scope | read: ["/srv", "/srv/task"], write: ["/srv/task"]}
+    args = Policy.bubblewrap(scope, [{"/usr", "/usr"}], "git", ["status"], "/srv/task")
+
+    assert ["--die-with-parent", "--new-session", "--unshare-all", "--seccomp", "3" | _] = args
+    joined = Enum.join(args, " ")
+    assert joined =~ "--ro-bind /usr /usr"
+    assert joined =~ "--ro-bind /srv /srv --bind /srv/task /srv/task"
+    refute joined =~ "--ro-bind /srv/task"
+    refute joined =~ "--share-net"
+    assert Enum.take(args, -5) == ["--chdir", "/srv/task", "--", "git", "status"]
+  end
+
+  # AF_UNIX and AF_INET, from sys/socket.h.
+  @af_unix 1
+  @af_inet 2
+
+  for {arch, audit, socket, other} <- [
+        {:x86_64, 0xC000003E, 41, 0xC00000B7},
+        {:aarch64, 0xC00000B7, 198, 0xC000003E}
+      ] do
+    test "the #{arch} seccomp filter refuses Unix sockets and io_uring, and allows the rest" do
+      filter = Policy.seccomp(unquote(arch))
+      eperm = 0x00050000 ||| 1
+      allow = 0x7FFF0000
+
+      assert bpf(filter, unquote(audit), unquote(socket), [@af_unix]) == eperm
+      assert bpf(filter, unquote(audit), unquote(socket), [@af_unix ||| 1 <<< 32]) == eperm
+      assert bpf(filter, unquote(audit), unquote(socket), [@af_inet]) == allow
+      assert bpf(filter, unquote(audit), 425, [0]) == eperm
+      assert bpf(filter, unquote(audit), 0x40000000 + 41, [@af_unix]) == eperm
+      assert bpf(filter, unquote(audit), 0, [@af_unix]) == allow
+      assert bpf(filter, unquote(other), unquote(socket), [@af_inet]) == 0x80000000
+    end
+  end
+
+  # Runs the classic BPF program `filter` on a seccomp_data for the
+  # system call `nr` with `args`, and returns what it returns. Knows the
+  # instructions the filter uses: load absolute, jeq, jge and ret.
+  defp bpf(filter, arch, nr, args) do
+    args = args ++ List.duplicate(0, 6 - length(args))
+
+    data =
+      <<nr::little-32, arch::little-32, 0::little-64>> <>
+        for a <- args, into: <<>>, do: <<a::little-64>>
+
+    run(filter, data, 0, 0)
+  end
+
+  defp run(filter, data, pc, acc) do
+    <<code::little-16, jt::8, jf::8, k::little-32>> = binary_part(filter, pc * 8, 8)
+
+    case code do
+      0x20 ->
+        <<_::binary-size(k), value::little-32, _::binary>> = data
+        run(filter, data, pc + 1, value)
+
+      0x15 ->
+        run(filter, data, pc + 1 + if(acc == k, do: jt, else: jf), acc)
+
+      0x35 ->
+        run(filter, data, pc + 1 + if(acc >= k, do: jt, else: jf), acc)
+
+      0x06 ->
+        k
+    end
+  end
+end
+
+defmodule Glebe.SandboxTest do
+  use ExUnit.Case, async: true
+
+  @moduletag :sandbox
+
+  alias Glebe.{Code, Runtime, Sandbox}
+  alias Glebe.Sandbox.Policy
+
+  @agent """
+  import "glebe/sandbox"
+
+  actor Agent {
+    on build(sandbox, dir) {
+      let narrow = Sandbox.within(sandbox, {"read": [dir], "write": [dir], "env": ["PATH"], "wall": 20})
+      let made = Sandbox.run(narrow, "sh", ["-c", "echo built > out && cat out"], dir)
+      let outside = Sandbox.run(narrow, "sh", ["-c", "echo x > ../escaped"], dir)
+      return (made["status"], made["stdout"], outside["status"], Sandbox.allowed(narrow))
+    }
+
+    on refused(sandbox, dir) {
+      try {
+        Sandbox.within(sandbox, {"write": ["/"]})
+      } catch err {
+        return (err["kind"], err["reason"])
+      }
+    }
+  }
+  """
+
+  setup do
+    base = Path.join(System.tmp_dir!(), "glebe-sandbox-#{System.unique_integer([:positive])}")
+    for d <- ["read", "write", "other"], do: File.mkdir_p!(Path.join(base, d))
+    on_exit(fn -> File.rm_rf!(base) end)
+    {:ok, base} = Policy.real_path(base)
+
+    {:ok, rt} = Runtime.start_link()
+
+    {:ok, sandbox} =
+      Sandbox.start(rt,
+        read: [Path.join(base, "read")],
+        write: [Path.join(base, "write")],
+        env: %{"PATH" => "/usr/bin:/bin", "A" => "1", "B" => "two words"},
+        wall: 20
+      )
+
+    %{
+      rt: rt,
+      sandbox: sandbox,
+      base: base,
+      read: Path.join(base, "read"),
+      write: Path.join(base, "write"),
+      other: Path.join(base, "other")
+    }
+  end
+
+  defp call(c, ref \\ nil, msg), do: Runtime.call(c.rt, ref || c.sandbox, msg, timeout: 30_000)
+
+  defp run!(c, ref \\ nil, program, args, dir) do
+    {:ok, result} = call(c, ref, {:run, program, args, dir})
+    result
+  end
+
+  defp within!(c, scope) do
+    {:ok, ref} = call(c, {:within, scope})
+    ref
+  end
+
+  test "runs a program and returns its status, stdout and stderr", c do
+    result = run!(c, "sh", ["-c", "echo out; echo err >&2; exit 3"], c.write)
+
+    assert result == %{
+             "status" => 3,
+             "stdout" => "out\n",
+             "stderr" => "err\n",
+             "truncated" => false,
+             "killed" => nil
+           }
+
+    assert %{"status" => 0, "stdout" => out} = run!(c, "pwd", [], c.write)
+    assert out == c.write <> "\n"
+  end
+
+  test "writes outside the writable directories fail", c do
+    File.write!(Path.join(c.read, "kept"), "original")
+    File.ln_s!(c.other, Path.join(c.write, "link"))
+
+    assert %{"status" => 0} = run!(c, "sh", ["-c", "echo inside > made"], c.write)
+    assert File.read!(Path.join(c.write, "made")) == "inside\n"
+
+    for target <- [
+          Path.join(c.other, "made"),
+          Path.join(c.read, "made"),
+          Path.join(c.read, "kept"),
+          Path.join(c.write, "link/made"),
+          Path.join(c.base, "made")
+        ] do
+      result = run!(c, "sh", ["-c", "echo outside > \"$1\"", "sh", target], c.write)
+      assert result["status"] != 0, target
+      assert result["stderr"] =~ ~r/not permitted|Read-only|denied/i, target
+    end
+
+    assert %{"status" => s} = run!(c, "rm", [Path.join(c.read, "kept")], c.write)
+    assert s != 0
+    assert %{"status" => s} = run!(c, "mkdir", [Path.join(c.other, "d")], c.write)
+    assert s != 0
+
+    assert File.read!(Path.join(c.read, "kept")) == "original"
+    assert File.ls!(c.other) == []
+    assert Enum.sort(File.ls!(c.base)) == ["other", "read", "write"]
+  end
+
+  test "reads reach only the readable directories", c do
+    File.write!(Path.join(c.read, "f"), "readable")
+    File.write!(Path.join(c.other, "f"), "hidden")
+
+    assert %{"status" => 0, "stdout" => "readable"} =
+             run!(c, "cat", [Path.join(c.read, "f")], c.write)
+
+    assert %{"status" => s, "stdout" => ""} = run!(c, "cat", [Path.join(c.other, "f")], c.write)
+    assert s != 0
+    assert %{"status" => s} = run!(c, "ls", [c.other], c.write)
+    assert s != 0
+  end
+
+  # Perl programs that try the network and print "reached" when they
+  # get through.
+  @tcp ~S|use IO::Socket::INET; IO::Socket::INET->new(PeerAddr => $ARGV[0], Timeout => 3) or die "refused: $!\n"; print "reached"|
+  @udp ~S|use IO::Socket::INET; my $s = IO::Socket::INET->new(PeerAddr => $ARGV[0], Proto => "udp") or die "refused: $!\n"; defined $s->send("x") or die "refused: $!\n"; print "reached"|
+  @unix ~S|use IO::Socket::UNIX; IO::Socket::UNIX->new(Peer => $ARGV[0]) or die "refused: $!\n"; print "reached"|
+  @resolve ~S|use Socket qw(getaddrinfo); my ($err) = getaddrinfo($ARGV[0], "http", {socktype => 1}); die "unresolved: $err\n" if $err; print "reached"|
+
+  test "network connections are blocked: TCP, UDP, loopback, Unix sockets and DNS", c do
+    {:ok, listener} = :gen_tcp.listen(0, ip: {127, 0, 0, 1}, active: false)
+    {:ok, port} = :inet.port(listener)
+    socket = Path.join(c.write, "s")
+    {:ok, unix} = :gen_tcp.listen(0, ifaddr: {:local, socket}, active: false)
+
+    # Each of these reaches its target from outside the sandbox.
+    local = [
+      {@tcp, "127.0.0.1:#{port}"},
+      {@udp, "127.0.0.1:53"},
+      {@unix, socket}
+    ]
+
+    # The system resolver's socket on macOS, which every lookup goes through.
+    resolver =
+      if File.exists?("/var/run/mDNSResponder"), do: [{@unix, "/var/run/mDNSResponder"}], else: []
+
+    for {code, arg} <- local ++ resolver do
+      assert {"reached", 0} = System.cmd("perl", ["-e", code, arg], stderr_to_stdout: true)
+    end
+
+    # These need the internet, which the host may not have, so only the
+    # refusal inside the sandbox is checked.
+    remote = [{@tcp, "1.1.1.1:443"}, {@udp, "1.1.1.1:53"}, {@resolve, "example.com"}]
+
+    for {code, arg} <- local ++ resolver ++ remote do
+      result = run!(c, "perl", ["-e", code, arg], c.write)
+      assert result["status"] != 0, inspect({arg, result})
+      assert result["stdout"] == "", inspect({arg, result})
+      assert result["stderr"] =~ ~r/refused|unresolved/, inspect({arg, result})
+    end
+
+    :gen_tcp.close(listener)
+    :gen_tcp.close(unix)
+  end
+
+  test "a runaway process is killed at its CPU limit", c do
+    sandbox = within!(c, %{"cpu" => 1})
+
+    {time, {:ok, result}} =
+      :timer.tc(fn -> call(c, sandbox, {:run, "sh", ["-c", "while :; do :; done"], c.write}) end)
+
+    # SIGXCPU at the soft limit, or SIGKILL a second later.
+    assert result["status"] in [128 + 24, 128 + 9]
+    assert result["killed"] == nil
+    assert time < 10_000_000
+  end
+
+  test "a run is killed at its wall-clock limit, with what it left running", c do
+    sandbox = within!(c, %{"wall" => 1})
+    marker = Path.join(c.write, "pids")
+
+    {time, {:ok, result}} =
+      :timer.tc(fn ->
+        call(c, sandbox, {:run, "sh", ["-c", "sleep 60 & echo $! > pids; sleep 60"], c.write})
+      end)
+
+    assert %{"killed" => "wall", "status" => 137} = result
+    assert time < 8_000_000
+    assert_dead(marker)
+  end
+
+  test "a run is killed at its memory limit", c do
+    sandbox = within!(c, %{"memory" => 50_000_000})
+    result = run!(c, sandbox, "perl", ["-e", "$x = 'a' x 400_000_000; sleep 10"], c.write)
+    assert %{"killed" => "memory", "status" => 137} = result
+  end
+
+  test "a process left behind after the program ends is killed", c do
+    marker = Path.join(c.write, "pids")
+
+    {time, result} =
+      :timer.tc(fn ->
+        run!(c, "sh", ["-c", "sleep 60 > /dev/null 2>&1 & echo $! > pids"], c.write)
+      end)
+
+    assert %{"status" => 0, "killed" => nil} = result
+    assert time < 8_000_000
+    assert_dead(marker)
+  end
+
+  test "output past the size limit is cut off, for stdout and stderr apart", c do
+    sandbox = within!(c, %{"output" => 1000})
+
+    script =
+      "head -c 5000 /dev/zero | tr '\\0' a; head -c 10 /dev/zero | tr '\\0' e >&2; echo done > after"
+
+    result = run!(c, sandbox, "sh", ["-c", script], c.write)
+
+    assert %{"status" => 0, "truncated" => true, "killed" => nil} = result
+    assert result["stdout"] == String.duplicate("a", 1000)
+    assert result["stderr"] == String.duplicate("e", 10)
+    # The program went on past the limit.
+    assert File.read!(Path.join(c.write, "after")) == "done\n"
+  end
+
+  test "run_bytes keeps bytes that aren't UTF-8, and run replaces them", c do
+    script = "printf 'a\\377b'"
+
+    assert {:ok, %{"stdout" => %Glebe.Bytes{data: <<?a, 255, ?b>>}}} =
+             call(c, {:run_bytes, "sh", ["-c", script], c.write})
+
+    assert %{"stdout" => "a�b"} = run!(c, "sh", ["-c", script], c.write)
+  end
+
+  test "only the given environment variables reach the program", c do
+    System.put_env("GLEBE_SANDBOX_HOST_ONLY", "leaked")
+    on_exit(fn -> System.delete_env("GLEBE_SANDBOX_HOST_ONLY") end)
+
+    assert %{"stdout" => out} = run!(c, "env", [], c.write)
+
+    assert out |> String.split("\n", trim: true) |> Enum.sort() == [
+             "A=1",
+             "B=two words",
+             "PATH=/usr/bin:/bin"
+           ]
+
+    sandbox = within!(c, %{"env" => ["A"]})
+    assert %{"stdout" => "A=1\n"} = run!(c, sandbox, "/usr/bin/env", [], c.write)
+
+    none = within!(c, %{"env" => []})
+    assert %{"stdout" => "", "status" => 0} = run!(c, none, "/usr/bin/env", [], c.write)
+  end
+
+  test "narrowing only shrinks what a reference allows", c do
+    sub = Path.join(c.write, "sub")
+    File.mkdir_p!(sub)
+
+    narrow =
+      within!(c, %{"read" => [sub], "write" => [sub], "env" => ["A"], "cpu" => 5, "wall" => 3})
+
+    {:ok, allowed} = call(c, narrow, {:allowed})
+
+    assert %{"read" => [^sub], "write" => [^sub], "env" => ["A"], "cpu" => 5, "wall" => 3} =
+             allowed
+
+    assert {:error, %{"kind" => "sandbox", "reason" => "outside"}} =
+             call(c, narrow, {:run, "pwd", [], c.write})
+
+    assert %{"status" => s} = run!(c, narrow, "sh", ["-c", "echo x > ../x"], sub)
+    assert s != 0
+    refute File.exists?(Path.join(c.write, "x"))
+
+    for scope <- [
+          %{"write" => [c.write]},
+          %{"read" => [c.read]},
+          %{"read" => ["/"]},
+          %{"env" => ["B"]}
+        ] do
+      assert {:error, %{"kind" => "sandbox", "reason" => "outside"}} =
+               call(c, narrow, {:within, scope}),
+             inspect(scope)
+    end
+
+    assert {:error, %{"kind" => "limits"}} = call(c, narrow, {:within, %{"cpu" => 6}})
+    assert {:error, %{"kind" => "limits"}} = call(c, {:within, %{"memory" => 1.0e12}})
+    assert {:error, %{"kind" => "type"}} = call(c, {:within, %{"cpu" => 0}})
+    assert {:error, %{"kind" => "type"}} = call(c, {:within, %{"network" => true}})
+    assert {:error, %{"kind" => "type"}} = call(c, {:within, %{"read" => [c.read]}})
+
+    # A read-only reference to the writable directory.
+    reader = within!(c, %{"write" => []})
+    {:ok, %{"write" => [], "read" => read}} = call(c, reader, {:allowed})
+    assert c.write in read
+    assert %{"status" => s} = run!(c, reader, "sh", ["-c", "echo x > y"], c.write)
+    assert s != 0
+
+    # A link can't lead a narrower scope outside.
+    File.ln_s!(c.other, Path.join(sub, "out"))
+
+    assert {:error, %{"reason" => "outside"}} =
+             call(c, narrow, {:within, %{"read" => [Path.join(sub, "out")]}})
+  end
+
+  test "a run's directory must exist and be readable, and arguments are checked", c do
+    assert {:error, %{"reason" => "outside"}} = call(c, {:run, "pwd", [], c.other})
+
+    assert {:error, %{"reason" => "not_found"}} =
+             call(c, {:run, "pwd", [], Path.join(c.write, "none")})
+
+    assert {:error, %{"reason" => "not_found"}} = call(c, {:run, "pwd", [], "relative"})
+    assert {:error, %{"kind" => "type"}} = call(c, {:run, "pwd", "args", c.write})
+    assert {:error, %{"kind" => "type"}} = call(c, {:run, "", [], c.write})
+    assert {:error, %{"kind" => "type"}} = call(c, {:run, "echo", ["a\0b"], c.write})
+    assert %{"status" => s, "stderr" => err} = run!(c, "no-such-program", [], c.write)
+    assert s != 0 and err != ""
+  end
+
+  test "runs past the limit at once are refused", c do
+    {:ok, sandbox} = Sandbox.start(c.rt, write: [c.write], max_runs: 1)
+
+    task =
+      Task.async(fn ->
+        Runtime.call(c.rt, sandbox, {:run, "sleep", ["2"], c.write}, timeout: 10_000)
+      end)
+
+    Process.sleep(300)
+
+    assert {:error, %{"reason" => "busy"}} =
+             Runtime.call(c.rt, sandbox, {:run, "true", [], c.write})
+
+    assert {:ok, %{"status" => 0}} = Task.await(task, 10_000)
+  end
+
+  test "the host's options are checked", c do
+    assert {:error, %{"kind" => "type"}} = Sandbox.start(c.rt, write: [Path.join(c.base, "none")])
+    assert {:error, %{"kind" => "type"}} = Sandbox.start(c.rt, env: %{"A=B" => "x"})
+    assert {:error, %{"kind" => "type"}} = Sandbox.start(c.rt, cpu: 0)
+  end
+
+  @git Enum.find(
+         ["/Library/Developer/CommandLineTools/usr/bin/git", "/usr/bin/git"],
+         &File.exists?/1
+       )
+
+  @tag skip: !@git && "no git in the system directories"
+  test "git works on a repository in a writable directory", c do
+    sandbox =
+      within!(c, %{"env" => ["PATH"]})
+
+    script = """
+    git init -q repo && cd repo &&
+    echo a > f && git add f &&
+    git -c user.name=t -c user.email=t@example.com commit -qm one &&
+    git rm -q f && git -c user.name=t -c user.email=t@example.com commit -qm two &&
+    git log --format=%s
+    """
+
+    path = Path.dirname(@git) <> ":/usr/bin:/bin"
+
+    result =
+      run!(
+        c,
+        sandbox,
+        "/usr/bin/env",
+        ["PATH=#{path}", "HOME=#{c.write}", "sh", "-c", script],
+        c.write
+      )
+
+    assert %{"status" => 0, "stdout" => "two\none\n"} = result
+  end
+
+  test "guest code runs programs through the library module", c do
+    {:ok, _} = Code.load(c.rt, %{"agent" => @agent})
+    {:ok, agent, _} = Runtime.spawn_root(c.rt, "agent.Agent")
+    dir = c.write
+
+    assert {:ok, {0, "built\n", status, allowed}} =
+             Runtime.call(c.rt, agent, {:build, c.sandbox, dir}, timeout: 30_000)
+
+    assert status != 0
+    assert %{"read" => [^dir], "write" => [^dir], "env" => ["PATH"], "wall" => 20} = allowed
+    refute File.exists?(Path.join(c.base, "escaped"))
+
+    assert {:ok, {"sandbox", "outside"}} = Runtime.call(c.rt, agent, {:refused, c.sandbox, dir})
+
+    docs = Glebe.Docs.docs("glebe/sandbox")
+    assert docs =~ "fn run(sandbox, program, args, dir)"
+    assert docs =~ "on run(program, args, dir)"
+  end
+
+  # Waits for the process whose id the file `marker` holds to end.
+  defp assert_dead(marker) do
+    pid = marker |> File.read!() |> String.trim()
+
+    dead =
+      Enum.any?(1..50, fn _ ->
+        {_, status} = System.cmd("/bin/kill", ["-0", pid], stderr_to_stdout: true)
+        status != 0 or (Process.sleep(100) && false)
+      end)
+
+    assert dead, "process #{pid} is still running"
+  end
+end
+
+defmodule Glebe.SandboxLinuxTest do
+  use ExUnit.Case, async: true
+
+  # Bubblewrap runs only on Linux.
+  @moduletag :linux
+  @moduletag :sandbox
+
+  alias Glebe.{Runtime, Sandbox}
+  alias Glebe.Sandbox.Policy
+
+  setup do
+    dir = Path.join(System.tmp_dir!(), "glebe-sandbox-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(dir)
+    on_exit(fn -> File.rm_rf!(dir) end)
+    {:ok, dir} = Policy.real_path(dir)
+    {:ok, rt} = Runtime.start_link()
+    {:ok, sandbox} = Sandbox.start(rt, write: [dir], wall: 20)
+    %{rt: rt, sandbox: sandbox, dir: dir}
+  end
+
+  test "a process that leaves its group and parent still ends with the run", c do
+    script = ~S"""
+    use POSIX;
+    exit if fork;
+    POSIX::setsid();
+    exit if fork;
+    open my $f, ">", "pids"; print $f $$; close $f;
+    sleep 60;
+    """
+
+    assert {:ok, %{"status" => 0}} =
+             Runtime.call(c.rt, c.sandbox, {:run, "perl", ["-e", script], c.dir}, timeout: 30_000)
+
+    Process.sleep(500)
+    # The id is the process's in the run's PID namespace, so look for
+    # the command instead.
+    {out, _} = System.cmd("ps", ["-A", "-o", "args="])
+    refute out =~ "sleep 60"
+  end
+
+  test "a Unix socket can't be made, even in a writable directory", c do
+    code =
+      ~S{use IO::Socket::UNIX; IO::Socket::UNIX->new(Local => "s", Listen => 1) or die "refused: $!\n"}
+
+    assert {:ok, %{"status" => s, "stderr" => err}} =
+             Runtime.call(c.rt, c.sandbox, {:run, "perl", ["-e", code], c.dir}, timeout: 30_000)
+
+    assert s != 0
+    assert err =~ "refused"
+  end
+end

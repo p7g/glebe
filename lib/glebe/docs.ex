@@ -38,6 +38,7 @@ defmodule Glebe.Docs do
     Glebe.Registry,
     Glebe.Runtimes,
     Glebe.Runtimes.Child,
+    Glebe.Sandbox,
     Glebe.Secrets,
     Glebe.Socket,
     Glebe.Socket.Connection,
