@@ -25,6 +25,8 @@ defmodule Glebe.Library do
       a `Glebe.Listener`.
     * `glebe/secrets` - `get`, `names` and `only`, over a
       `Glebe.Secrets`.
+    * `glebe/sandbox` - `run`, `run_bytes`, `within` and `allowed`, over
+      a `Glebe.Sandbox`.
 
   Each function of the modules over a native sends one message with
   `call` and returns the reply, so a mistake in a message's name or
