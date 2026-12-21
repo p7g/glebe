@@ -24,9 +24,9 @@ defmodule HeapPaths do
   # A push that stores the new list and counts nothing.
   def push_uncounted({:obj, id} = list, i) when i < @n do
     case :erlang.get(id) do
-      {:list, array, pushed, size, s} ->
+      {:list, root, count, pushed, size, s} ->
         case :erlang.get(@stamp) do
-          ^s -> :erlang.put(id, {:list, array, [i | pushed], size + 1, s})
+          ^s -> :erlang.put(id, {:list, root, count, [i | pushed], size + 1, s})
           _ -> Heap.list_push(id, i)
         end
 
@@ -53,9 +53,9 @@ defmodule HeapPaths do
 
   def set_lean({:obj, id} = list, i) when i < @n do
     case :erlang.get(id) do
-      {:list, array, [], size, s} ->
+      {:list, root, size, [], size, s} ->
         case :erlang.get(@stamp) do
-          ^s -> :erlang.put(id, {:list, :array.set(i, i, array), [], size, s})
+          ^s -> :erlang.put(id, {:list, Heap.Tree.set(root, size, i, i), size, [], size, s})
           _ -> Heap.list_set(id, i, i)
         end
     end

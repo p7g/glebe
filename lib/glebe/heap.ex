@@ -31,33 +31,38 @@ defmodule Glebe.Heap do
 
   import Glebe.Error, only: [raise_error: 2]
 
+  alias Glebe.Heap.Tree
+
   # The process dictionary maps an object's id to its contents:
   #
   #   {:list, items, stamp}               a list of at most @small values,
   #                                       in a tuple
-  #   {:list, array, pushed, size, stamp}  a longer list: an :array of
-  #                                       values, followed by the values in
-  #                                       `pushed`, newest first. `size`
-  #                                       counts both.
+  #   {:list, root, count, pushed, size, stamp}
+  #                                       a longer list: the `count` values
+  #                                       of the tree `root` (see
+  #                                       `Glebe.Heap.Tree`), followed by
+  #                                       the values in `pushed`, newest
+  #                                       first. `size` counts both.
   #   {:map, entries, next_order, stamp}  entries maps a normalized key to
   #                                       {key as first written, value, order}
   #   {:box, value, stamp}
   #
   # A short list is a tuple because reading a tuple element calls nothing
   # and setting one copies the tuple, which for a few elements is less
-  # than an :array copies: at 4 elements, 7 ns and 5 words against 13 ns
-  # and 17 words. The copy grows with the list, and at 32 elements it
-  # costs what an :array does (19 ns against 21 to 27), so longer lists
-  # are arrays. A list that grows past @small becomes an array and stays
-  # one until `list_replace/2` gives it few elements again, so a list that
-  # pushes and pops around the limit doesn't change form each time.
+  # than a tree copies. The copy grows with the list, and at 32 elements
+  # it costs what setting an element of a tree of 33 does (19 ns against
+  # about 25), so longer lists are trees. A list that grows past @small
+  # becomes a tree and stays one until `list_replace/2` gives it few
+  # elements again, so a list that pushes and pops around the limit
+  # doesn't change form each time.
   #
   # `List.push` on a longer list adds to `pushed`, which costs one list
-  # cell, where setting an :array element copies a node for each level of
-  # its tree. A loop that builds a list by pushing and then reads all of
-  # it, the most common use of a list, never builds the tree. Reading or
-  # setting an element that is in `pushed` moves `pushed` into the array
-  # first (see `settled/1`).
+  # cell, where adding to the tree copies a node for each of its levels:
+  # 26 to 39 ns from 100 to 30,000 elements. A loop that builds a list by
+  # pushing and then reads all of it, the most common use of a list,
+  # never builds the tree. Reading or setting an element that is in
+  # `pushed`, other than one of the newest few, moves `pushed` into the
+  # tree first (see `settled/1`).
   #
   # `stamp` is the stamp of the turn that last wrote or allocated the
   # object, or :undefined outside a turn. A write whose stamp differs from
@@ -85,6 +90,14 @@ defmodule Glebe.Heap do
 
   # The most elements a list holds as a tuple.
   @small 32
+
+  # An element among this many newest of a longer list's `pushed` is read
+  # and set where it is. One further back is reached by moving `pushed`
+  # into the tree. A pop that finds `pushed` empty refills it with a
+  # leaf of the tree, so a loop that pops and then reads or sets the
+  # new last element stays in `pushed`: moving the leaf back each time
+  # would cost a tree write per element.
+  @near 16
 
   # Process dictionary keys. Objects use integer keys, and nothing else in
   # the library does.
@@ -146,13 +159,13 @@ defmodule Glebe.Heap do
 
   # Returns the object for a list of the `n` values in `items`.
   defp list_object(items, n, stamp) when n <= @small, do: {:list, List.to_tuple(items), stamp}
-  defp list_object(items, n, stamp), do: {:list, :array.from_list(items, nil), [], n, stamp}
+  defp list_object(items, n, stamp), do: {:list, Tree.from_list(items), n, [], n, stamp}
 
   @doc "Returns the number of elements in the list `id`."
   def list_size(id) do
     case :erlang.get(id) do
       {:list, items, _} -> tuple_size(items)
-      {:list, _, _, size, _} -> size
+      {:list, _, _, _, size, _} -> size
     end
   end
 
@@ -160,8 +173,7 @@ defmodule Glebe.Heap do
   def list_items(id) do
     case :erlang.get(id) do
       {:list, items, _} -> Tuple.to_list(items)
-      {:list, array, [], _, _} -> :array.to_list(array)
-      {:list, array, pushed, _, _} -> :array.to_list(array) ++ :lists.reverse(pushed)
+      {:list, root, count, pushed, _, _} -> Tree.to_list(root, count, :lists.reverse(pushed))
     end
   end
 
@@ -191,7 +203,7 @@ defmodule Glebe.Heap do
         when unquote(__MODULE__).is_plain_key(unquote(key)) ->
           unquote(found)
 
-        {:list, _, _, _, _} = unquote(object) ->
+        {:list, _, _, _, _, _} = unquote(object) ->
           unquote(long)
 
         _ ->
@@ -204,17 +216,39 @@ defmodule Glebe.Heap do
   Returns element `key` of the longer list `id`, whose contents are
   `object`, or `default` where `get/3` would raise.
   """
-  def long_element({:list, array, pushed, size, _}, id, key, _default)
+  def long_element({:list, root, count, _, size, _} = object, id, key, _default)
       when is_integer(key) and key >= 0 and key < size do
-    if pushed == [] or key < :array.size(array) do
-      :array.get(key, array)
-    else
-      {:list, array, [], _, _} = settled(id)
-      :array.get(key, array)
-    end
+    if key < count, do: Tree.get(root, count, key), else: pushed_element(object, id, key)
   end
 
   def long_element(_object, _id, _key, default), do: default
+
+  # Returns element `i` of the longer list `id`, whose contents are
+  # `object`, where `i` is not in the tree.
+  defp pushed_element({:list, _, _, pushed, size, _}, _id, i) when size - i <= @near,
+    do: :lists.nth(size - i, pushed)
+
+  defp pushed_element(_object, id, i) do
+    {:list, root, count, [], _, _} = settled(id)
+    Tree.get(root, count, i)
+  end
+
+  # Returns `pushed` with its element `n`, counting from 1, replaced by
+  # `value`.
+  defp replace_nth([_ | rest], 1, value), do: [value | rest]
+  defp replace_nth([first | rest], n, value), do: [first | replace_nth(rest, n - 1, value)]
+
+  # Sets element `i` of the longer list `id`, whose contents are `old`,
+  # to `value`, where `i` is not in the tree.
+  defp set_pushed({:list, root, count, pushed, size, s} = old, id, i, value)
+       when size - i <= @near do
+    put(id, s, old, {:list, root, count, replace_nth(pushed, size - i, value), size, s})
+  end
+
+  defp set_pushed(_old, id, i, value) do
+    {:list, root, size, [], size, s} = old = settled(id)
+    put(id, s, old, {:list, Tree.set(root, size, i, value), size, [], size, s})
+  end
 
   @doc """
   Returns element `index` of the list `id`. A negative index counts from
@@ -226,15 +260,9 @@ defmodule Glebe.Heap do
   defp get_element({:list, items, _}, _id, index),
     do: :erlang.element(index!(index, tuple_size(items), "list") + 1, items)
 
-  defp get_element({:list, array, pushed, size, _}, id, index) do
+  defp get_element({:list, root, count, _, size, _} = object, id, index) do
     i = index!(index, size, "list")
-
-    if pushed == [] or i < :array.size(array) do
-      :array.get(i, array)
-    else
-      {:list, array, [], _, _} = settled(id)
-      :array.get(i, array)
-    end
+    if i < count, do: Tree.get(root, count, i), else: pushed_element(object, id, i)
   end
 
   @doc """
@@ -249,14 +277,13 @@ defmodule Glebe.Heap do
     count_stored(value)
   end
 
-  defp set_element({:list, array, pushed, size, s} = old, id, index, value) do
+  defp set_element({:list, root, count, pushed, size, s} = old, id, index, value) do
     i = index!(index, size, "list")
 
-    if pushed == [] or i < :array.size(array) do
-      put(id, s, old, {:list, :array.set(i, value, array), pushed, size, s})
+    if i < count do
+      put(id, s, old, {:list, Tree.set(root, count, i, value), count, pushed, size, s})
     else
-      {:list, array, [], size, s} = old = settled(id)
-      put(id, s, old, {:list, :array.set(i, value, array), [], size, s})
+      set_pushed(old, id, i, value)
     end
 
     count_stored(value)
@@ -273,12 +300,13 @@ defmodule Glebe.Heap do
         count_pushed(value)
 
       {:list, items, s} = old ->
-        array = :array.from_list(Tuple.to_list(items), nil)
-        put(id, s, old, {:list, array, [value], @small + 1, s})
+        # A tree of at most 32 elements is one or two tuples of them.
+        root = Tree.from_list(Tuple.to_list(items))
+        put(id, s, old, {:list, root, @small, [value], @small + 1, s})
         count_pushed(value)
 
-      {:list, array, pushed, size, s} = old ->
-        put(id, s, old, {:list, array, [value | pushed], size + 1, s})
+      {:list, root, count, pushed, size, s} = old ->
+        put(id, s, old, {:list, root, count, [value | pushed], size + 1, s})
         count_pushed(value)
 
       _ ->
@@ -311,14 +339,20 @@ defmodule Glebe.Heap do
         put(id, s, old, {:list, :erlang.delete_element(n, items), s})
         :erlang.element(n, items)
 
-      {:list, array, [value | pushed], size, s} = old ->
-        put(id, s, old, {:list, array, pushed, size - 1, s})
+      {:list, root, count, [value | pushed], size, s} = old ->
+        put(id, s, old, {:list, root, count, pushed, size - 1, s})
         value
 
-      {:list, array, [], size, s} = old ->
+      {:list, root, size, [], size, s} = old ->
+        # Take the whole last leaf off the tree and keep the elements
+        # that stay in `pushed`, so the next pops each drop a list cell.
+        # Taking one element off the tree copies a node for each of its
+        # levels, which made a pop cost 101 ns where this costs 33.
+        [value | pushed] = :lists.reverse(:erlang.tuple_to_list(Tree.last_leaf(root, size)))
         last = size - 1
-        put(id, s, old, {:list, :array.resize(last, array), [], last, s})
-        :array.get(last, array)
+        count = last - length(pushed)
+        put(id, s, old, {:list, Tree.drop_last_leaf(root, size, count), count, pushed, last, s})
+        value
     end
   end
 
@@ -360,38 +394,37 @@ defmodule Glebe.Heap do
     do: raise_error(:type, "a #{what} index must be an integer")
 
   # Returns the object of the longer list `id` with every element in its
-  # array.
+  # tree.
   defp settled(id) do
     case :erlang.get(id) do
-      {:list, _, [], _, _} = object ->
+      {:list, _, _, [], _, _} = object ->
         object
 
-      {:list, array, pushed, size, s} ->
+      {:list, root, count, pushed, size, s} ->
         # Store the object in its new form without logging it. The form
         # holds the same elements, so a rollback that leaves it in place
         # undoes nothing less, and it keeps its stamp, so the turn's
         # first real write to it is still logged.
-        object = {:list, append(array, pushed), [], size, s}
+        object = {:list, append(root, count, pushed, size), size, [], size, s}
         :erlang.put(id, object)
         object
     end
   end
 
-  # Returns `array` followed by the values of `pushed`, oldest last.
-  defp append(array, pushed) do
-    size = :array.size(array)
-
-    # Build the array again when `pushed` is a large part of the result,
-    # which costs less per element than setting each one.
-    if 8 * length(pushed) >= size do
-      :array.from_list(:array.to_list(array) ++ :lists.reverse(pushed), nil)
+  # Returns the root of the tree `root` of `count` elements followed by
+  # the values of `pushed`, oldest last, `size` elements in all.
+  defp append(root, count, pushed, size) do
+    # Build the tree again when `pushed` is a large part of the result,
+    # which costs less per element than adding each one.
+    if 8 * (size - count) >= count do
+      Tree.from_list(Tree.to_list(root, count, :lists.reverse(pushed)))
     else
-      {array, _} =
-        List.foldr(pushed, {array, size}, fn value, {array, i} ->
-          {:array.set(i, value, array), i + 1}
+      {root, _} =
+        List.foldr(pushed, {root, count}, fn value, {root, count} ->
+          {Tree.push(root, count, value), count + 1}
         end)
 
-      array
+      root
     end
   end
 
@@ -589,12 +622,12 @@ defmodule Glebe.Heap do
         put(id, s, old, {:list, :erlang.setelement(key + 1, items, value), s})
         true
 
-      {:list, array, pushed, size, s} = old when is_integer(key) and key >= 0 and key < size ->
-        if pushed == [] or key < :array.size(array) do
-          put(id, s, old, {:list, :array.set(key, value, array), pushed, size, s})
+      {:list, root, count, pushed, size, s} = old
+      when is_integer(key) and key >= 0 and key < size ->
+        if key < count do
+          put(id, s, old, {:list, Tree.set(root, count, key, value), count, pushed, size, s})
         else
-          {:list, array, [], size, s} = old = settled(id)
-          put(id, s, old, {:list, :array.set(key, value, array), [], size, s})
+          set_pushed(old, id, key, value)
         end
 
         true
@@ -632,15 +665,16 @@ defmodule Glebe.Heap do
             put(id, s, old, {:list, :erlang.setelement(key + 1, items, new), s})
         end
 
-      {:list, array, pushed, size, s} = old when is_integer(key) and key >= 0 and key < size ->
-        if pushed == [] or key < :array.size(array) do
-          case combine.(:array.get(key, array), value) do
+      {:list, root, count, pushed, size, s} = old when is_integer(key) and key >= 0 ->
+        if key < count do
+          # Read and write the element in one walk down the tree.
+          case Tree.update(root, count, key, value, combine, slow) do
             ^slow -> slow
-            new -> put(id, s, old, {:list, :array.set(key, new, array), pushed, size, s})
+            root -> put(id, s, old, {:list, root, count, pushed, size, s})
           end
         else
-          # The element was pushed since the array was built. The slow
-          # path moves it into the array.
+          # The index is out of range, or the element was pushed since
+          # the tree was built and the slow path moves it into the tree.
           slow
         end
 
@@ -683,7 +717,7 @@ defmodule Glebe.Heap do
   def try_list_size(id, default) do
     case :erlang.get(id) do
       {:list, items, _} -> tuple_size(items)
-      {:list, _, _, size, _} -> size
+      {:list, _, _, _, size, _} -> size
       _ -> default
     end
   end
@@ -749,9 +783,9 @@ defmodule Glebe.Heap do
         n = tuple_size(items)
         if plain_items?(items, n), do: {{:items, items}, n}
 
-      {:list, _, _, _, _} ->
-        {:list, array, [], size, _} = settled(id)
-        if plain_array?(array), do: {{:array, array}, size}
+      {:list, _, _, _, _, _} ->
+        {:list, root, size, [], size, _} = settled(id)
+        if plain_tree?(root, size), do: {{:tree, root, size}, size}
     end
   end
 
@@ -768,15 +802,11 @@ defmodule Glebe.Heap do
 
   defp plain_items?(_items, _i), do: false
 
-  defp plain_array?(array) do
-    :array.foldl(
-      fn
-        _i, value, true when is_plain(value) -> true
-        _i, _value, _ -> throw(:not_plain)
-      end,
-      true,
-      array
-    )
+  defp plain_tree?(root, count) do
+    Tree.foldl(root, count, true, fn
+      value, true when is_plain(value) -> true
+      _value, _ -> throw(:not_plain)
+    end)
   catch
     :not_plain -> false
   end
@@ -791,9 +821,8 @@ defmodule Glebe.Heap do
     :ok
   end
 
-  def fill_stored(id, {:array, array}) do
-    n = :array.size(array)
-    :erlang.put(id, {:list, array, [], n, :erlang.get(@stamp)})
+  def fill_stored(id, {:tree, root, n}) do
+    :erlang.put(id, {:list, root, n, [], n, :erlang.get(@stamp)})
     bump(@allocated, 1 + n)
     :ok
   end
@@ -884,8 +913,8 @@ defmodule Glebe.Heap do
         {:list, items, _} ->
           Enum.reduce(Tuple.to_list(items), acc, fn v, acc -> mark(v, step(acc)) end)
 
-        {:list, array, pushed, _, _} ->
-          acc = :array.foldl(fn _i, v, acc -> mark(v, step(acc)) end, acc, array)
+        {:list, root, count, pushed, _, _} ->
+          acc = Tree.foldl(root, count, acc, fn v, acc -> mark(v, step(acc)) end)
           Enum.reduce(pushed, acc, fn v, acc -> mark(v, step(acc)) end)
 
         {:map, entries, _, _} ->
@@ -952,8 +981,8 @@ defmodule Glebe.Heap do
         {:list, items, _} ->
           Enum.reduce(Tuple.to_list(items), state, &code/2)
 
-        {:list, array, pushed, _, _} ->
-          state = :array.foldl(fn _i, v, state -> code(v, state) end, state, array)
+        {:list, root, count, pushed, _, _} ->
+          state = Tree.foldl(root, count, state, &code/2)
           Enum.reduce(pushed, state, &code/2)
 
         {:map, entries, _, _} ->

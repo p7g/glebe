@@ -40,7 +40,7 @@ defmodule Glebe.ValueTest do
 
       many = List.flatten(List.duplicate(@plain, 10))
       long = Heap.new_list(many)
-      assert {{{:obj, 0}, {{:array, _}}}, count} = Value.pack(long, Value.max_message())
+      assert {{{:obj, 0}, {{:tree, _, 80}}}, count} = Value.pack(long, Value.max_message())
       assert count == 1 + length(many)
     end
 

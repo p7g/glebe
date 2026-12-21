@@ -56,6 +56,218 @@ defmodule Glebe.HeapTest do
     assert Heap.list_items(id) == [:first | Enum.to_list(2..38)] ++ [:kept]
   end
 
+  describe "a list against an Elixir list" do
+    @w Heap.Tree.width()
+    @sizes Enum.uniq(
+             [0, 1, 31, 32, 33, 34] ++
+               for(power <- 1..3, d <- -1..1, do: @w ** power + d) ++
+               for(d <- -1..1, do: 2 * @w * @w + d)
+           )
+
+    # Checks that the list `id` holds exactly `model`, and that a longer
+    # list's object is well formed.
+    defp same!(id, model) do
+      assert Heap.list_items(id) == model
+      assert Heap.list_size(id) == length(model)
+
+      case :erlang.get(id) do
+        {:list, items, _} ->
+          assert tuple_size(items) <= 32
+
+        {:list, root, count, pushed, size, _} ->
+          assert Heap.Tree.valid?(root, count)
+          assert count + length(pushed) == size
+      end
+    end
+
+    defp index(count) do
+      case :rand.uniform(5) do
+        1 -> 0
+        2 -> count - 1
+        3 -> -1
+        _ -> :rand.uniform(count) - 1
+      end
+    end
+
+    # Applies one random operation to the list `id` and to `model`, and
+    # returns the new model.
+    defp step(id, model, n) do
+      count = length(model)
+      choice = :rand.uniform(12)
+
+      cond do
+        count == 0 or choice <= 3 ->
+          Heap.list_push(id, n)
+          model ++ [n]
+
+        choice <= 5 ->
+          assert Heap.list_pop(id) == List.last(model)
+          List.delete_at(model, -1)
+
+        choice == 6 ->
+          i = index(count)
+          Heap.list_set(id, i, {:set, n})
+          List.replace_at(model, i, {:set, n})
+
+        choice == 7 ->
+          i = Integer.mod(index(count), count)
+          assert Heap.try_set(id, i, n)
+          refute Heap.try_set(id, count, n)
+          List.replace_at(model, i, n)
+
+        choice <= 9 ->
+          i = Integer.mod(index(count), count)
+          combine = fn old, value -> if is_integer(old), do: old + value, else: :slow end
+
+          case Heap.try_update(id, i, 1000, combine, :slow) do
+            :slow ->
+              # The element isn't an integer, or was pushed and not yet
+              # moved into the tree.
+              if is_integer(Enum.at(model, i)), do: Heap.list_get(id, i)
+              model
+
+            _ ->
+              List.update_at(model, i, &(&1 + 1000))
+          end
+
+        choice == 10 ->
+          i = index(count)
+          assert Heap.list_get(id, i) == Enum.at(model, i)
+          at = Integer.mod(i, count)
+          assert Heap.try_get(id, at, :none) == Enum.at(model, at)
+          assert Heap.try_get(id, count, :none) == :none
+          model
+
+        choice == 11 ->
+          items = for i <- 0..(:rand.uniform(2 * 40) - 1)//1, do: {:new, n, i}
+          Heap.list_replace(id, items)
+          items
+
+        true ->
+          {packed, _count} = Glebe.Value.pack({:obj, id}, Glebe.Value.max_message())
+          {:obj, copy} = Glebe.Value.unpack(packed)
+          assert Heap.list_items(copy) == model
+          model
+      end
+    end
+
+    test "random operations, in turns that end or fail, leave the same elements" do
+      for start <- @sizes, seed <- 1..3 do
+        :rand.seed(:exsss, {seed, start, 11})
+        model = Enum.to_list(0..(start - 1)//1)
+        {:obj, id} = Heap.new_list(model)
+        same!(id, model)
+
+        Enum.reduce(1..25, model, fn turn, model ->
+          checkpoint = Heap.begin()
+
+          during =
+            Enum.reduce(1..:rand.uniform(12), model, fn n, model ->
+              model = step(id, model, turn * 100 + n)
+              same!(id, model)
+              model
+            end)
+
+          if :rand.uniform(3) == 1 do
+            Heap.rollback(checkpoint)
+            same!(id, model)
+            model
+          else
+            Heap.commit()
+            during
+          end
+        end)
+      end
+    end
+
+    test "popping a list that was built whole gives its elements, last first" do
+      for size <- @sizes, size > 32 do
+        model = Enum.to_list(1..size)
+        {:obj, id} = Heap.new_list(model)
+
+        Enum.reduce(size..1//-1, model, fn n, model ->
+          assert Heap.list_pop(id) == n
+          model = List.delete_at(model, -1)
+          same!(id, model)
+          model
+        end)
+      end
+    end
+
+    test "the elements a pop leaves outside the tree read and set like any others" do
+      for size <- @sizes, size > 40, back <- [1, 2, 15, 16, 17, 20] do
+        model = Enum.to_list(1..size)
+        {:obj, id} = Heap.new_list(model)
+        assert Heap.list_pop(id) == size
+        model = List.delete_at(model, -1)
+        i = size - 1 - back
+
+        assert Heap.list_get(id, i) == Enum.at(model, i)
+        assert Heap.try_get(id, i, :none) == Enum.at(model, i)
+        same!(id, model)
+
+        Heap.list_set(id, i, :set)
+        model = List.replace_at(model, i, :set)
+        same!(id, model)
+
+        assert Heap.list_pop(id) == List.last(model)
+        model = List.delete_at(model, -1)
+        assert Heap.try_set(id, i - 1, :tried)
+        model = List.replace_at(model, i - 1, :tried)
+        same!(id, model)
+
+        Heap.list_push(id, :pushed)
+        model = model ++ [:pushed]
+        assert Heap.list_get(id, i) == Enum.at(model, i)
+        same!(id, model)
+      end
+    end
+
+    test "a failed turn that popped puts the elements back" do
+      for size <- @sizes, size > 32, pops <- [1, 2, 17, 33, size] do
+        {:obj, id} = Heap.new_list(Enum.to_list(1..size))
+        before = :erlang.get(id)
+
+        checkpoint = Heap.begin()
+        for _ <- 1..pops, do: Heap.list_pop(id)
+        if pops < size, do: Heap.list_set(id, -1, :changed)
+        Heap.list_push(id, :pushed)
+        Heap.rollback(checkpoint)
+
+        assert :erlang.get(id) == before
+
+        # Elements popped in a turn that ends stay popped when the next
+        # turn fails.
+        Heap.begin()
+        Heap.list_pop(id)
+        Heap.commit()
+        checkpoint = Heap.begin()
+        if size > 1, do: Heap.list_pop(id)
+        Heap.rollback(checkpoint)
+        same!(id, Enum.to_list(1..(size - 1)))
+      end
+    end
+
+    test "a failed turn puts back every element of a long list" do
+      for size <- [33, @w * @w + 1, 3000] do
+        model = Enum.to_list(1..size)
+        {:obj, id} = Heap.new_list(model)
+        before = :erlang.get(id)
+
+        checkpoint = Heap.begin()
+        for i <- 0..(size - 1), do: Heap.list_set(id, i, :changed)
+        for i <- 1..40, do: Heap.list_push(id, i)
+        assert Heap.list_get(id, -1) == 40
+        for _ <- 1..(size + 20), do: Heap.list_pop(id)
+        assert Heap.list_size(id) == 20
+        Heap.rollback(checkpoint)
+
+        assert Heap.list_items(id) == model
+        assert :erlang.get(id) == before
+      end
+    end
+  end
+
   test "collect traces pushed elements" do
     inner = Heap.new_list([1])
     {:obj, id} = outer = Heap.new_list([])
