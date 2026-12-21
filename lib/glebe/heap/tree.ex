@@ -218,34 +218,45 @@ defmodule Glebe.Heap.Tree do
   defp path(shift, value), do: {path(shift - @bits, value)}
 
   @doc """
-  Returns the root of the tree of `count - 1` elements, without the last
-  one. Assumes `count` is at least 1.
+  Returns the last leaf: the tuple of the elements from the last index
+  that is a multiple of `width/0` to the end. Assumes `count` is at
+  least 1.
   """
-  def drop_last(root, count) do
-    shift = top(count)
-    last = count - 1
+  def last_leaf(root, count), do: last_leaf_in(root, top(count))
 
-    if shift > 0 and last == 1 <<< shift do
-      # The last element is alone under the root's second child, so what
-      # stays fits under the first, which becomes the root.
-      :erlang.element(1, root)
-    else
-      drop_in(root, shift, last)
+  defp last_leaf_in(leaf, 0), do: leaf
+
+  defp last_leaf_in(node, shift),
+    do: last_leaf_in(:erlang.element(tuple_size(node), node), shift - @bits)
+
+  @doc """
+  Returns the root of the tree without the elements of `last_leaf/2`,
+  which are `count - rest` elements, where `rest` is the number of
+  elements that stay. Assumes `count` is at least 1.
+  """
+  def drop_last_leaf(root, count, rest) do
+    case top(count) do
+      0 -> {}
+      shift -> first(drop_leaf_in(root, shift), shift - top(rest))
     end
   end
 
-  defp drop_in(leaf, 0, _last), do: :erlang.delete_element(tuple_size(leaf), leaf)
+  defp drop_leaf_in(node, @bits), do: :erlang.delete_element(tuple_size(node), node)
 
-  defp drop_in(node, shift, last) do
+  defp drop_leaf_in(node, shift) do
     at = tuple_size(node)
 
-    if (last &&& (1 <<< shift) - 1) == 0 do
-      # The last child holds nothing but the last element.
-      :erlang.delete_element(at, node)
-    else
-      :erlang.setelement(at, node, drop_in(:erlang.element(at, node), shift - @bits, last))
+    case drop_leaf_in(:erlang.element(at, node), shift - @bits) do
+      {} -> :erlang.delete_element(at, node)
+      child -> :erlang.setelement(at, node, child)
     end
   end
+
+  # Returns the node `shift / @bits` levels below `node` along its first
+  # children. A tree that lost its last leaf may need fewer levels, and
+  # then each node above the new root holds one child.
+  defp first(node, 0), do: node
+  defp first(node, shift), do: first(:erlang.element(1, node), shift - @bits)
 
   @doc """
   Returns whether `root` and `count` are a tree as the module's doc

@@ -54,16 +54,43 @@ defmodule Glebe.Heap.TreeTest do
       end)
 
     same!(full, items(last))
+  end
 
-    Enum.reduce(last..1//-1, full, fn count, root ->
-      assert Tree.get(root, count, count - 1) == count - 1
-      root = Tree.drop_last(root, count)
-      if rem(count, 7) == 0 or (count - 1) in @boundaries, do: same!(root, items(count - 1))
+  # Takes the last leaf off the tree of `model` and returns the new root
+  # and model.
+  defp drop_leaf!(root, model) do
+    count = length(model)
+    leaf = Tree.last_leaf(root, count)
+    rest = count - tuple_size(leaf)
+    assert rest == div(count - 1, @w) * @w
+    assert Tuple.to_list(leaf) == Enum.drop(model, rest)
+    model = Enum.take(model, rest)
+    {same!(Tree.drop_last_leaf(root, count, rest), model), model}
+  end
+
+  test "the last leaf comes off a tree of any size" do
+    last = @w ** 3 + @w + 2
+
+    Enum.reduce(0..(last - 1), {}, fn i, root ->
+      root = Tree.push(root, i, i)
+      drop_leaf!(root, items(i + 1))
       root
     end)
   end
 
-  test "pushing and dropping across four levels keeps the tree well formed" do
+  test "taking leaf after leaf off empties the tree" do
+    model = items(@w ** 3 + @w + 2)
+    assert {} == drop_leaves(Tree.from_list(model), model)
+  end
+
+  defp drop_leaves(root, []), do: root
+
+  defp drop_leaves(root, model) do
+    {root, model} = drop_leaf!(root, model)
+    drop_leaves(root, model)
+  end
+
+  test "pushing and taking leaves off across four levels keeps the tree well formed" do
     count = @w ** 4 - 2
     model = items(count)
 
@@ -75,12 +102,7 @@ defmodule Glebe.Heap.TreeTest do
 
     same!(root, model)
 
-    Enum.reduce(1..5, {root, model}, fn _, {root, model} ->
-      root = Tree.drop_last(root, length(model))
-      model = List.delete_at(model, -1)
-      same!(root, model)
-      {root, model}
-    end)
+    Enum.reduce(1..3, {root, model}, fn _, {root, model} -> drop_leaf!(root, model) end)
   end
 
   # Applies `steps` random operations to the tree and to an Elixir list,
@@ -99,8 +121,7 @@ defmodule Glebe.Heap.TreeTest do
             {Tree.push(root, count, step), model ++ [step]}
 
           choice <= 4 ->
-            assert Tree.get(root, count, count - 1) == List.last(model)
-            {Tree.drop_last(root, count), List.delete_at(model, -1)}
+            drop_leaf!(root, model)
 
           choice <= 7 ->
             i = index(count)
@@ -133,7 +154,7 @@ defmodule Glebe.Heap.TreeTest do
     end
   end
 
-  test "random sets, pushes, drops and updates match an Elixir list" do
+  test "random sets, pushes, dropped leaves and updates match an Elixir list" do
     for start <- @boundaries, seed <- 1..3, do: run(seed, start, 120)
   end
 
@@ -144,7 +165,8 @@ defmodule Glebe.Heap.TreeTest do
 
     Tree.set(root, count, 5, :x)
     Tree.push(root, count, :x)
-    Tree.drop_last(root, count)
+    Tree.last_leaf(root, count)
+    Tree.drop_last_leaf(root, count, count - 3)
     Tree.update(root, count, 5, 1, &+/2, :stop)
     assert root == copy
   end

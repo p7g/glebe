@@ -12,7 +12,8 @@
 # `get`, `set` and the updates visit indexes a large prime apart, so a
 # large tree is not read in order. `update` is `Tree.update/6` adding 1,
 # and `get+set` the same in two walks. `push` and `drop` start from a
-# tree of the size given.
+# tree of the size given. `drop` takes whole leaves off a tree, and is
+# per element; for `:array` it is a resize by one.
 
 source = File.read!(Path.join(__DIR__, "../lib/glebe/heap/tree.ex"))
 
@@ -50,8 +51,13 @@ defmodule LOOPS do
   def push(t, _n, 0), do: t
   def push(t, n, k), do: push(T.push(t, n, k), n + 1, k - 1)
 
-  def drop(t, _n, 0, acc), do: {t, acc}
-  def drop(t, n, k, acc), do: drop(T.drop_last(t, n), n - 1, k - 1, acc + T.get(t, n, n - 1))
+  def drop(t, _n, k, acc) when k <= 0, do: {t, acc}
+
+  def drop(t, n, k, acc) do
+    leaf = T.last_leaf(t, n)
+    rest = n - tuple_size(leaf)
+    drop(T.drop_last_leaf(t, n, rest), rest, k - (n - rest), acc + :erlang.element(1, leaf))
+  end
 end
 """
 

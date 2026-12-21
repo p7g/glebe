@@ -180,6 +180,74 @@ defmodule Glebe.HeapTest do
       end
     end
 
+    test "popping a list that was built whole gives its elements, last first" do
+      for size <- @sizes, size > 32 do
+        model = Enum.to_list(1..size)
+        {:obj, id} = Heap.new_list(model)
+
+        Enum.reduce(size..1//-1, model, fn n, model ->
+          assert Heap.list_pop(id) == n
+          model = List.delete_at(model, -1)
+          same!(id, model)
+          model
+        end)
+      end
+    end
+
+    test "the elements a pop leaves outside the tree read and set like any others" do
+      for size <- @sizes, size > 40, back <- [1, 2, 15, 16, 17, 20] do
+        model = Enum.to_list(1..size)
+        {:obj, id} = Heap.new_list(model)
+        assert Heap.list_pop(id) == size
+        model = List.delete_at(model, -1)
+        i = size - 1 - back
+
+        assert Heap.list_get(id, i) == Enum.at(model, i)
+        assert Heap.try_get(id, i, :none) == Enum.at(model, i)
+        same!(id, model)
+
+        Heap.list_set(id, i, :set)
+        model = List.replace_at(model, i, :set)
+        same!(id, model)
+
+        assert Heap.list_pop(id) == List.last(model)
+        model = List.delete_at(model, -1)
+        assert Heap.try_set(id, i - 1, :tried)
+        model = List.replace_at(model, i - 1, :tried)
+        same!(id, model)
+
+        Heap.list_push(id, :pushed)
+        model = model ++ [:pushed]
+        assert Heap.list_get(id, i) == Enum.at(model, i)
+        same!(id, model)
+      end
+    end
+
+    test "a failed turn that popped puts the elements back" do
+      for size <- @sizes, size > 32, pops <- [1, 2, 17, 33, size] do
+        {:obj, id} = Heap.new_list(Enum.to_list(1..size))
+        before = :erlang.get(id)
+
+        checkpoint = Heap.begin()
+        for _ <- 1..pops, do: Heap.list_pop(id)
+        if pops < size, do: Heap.list_set(id, -1, :changed)
+        Heap.list_push(id, :pushed)
+        Heap.rollback(checkpoint)
+
+        assert :erlang.get(id) == before
+
+        # Elements popped in a turn that ends stay popped when the next
+        # turn fails.
+        Heap.begin()
+        Heap.list_pop(id)
+        Heap.commit()
+        checkpoint = Heap.begin()
+        if size > 1, do: Heap.list_pop(id)
+        Heap.rollback(checkpoint)
+        same!(id, Enum.to_list(1..(size - 1)))
+      end
+    end
+
     test "a failed turn puts back every element of a long list" do
       for size <- [33, @w * @w + 1, 3000] do
         model = Enum.to_list(1..size)

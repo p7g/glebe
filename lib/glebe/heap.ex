@@ -61,7 +61,8 @@ defmodule Glebe.Heap do
   # 26 to 39 ns from 100 to 30,000 elements. A loop that builds a list by
   # pushing and then reads all of it, the most common use of a list,
   # never builds the tree. Reading or setting an element that is in
-  # `pushed` moves `pushed` into the tree first (see `settled/1`).
+  # `pushed`, other than one of the newest few, moves `pushed` into the
+  # tree first (see `settled/1`).
   #
   # `stamp` is the stamp of the turn that last wrote or allocated the
   # object, or :undefined outside a turn. A write whose stamp differs from
@@ -89,6 +90,14 @@ defmodule Glebe.Heap do
 
   # The most elements a list holds as a tuple.
   @small 32
+
+  # An element among this many newest of a longer list's `pushed` is read
+  # and set where it is. One further back is reached by moving `pushed`
+  # into the tree. A pop that finds `pushed` empty refills it with a
+  # leaf of the tree, so a loop that pops and then reads or sets the
+  # new last element stays in `pushed`: moving the leaf back each time
+  # would cost a tree write per element.
+  @near 16
 
   # Process dictionary keys. Objects use integer keys, and nothing else in
   # the library does.
@@ -207,17 +216,39 @@ defmodule Glebe.Heap do
   Returns element `key` of the longer list `id`, whose contents are
   `object`, or `default` where `get/3` would raise.
   """
-  def long_element({:list, root, count, _, size, _}, id, key, _default)
+  def long_element({:list, root, count, _, size, _} = object, id, key, _default)
       when is_integer(key) and key >= 0 and key < size do
-    if key < count do
-      Tree.get(root, count, key)
-    else
-      {:list, root, count, [], _, _} = settled(id)
-      Tree.get(root, count, key)
-    end
+    if key < count, do: Tree.get(root, count, key), else: pushed_element(object, id, key)
   end
 
   def long_element(_object, _id, _key, default), do: default
+
+  # Returns element `i` of the longer list `id`, whose contents are
+  # `object`, where `i` is not in the tree.
+  defp pushed_element({:list, _, _, pushed, size, _}, _id, i) when size - i <= @near,
+    do: :lists.nth(size - i, pushed)
+
+  defp pushed_element(_object, id, i) do
+    {:list, root, count, [], _, _} = settled(id)
+    Tree.get(root, count, i)
+  end
+
+  # Returns `pushed` with its element `n`, counting from 1, replaced by
+  # `value`.
+  defp replace_nth([_ | rest], 1, value), do: [value | rest]
+  defp replace_nth([first | rest], n, value), do: [first | replace_nth(rest, n - 1, value)]
+
+  # Sets element `i` of the longer list `id`, whose contents are `old`,
+  # to `value`, where `i` is not in the tree.
+  defp set_pushed({:list, root, count, pushed, size, s} = old, id, i, value)
+       when size - i <= @near do
+    put(id, s, old, {:list, root, count, replace_nth(pushed, size - i, value), size, s})
+  end
+
+  defp set_pushed(_old, id, i, value) do
+    {:list, root, size, [], size, s} = old = settled(id)
+    put(id, s, old, {:list, Tree.set(root, size, i, value), size, [], size, s})
+  end
 
   @doc """
   Returns element `index` of the list `id`. A negative index counts from
@@ -229,15 +260,9 @@ defmodule Glebe.Heap do
   defp get_element({:list, items, _}, _id, index),
     do: :erlang.element(index!(index, tuple_size(items), "list") + 1, items)
 
-  defp get_element({:list, root, count, _, size, _}, id, index) do
+  defp get_element({:list, root, count, _, size, _} = object, id, index) do
     i = index!(index, size, "list")
-
-    if i < count do
-      Tree.get(root, count, i)
-    else
-      {:list, root, count, [], _, _} = settled(id)
-      Tree.get(root, count, i)
-    end
+    if i < count, do: Tree.get(root, count, i), else: pushed_element(object, id, i)
   end
 
   @doc """
@@ -258,8 +283,7 @@ defmodule Glebe.Heap do
     if i < count do
       put(id, s, old, {:list, Tree.set(root, count, i, value), count, pushed, size, s})
     else
-      {:list, root, size, [], size, s} = old = settled(id)
-      put(id, s, old, {:list, Tree.set(root, size, i, value), size, [], size, s})
+      set_pushed(old, id, i, value)
     end
 
     count_stored(value)
@@ -320,9 +344,15 @@ defmodule Glebe.Heap do
         value
 
       {:list, root, size, [], size, s} = old ->
+        # Take the whole last leaf off the tree and keep the elements
+        # that stay in `pushed`, so the next pops each drop a list cell.
+        # Taking one element off the tree copies a node for each of its
+        # levels, which made a pop cost 101 ns where this costs 33.
+        [value | pushed] = :lists.reverse(:erlang.tuple_to_list(Tree.last_leaf(root, size)))
         last = size - 1
-        put(id, s, old, {:list, Tree.drop_last(root, size), last, [], last, s})
-        Tree.get(root, size, last)
+        count = last - length(pushed)
+        put(id, s, old, {:list, Tree.drop_last_leaf(root, size, count), count, pushed, last, s})
+        value
     end
   end
 
@@ -597,8 +627,7 @@ defmodule Glebe.Heap do
         if key < count do
           put(id, s, old, {:list, Tree.set(root, count, key, value), count, pushed, size, s})
         else
-          {:list, root, size, [], size, s} = old = settled(id)
-          put(id, s, old, {:list, Tree.set(root, size, key, value), size, [], size, s})
+          set_pushed(old, id, key, value)
         end
 
         true
