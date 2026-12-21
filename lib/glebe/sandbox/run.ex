@@ -32,10 +32,29 @@ defmodule Glebe.Sandbox.Run do
     File.chmod!(tmp, 0o700)
 
     try do
-      start(ctx, scope, program, args, dir, bytes?, tmp)
+      start(ctx, private_tmp(scope, tmp), program, args, dir, bytes?, tmp)
     after
       File.rm_rf(tmp)
     end
+  end
+
+  # Give the program a temporary directory of its own, inside the run's
+  # directory and beside the FIFO, which the program can't reach. Many
+  # tools need one: Mix keeps its pub/sub port files there, and rustdoc
+  # its test binaries. The run's directory is removed when the run
+  # ends, so nothing the program leaves there outlives it. Use the real
+  # path, since the sandbox resolves every directory it allows.
+  defp private_tmp(scope, tmp) do
+    dir = Path.join(tmp, "tmp")
+    File.mkdir_p!(dir)
+    {:ok, dir} = Policy.real_path(dir)
+
+    %{
+      scope
+      | read: [dir | scope.read],
+        write: [dir | scope.write],
+        env: Map.put(scope.env, "TMPDIR", dir)
+    }
   end
 
   defp start(ctx, scope, program, args, dir, bytes?, tmp) do

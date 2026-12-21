@@ -15,11 +15,12 @@ defmodule Glebe.Sandbox do
   run reaches only what its reference names. It reads the system
   directories, which hold programs and libraries, and the reference's
   readable directories. It writes only the reference's writable
-  directories. It gets only the reference's environment variables, and
-  inherits none from the host. It has no network: no connection out,
-  none to loopback, no DNS, and on macOS no Unix socket. On Linux a
-  seccomp filter refuses Unix sockets, which a network namespace
-  doesn't cover.
+  directories, and a temporary directory of its own, named by `TMPDIR`,
+  which is removed when the run ends. It gets only `TMPDIR` and the
+  reference's environment variables, and inherits none from the host.
+  It has no network: no connection out, none to loopback, no DNS, and
+  on macOS no Unix socket. On Linux a seccomp filter refuses Unix
+  sockets, which a network namespace doesn't cover.
 
   Each run has limits: CPU seconds for each process, the resident
   memory of all its processes together, wall-clock seconds, and the

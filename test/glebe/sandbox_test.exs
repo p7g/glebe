@@ -389,17 +389,53 @@ defmodule Glebe.SandboxTest do
 
     assert %{"stdout" => out} = run!(c, "env", [], c.write)
 
-    assert out |> String.split("\n", trim: true) |> Enum.sort() == [
+    assert out |> String.split("\n", trim: true) |> Enum.sort() |> without_tmpdir() == [
              "A=1",
              "B=two words",
              "PATH=/usr/bin:/bin"
            ]
 
     sandbox = within!(c, %{"env" => ["A"]})
-    assert %{"stdout" => "A=1\n"} = run!(c, sandbox, "/usr/bin/env", [], c.write)
+    assert %{"stdout" => out} = run!(c, sandbox, "/usr/bin/env", [], c.write)
+    assert out |> String.split("\n", trim: true) |> without_tmpdir() == ["A=1"]
 
     none = within!(c, %{"env" => []})
-    assert %{"stdout" => "", "status" => 0} = run!(c, none, "/usr/bin/env", [], c.write)
+    assert %{"stdout" => out, "status" => 0} = run!(c, none, "/usr/bin/env", [], c.write)
+    assert out |> String.split("\n", trim: true) |> without_tmpdir() == []
+  end
+
+  defp without_tmpdir(lines) do
+    assert [_] = Enum.filter(lines, &String.starts_with?(&1, "TMPDIR="))
+    Enum.reject(lines, &String.starts_with?(&1, "TMPDIR="))
+  end
+
+  test "each run gets a temporary directory of its own, removed when it ends", c do
+    # Print TMPDIR, write a file there, and list what is there first.
+    script = ~S|ls "$TMPDIR"; echo "$TMPDIR"; echo x > "$TMPDIR/f" && cat "$TMPDIR/f"|
+    none = within!(c, %{"env" => [], "read" => [c.write], "write" => [c.write]})
+
+    assert %{"status" => 0, "stdout" => out1} = run!(c, none, "/bin/sh", ["-c", script], c.write)
+    assert %{"status" => 0, "stdout" => out2} = run!(c, none, "/bin/sh", ["-c", script], c.write)
+    assert [tmp1, "x"] = String.split(out1, "\n", trim: true)
+    assert [tmp2, "x"] = String.split(out2, "\n", trim: true)
+
+    # The second run sees an empty directory, not the first one's, and
+    # neither outlives its run.
+    assert tmp1 != tmp2
+    refute File.exists?(tmp1)
+    refute File.exists?(tmp2)
+    refute Policy.inside?(tmp1, c.write)
+
+    # A run can't write the directory around its own, which holds its
+    # stderr FIFO, nor the sandbox's directory of runs.
+    for probe <- [
+          ~S|echo y > "$(dirname "$TMPDIR")/g"|,
+          ~S|mkdir "$(dirname "$(dirname "$TMPDIR")")/g"|
+        ] do
+      result = run!(c, none, "/bin/sh", ["-c", probe], c.write)
+      assert result["status"] != 0, probe
+      assert result["stderr"] =~ ~r/not permitted|Read-only|denied|No such file/i, probe
+    end
   end
 
   test "narrowing only shrinks what a reference allows", c do

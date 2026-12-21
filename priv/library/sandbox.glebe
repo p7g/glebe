@@ -5,9 +5,11 @@
 // A program in the sandbox reaches only what its reference allows. It
 // reads the host's system directories, which hold programs and
 // libraries, and the reference's readable directories. It writes only
-// the reference's writable directories, which it can also read. Its
-// environment holds only the variables the reference passes, with the
-// values the host gave them; nothing else is inherited. It has no
+// the reference's writable directories, which it can also read, and a
+// temporary directory of its own, named by TMPDIR, which is empty when
+// the run starts and removed when it ends. Its environment holds only
+// TMPDIR and the variables the reference passes, with the values the
+// host gave them; nothing else is inherited. It has no
 // network: every connection fails, to loopback and to Unix sockets
 // too, and no name resolves. Its stdin is empty.
 //
