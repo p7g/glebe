@@ -7,8 +7,8 @@ schema-version = "1.19.0"
 ##  $ flox show gum     <- show all versions of a package
 ## -------------------------------------------------------------------
 [install]
-erlang.pkg-path = "erlang"
-elixir.pkg-path = "elixir"
+erlang.pkg-path = "beam28Packages.erlang"
+elixir.pkg-path = "beam28Packages.elixir_1_20"
 # gum.pkg-path = "gum"
 # gum.version = "^0.14.5"
 
