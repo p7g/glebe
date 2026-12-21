@@ -12,7 +12,8 @@
 #
 # A program named `read@30000` runs `read` on a list of 30,000 elements,
 # at an element in the middle. `build@8` builds a list of 8 elements per
-# pass, and its time is for the whole list. `map_` programs run the same function on a
+# pass, and its time is for the whole list. `pop_each@40` pops every
+# element of many lists of 40 elements. `map_` programs run the same function on a
 # map with the integer keys 0 to size - 1, and `smap_` programs on a map
 # with string keys.
 
@@ -30,6 +31,13 @@ n = 100_000
 sizes = [4, 100, 30_000]
 
 list = fn size -> fn -> [Heap.new_list(Enum.to_list(1..size)), div(size, 2), n] end end
+
+# `n` elements in lists of `size` elements each.
+lists = fn size ->
+  fn ->
+    [Heap.new_list(for _ <- 1..div(n, size), do: Heap.new_list(Enum.to_list(1..size))), size, n]
+  end
+end
 
 int_map = fn size ->
   fn -> [Heap.new_map(for i <- 0..(size - 1), do: {i, i}), div(size, 2), n] end
@@ -64,6 +72,13 @@ programs =
   programs ++
     [
       {"pop@100000", "pop", fn -> [Heap.new_list(Enum.to_list(1..n)), 0, n] end, n, "base"},
+      {"pop_each@40", "pop_each", lists.(40), n, nil},
+      {"pop_each@1000", "pop_each", lists.(1000), n, nil},
+      {"pop_push@30000", "pop_push", list.(30_000), n, "base"},
+      {"pop_read@100000", "pop_read", fn -> [Heap.new_list(Enum.to_list(0..n)), 0, n] end, n,
+       "base"},
+      {"pop_write@100000", "pop_write", fn -> [Heap.new_list(Enum.to_list(0..n)), 0, n] end, n,
+       "base"},
       {"each@4", "each", list.(4), 4, nil},
       {"each@100", "each", list.(100), 100, nil},
       {"each@30000", "each", list.(30_000), 30_000, nil},

@@ -62,6 +62,47 @@ fn pop(xs, pos, n) {
   return s
 }
 
+// Pops every element of each list in `xss`. Each list holds `size`
+// elements and had none pushed.
+fn pop_each(xss, size, n) {
+  let s = 0
+  for xs in xss {
+    for i in 0..size { s = List.pop(xs) }
+  }
+  return s
+}
+
+// A pop and a push of the element popped.
+fn pop_push(xs, pos, n) {
+  let s = 0
+  for i in 0..n {
+    s = List.pop(xs)
+    List.push(xs, s)
+  }
+  return s
+}
+
+// A pop followed by a read of the new last element, which a stack that
+// looks at its top does. Needs more than `n` elements.
+fn pop_read(xs, pos, n) {
+  let s = 0
+  for i in 0..n {
+    s = List.pop(xs)
+    s = xs[List.len(xs) - 1]
+  }
+  return s
+}
+
+// A pop followed by a write of the new last element.
+fn pop_write(xs, pos, n) {
+  let s = 0
+  for i in 0..n {
+    s = List.pop(xs)
+    xs[List.len(xs) - 1] = s
+  }
+  return s
+}
+
 // A push followed by a write by index, which a tape that grows does.
 fn push_write(xs, pos, n) {
   for i in 0..n {
