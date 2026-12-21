@@ -1863,7 +1863,7 @@ defmodule Glebe.Compile do
         # garbage straight away. `:binary.at/2` builds nothing, and as a
         # call it makes this closure save every local on the stack: a
         # loop that reads a byte per pass takes 1.3 to 2.3 ns longer.
-        {:bytes, <<_::binary-size(b), byte, _::binary>>} ->
+        {:bytes, <<_::binary-size(^b), byte, _::binary>>} ->
           pass(byte)
 
         {:tup, elements, _} when is_integer(b) and b >= 0 and b < tuple_size(elements) ->

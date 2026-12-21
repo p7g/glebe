@@ -211,7 +211,11 @@ defmodule Glebe.Compile.Shape do
     end
   end
 
-  defp clause(pattern, body), do: {:->, [], [[pattern], body]}
+  # Mark each clause generated, as `quote generated: true` marks its
+  # own: a macro writes a clause for every kind of operand, and the
+  # type checker would warn about each one a call site's operands rule
+  # out.
+  defp clause(pattern, body), do: {:->, [generated: true], [[pattern], body]}
 
   defp rewrite(body, read, write) do
     Macro.prewalk(body, fn

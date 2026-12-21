@@ -132,7 +132,7 @@ defmodule Glebe.SandboxPolicyTest do
 
     case code do
       0x20 ->
-        <<_::binary-size(k), value::little-32, _::binary>> = data
+        <<_::binary-size(^k), value::little-32, _::binary>> = data
         run(filter, data, pc + 1, value)
 
       0x15 ->

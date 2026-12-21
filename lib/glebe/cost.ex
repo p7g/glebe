@@ -233,7 +233,7 @@ defmodule Glebe.Cost do
   defp literal_bytes(<<"\"", rest::binary>>, acc) do
     case literal_length(rest, 0) do
       {:ok, length} ->
-        <<_::binary-size(length), _quote, after_literal::binary>> = rest
+        <<_::binary-size(^length), _quote, after_literal::binary>> = rest
         literal_bytes(after_literal, acc + length)
 
       :error ->

@@ -477,7 +477,7 @@ defmodule Glebe.HTTP.Client do
 
         true ->
           with {:ok, conn} <- fill(conn, n + 2, opts) do
-            <<data::binary-size(n), crlf::binary-size(2), rest::binary>> = conn.buffer
+            <<data::binary-size(^n), crlf::binary-size(2), rest::binary>> = conn.buffer
 
             if crlf == "\r\n",
               do: read_chunked(%{conn | buffer: rest}, limit, [data | acc], size + n, opts),
@@ -556,10 +556,10 @@ defmodule Glebe.HTTP.Client do
   defp read_line(conn, max, opts) do
     case :binary.match(conn.buffer, "\n") do
       {i, 1} when i <= max ->
-        <<line::binary-size(i), "\n", rest::binary>> = conn.buffer
+        <<line::binary-size(^i), "\n", rest::binary>> = conn.buffer
 
         case line do
-          <<body::binary-size(i - 1), "\r">> ->
+          <<body::binary-size(^i - 1), "\r">> ->
             if String.contains?(body, "\r"),
               do: {:error, :bare_cr},
               else: {:ok, body, %{conn | buffer: rest}}

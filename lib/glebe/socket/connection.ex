@@ -190,7 +190,7 @@ defmodule Glebe.Socket.Connection do
   # for one, and reads ahead.
   defp deliver(%{wanted: true, buffer: buffer} = state) when buffer != <<>> do
     size = min(byte_size(buffer), state.read_size)
-    <<chunk::binary-size(size), rest::binary>> = buffer
+    <<chunk::binary-size(^size), rest::binary>> = buffer
     # Copy the chunk, so the owner holds only its own bytes rather than a
     # view that keeps the whole buffer alive.
     chunk = :binary.copy(chunk)

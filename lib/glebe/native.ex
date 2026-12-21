@@ -56,7 +56,6 @@ defmodule Glebe.Native do
   deadline is the only protection.
   """
 
-  require Logger
   alias Glebe.{Actor, Heap, Ref, Value}
 
   # Process dictionary key: the gates that references made by

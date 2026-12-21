@@ -115,7 +115,7 @@ defmodule Glebe.Builtins.Bytes do
       raise_error(:index, "Bytes.uint reads past the end of #{byte_size(data)} bytes")
     end
 
-    <<_::binary-size(from), n::unsigned-big-size(size)-unit(8), _::binary>> = data
+    <<_::binary-size(^from), n::unsigned-big-size(^size)-unit(8), _::binary>> = data
     n
   end
 

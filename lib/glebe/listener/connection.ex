@@ -338,7 +338,7 @@ defmodule Glebe.Listener.Connection do
   defp read_head(c, until) do
     case :binary.match(c.buffer, "\r\n\r\n") do
       {i, 4} when i + 4 <= @head_bytes ->
-        <<head::binary-size(i), "\r\n\r\n", rest::binary>> = c.buffer
+        <<head::binary-size(^i), "\r\n\r\n", rest::binary>> = c.buffer
         {:ok, head, %{c | buffer: rest}}
 
       {_, 4} ->
@@ -483,7 +483,7 @@ defmodule Glebe.Listener.Connection do
 
   defp read_body(c, {:length, n}, _limit, until) do
     if byte_size(c.buffer) >= n do
-      <<body::binary-size(n), rest::binary>> = c.buffer
+      <<body::binary-size(^n), rest::binary>> = c.buffer
       {:ok, body, %{c | buffer: rest}}
     else
       with {:ok, c} <- recv(c, until), do: read_body(c, {:length, n}, nil, until)
@@ -507,7 +507,7 @@ defmodule Glebe.Listener.Connection do
         true ->
           with {:ok, c} <- fill(c, n + 2, until) do
             case c.buffer do
-              <<data::binary-size(n), "\r\n", rest::binary>> ->
+              <<data::binary-size(^n), "\r\n", rest::binary>> ->
                 read_chunked(%{c | buffer: rest}, limit, until, [data | acc], size + n)
 
               _ ->
@@ -547,10 +547,10 @@ defmodule Glebe.Listener.Connection do
   defp read_line(c, max, until) do
     case :binary.match(c.buffer, "\n") do
       {i, 1} when i <= max + 1 ->
-        <<line::binary-size(i), "\n", rest::binary>> = c.buffer
+        <<line::binary-size(^i), "\n", rest::binary>> = c.buffer
 
         case line do
-          <<body::binary-size(i - 1), "\r">> ->
+          <<body::binary-size(^i - 1), "\r">> ->
             if String.contains?(body, "\r"),
               do: {:error, 400, "a line of the request holds a bare CR"},
               else: {:ok, body, %{c | buffer: rest}}

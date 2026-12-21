@@ -272,7 +272,9 @@ defmodule Glebe.Sandbox do
      }, state}
   end
 
-  def handle_message({op, _, _, _}, _from, state) when op in [:run, :run_bytes] do
+  def handle_message(message, _from, state)
+      when is_tuple(message) and elem(message, 0) in [:run, :run_bytes] do
+    op = elem(message, 0)
     {:error, type("(:#{op}, program, args, dir) takes three arguments"), state}
   end
 

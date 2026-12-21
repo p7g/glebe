@@ -178,7 +178,7 @@ defmodule Glebe.SignatureTest do
       other = bytes(elem(:crypto.generate_key(:ecdh, :secp256r1), 0))
 
       for i <- [5, 20, 40, 60] do
-        <<before::binary-size(i), b, rest::binary>> = sig
+        <<before::binary-size(^i), b, rest::binary>> = sig
         tampered = bytes(<<before::binary, Bitwise.bxor(b, 1), rest::binary>>)
         assert run(code, [@p256_spki, @message, tampered]) == {:ok, false}
       end

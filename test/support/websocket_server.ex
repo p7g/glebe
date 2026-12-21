@@ -161,7 +161,7 @@ defmodule Glebe.Test.WebSocketServer do
     key_size = if masked, do: 4, else: 0
 
     if len != nil and byte_size(rest) >= key_size + len do
-      <<key::binary-size(key_size), payload::binary-size(len), rest::binary>> = rest
+      <<key::binary-size(^key_size), payload::binary-size(^len), rest::binary>> = rest
       payload = if masked, do: mask(payload, key), else: payload
       {:ok, b0 &&& 0x0F, payload, masked, rest}
     else
