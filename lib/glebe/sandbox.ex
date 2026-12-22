@@ -121,7 +121,8 @@ defmodule Glebe.Sandbox do
       `/Library/Developer/CommandLineTools`; on Linux `/usr`, `/bin`,
       `/sbin`, `/etc` and the `/lib` directories. Those that don't
       exist are skipped.
-    * `:cpu` - the most CPU seconds of each process. 60 by default.
+    * `:cpu` - the most CPU seconds of each process. 60 by default. A
+      host that runs under a lower hard limit caps each run at that.
     * `:memory` - the most bytes of resident memory, all of a run's
       processes together. 1 GiB by default.
     * `:wall` - the most wall-clock seconds of a run. 120 by default.

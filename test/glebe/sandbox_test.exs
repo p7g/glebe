@@ -30,6 +30,30 @@ defmodule Glebe.SandboxPolicyTest do
     assert {:error, :eloop} = Policy.real_path(Path.join(c.dir, "loop"))
   end
 
+  test "a run's CPU limits are capped at the hard limit the host runs under" do
+    # Runs the start script under a hard limit of `max` CPU seconds,
+    # asking for `hard` and `soft`, and returns the limits its program
+    # gets.
+    limits = fn max, hard, soft ->
+      outer = ~s(ulimit -S -t #{max} && ulimit -H -t #{max} && exec "$@")
+      report = "ulimit -S -t; ulimit -H -t"
+      start = ["/bin/sh", "-c", Glebe.Sandbox.Run.script(), "sandbox", "/dev/null"]
+      command = start ++ ["#{hard}", "#{soft}", "", "/bin/sh", "-c", report]
+
+      {output, 0} = System.cmd("/bin/sh", ["-c", outer, "outer" | command])
+      String.split(output)
+    end
+
+    # Under the hard limit, a run gets what it asks for.
+    assert limits.(30, 11, 10) == ["10", "11"]
+    # Over it, the soft limit stays a second below the capped hard one.
+    assert limits.(30, 601, 600) == ["29", "30"]
+    assert limits.(30, 31, 30) == ["29", "30"]
+    # A soft limit already under the cap is kept.
+    assert limits.(30, 31, 20) == ["20", "30"]
+    assert limits.(1, 601, 600) == ["1", "1"]
+  end
+
   test "a directory is inside itself and its ancestors, not beside them" do
     assert Policy.inside?("/a/b", "/a")
     assert Policy.inside?("/a", "/a")

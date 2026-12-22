@@ -22,6 +22,34 @@ defmodule Glebe.Sandbox.Run do
   # ended or been killed.
   @grace 2000
 
+  # The script a command starts as. Its arguments are the FIFO, the
+  # hard and soft CPU limits, the seccomp filter or "", and the command.
+  #
+  # It sends stderr to the FIFO and takes stdin from /dev/null before
+  # anything can fail, so no error reaches the host's stderr. The hard
+  # CPU limit is a second past the soft one: the program gets SIGXCPU
+  # at the soft limit and SIGKILL at the hard. No process can raise the
+  # hard limit it inherits, so both are capped under it. The soft limit
+  # is lowered first, since a hard limit can't go below the soft one.
+  @script """
+  exec 2>"$1" </dev/null || exit 125
+  hard="$2" soft="$3"
+  max=$(ulimit -H -t)
+  if [ "$max" != unlimited ] && [ "$hard" -gt "$max" ]; then
+    hard=$max
+    if [ "$soft" -ge "$hard" ]; then soft=$((hard > 1 ? hard - 1 : hard)); fi
+  fi
+  ulimit -S -t "$soft" && ulimit -H -t "$hard" || exit 125
+  seccomp="$4"
+  shift 4
+  if [ -n "$seccomp" ]; then exec 3<"$seccomp" || exit 125; fi
+  exec "$@"
+  """
+
+  @doc false
+  # Returns the script, for its tests.
+  def script, do: @script
+
   @doc false
   # Runs `program` with `args` in `dir` under `scope`, with the settings
   # in `ctx`, and returns `{:ok, result}` with the result map guest code
@@ -116,32 +144,18 @@ defmodule Glebe.Sandbox.Run do
     env = Enum.map(scope.env, fn {name, value} -> "#{name}=#{value}" end)
     cpu = max(1, ceil(scope.cpu))
 
-    # Send stderr to the FIFO and take stdin from /dev/null before
-    # anything can fail, so no error reaches the host's stderr. Set the
-    # hard CPU limit a second past the soft one: the program gets
-    # SIGXCPU at the soft limit and SIGKILL at the hard. Lower the soft
-    # limit first, since a hard limit can't go below the soft one.
-    script = """
-    exec 2>"$1" </dev/null || exit 125
-    ulimit -S -t "$3" && ulimit -H -t "$2" || exit 125
-    seccomp="$4"
-    shift 4
-    if [ -n "$seccomp" ]; then exec 3<"$seccomp" || exit 125; fi
-    exec "$@"
-    """
-
     case ctx.platform do
       # Run the program with no sandbox. Exec it through `/bin/sh`
       # under the run's environment, so `env` can't take a program
       # whose name holds `=` for a variable, and `PATH` is the run's.
       _ when not ctx.confined ->
-        {["-c", script, "sandbox", fifo, "#{cpu + 1}", "#{cpu}", ""],
+        {["-c", @script, "sandbox", fifo, "#{cpu + 1}", "#{cpu}", ""],
          [ctx.env_path, "-i" | env] ++ ["/bin/sh", "-c", "exec \"$@\"", "sh", program | args]}
 
       :macos ->
         sandbox = Policy.seatbelt(scope, ctx.system, program, args)
 
-        {["-c", script, "sandbox", fifo, "#{cpu + 1}", "#{cpu}", ""],
+        {["-c", @script, "sandbox", fifo, "#{cpu + 1}", "#{cpu}", ""],
          [ctx.env_path, "-i" | env] ++ [ctx.tool | sandbox]}
 
       :linux ->
@@ -149,7 +163,7 @@ defmodule Glebe.Sandbox.Run do
         File.write!(filter, ctx.seccomp)
         sandbox = Policy.bubblewrap(scope, ctx.system, program, args, dir)
 
-        {["-c", script, "sandbox", fifo, "#{cpu + 1}", "#{cpu}", filter],
+        {["-c", @script, "sandbox", fifo, "#{cpu + 1}", "#{cpu}", filter],
          [ctx.env_path, "-i" | env] ++ [ctx.tool | sandbox]}
     end
   end
