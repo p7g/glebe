@@ -55,7 +55,15 @@ defmodule Glebe.SandboxPolicyTest do
     ["-p", profile | rest] = args
 
     assert profile =~ "(deny default)"
-    refute profile =~ "network"
+
+    # The only network rules are for Unix sockets in writable directories.
+    network = for line <- String.split(profile, "\n"), line =~ "network", do: line
+
+    assert network == [
+             ~s{(allow network-bind (local unix-socket (subpath (param "W0"))))},
+             ~s{(allow network-outbound (remote unix-socket (subpath (param "W0"))))}
+           ]
+
     refute profile =~ "mach-lookup"
     refute profile =~ "/srv"
     refute profile =~ "/usr"
@@ -151,6 +159,8 @@ defmodule Glebe.SandboxTest do
   use ExUnit.Case, async: true
 
   @moduletag :sandbox
+
+  @macos match?({:unix, :darwin}, :os.type())
 
   alias Glebe.{Code, Runtime, Sandbox}
   alias Glebe.Sandbox.Policy
@@ -281,7 +291,9 @@ defmodule Glebe.SandboxTest do
   test "network connections are blocked: TCP, UDP, loopback, Unix sockets and DNS", c do
     {:ok, listener} = :gen_tcp.listen(0, ip: {127, 0, 0, 1}, active: false)
     {:ok, port} = :inet.port(listener)
-    socket = Path.join(c.write, "s")
+    # A socket outside the writable directories; see the Unix socket
+    # tests for those inside them.
+    socket = Path.join(c.other, "s")
     {:ok, unix} = :gen_tcp.listen(0, ifaddr: {:local, socket}, active: false)
 
     # Each of these reaches its target from outside the sandbox.
@@ -312,6 +324,80 @@ defmodule Glebe.SandboxTest do
 
     :gen_tcp.close(listener)
     :gen_tcp.close(unix)
+  end
+
+  # A Perl program that listens on the Unix socket at $ARGV[0], then
+  # runs a second program that connects to it, and prints what the
+  # second one sent.
+  @unix_pair ~S"""
+  use IO::Socket::UNIX;
+  my $l = IO::Socket::UNIX->new(Local => $ARGV[0], Listen => 1) or die "refused: $!\n";
+  system("perl", "-MIO::Socket::UNIX", "-e",
+    'my $c = IO::Socket::UNIX->new(Peer => $ARGV[0]) or die "refused: $!\n"; print $c "hello"',
+    $ARGV[0]) == 0 or die "connect failed\n";
+  my $s = $l->accept or die "accept: $!\n";
+  print <$s>;
+  """
+
+  @unix_listen ~S|use IO::Socket::UNIX; IO::Socket::UNIX->new(Local => $ARGV[0], Listen => 1) or die "refused: $!\n"; print "listening"|
+  @tcp_listen ~S|use IO::Socket::INET; IO::Socket::INET->new(LocalAddr => $ARGV[0], Listen => 1) or die "refused: $!\n"; print "listening"|
+
+  # Linux refuses every Unix socket; see Glebe.SandboxLinuxTest.
+  @tag skip: !@macos && "Unix sockets are refused on Linux"
+  test "programs in a run talk over Unix sockets in the writable directories", c do
+    assert %{"status" => 0, "stdout" => "hello"} =
+             run!(c, "perl", ["-e", @unix_pair, Path.join(c.write, "s")], c.write)
+
+    # A relative path and the run's own TMPDIR work too.
+    assert %{"status" => 0, "stdout" => "hello"} =
+             run!(c, "perl", ["-e", @unix_pair, "relative.s"], c.write)
+
+    tmp =
+      ~S|use IO::Socket::UNIX; IO::Socket::UNIX->new(Local => "$ENV{TMPDIR}/s", Listen => 1) or die "refused: $!\n"; print "listening"|
+
+    assert %{"status" => 0, "stdout" => "listening"} = run!(c, "perl", ["-e", tmp], c.write)
+  end
+
+  test "Unix sockets outside the writable directories are refused", c do
+    File.ln_s!(c.other, Path.join(c.write, "link"))
+
+    for path <- [
+          Path.join(c.other, "s"),
+          Path.join(c.read, "s"),
+          Path.join(c.write, "../other/s"),
+          Path.join(c.write, "link/s")
+        ] do
+      result = run!(c, "perl", ["-e", @unix_listen, path], c.write)
+      assert result["status"] != 0, inspect({path, result})
+      assert result["stderr"] =~ "refused", inspect({path, result})
+    end
+
+    assert File.ls!(c.other) == []
+
+    # A host process listens outside them; the run can't connect.
+    socket = Path.join(c.other, "host.s")
+    {:ok, unix} = :gen_tcp.listen(0, ifaddr: {:local, socket}, active: false)
+
+    for path <- [socket, Path.join(c.write, "link/host.s")] do
+      result = run!(c, "perl", ["-e", @unix, path], c.write)
+      assert result["status"] != 0, inspect({path, result})
+      assert result["stderr"] =~ "refused", inspect({path, result})
+    end
+
+    :gen_tcp.close(unix)
+  end
+
+  # On Linux a run has a network namespace of its own, so it may listen
+  # on a loopback nobody else reaches. On macOS a listener on loopback
+  # would be reachable from the host, and one on 0.0.0.0 from every
+  # address of the machine.
+  @tag skip: !@macos && "Linux isolates listeners in a network namespace"
+  test "listening on TCP is refused, loopback included", c do
+    for addr <- ["127.0.0.1:0", "0.0.0.0:0", "[::1]:0"] do
+      result = run!(c, "perl", ["-e", @tcp_listen, addr], c.write)
+      assert result["status"] != 0, inspect({addr, result})
+      assert result["stdout"] == "", inspect({addr, result})
+    end
   end
 
   test "a runaway process is killed at its CPU limit", c do

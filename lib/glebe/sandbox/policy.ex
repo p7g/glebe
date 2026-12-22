@@ -127,7 +127,8 @@ defmodule Glebe.Sandbox.Policy do
   @doc false
   # Returns the arguments of `sandbox-exec` that run `program` with
   # `args` under a profile that reads the system directories, reads
-  # `read`, writes `write`, and denies everything else, the network
+  # `read`, writes `write`, binds and connects to Unix sockets under
+  # `write`, and denies everything else, the rest of the network
   # included. Paths go in as parameters, so no path is ever parsed as
   # profile text.
   def seatbelt(scope, system, program, args) do
@@ -150,6 +151,10 @@ defmodule Glebe.Sandbox.Policy do
           do: "(#{filter} (param \"#{name}\"))"
     end
 
+    unix_sockets = fn side, filters ->
+      Enum.map(filters, &"(#{side} unix-socket #{&1})")
+    end
+
     profile =
       Enum.join(
         [
@@ -165,6 +170,10 @@ defmodule Glebe.Sandbox.Policy do
           allow("file-read-metadata", rule.("A", "literal")),
           allow("file-read*", rule.("S", "subpath") ++ rule.("R", "subpath")),
           allow("file-read* file-write*", rule.("W", "subpath")),
+          # Seatbelt matches a Unix socket's real path, so neither `..`
+          # nor a link leads out of a writable directory.
+          allow("network-bind", unix_sockets.("local", rule.("W", "subpath"))),
+          allow("network-outbound", unix_sockets.("remote", rule.("W", "subpath"))),
           "(allow file-read* file-write-data file-ioctl (literal \"/dev/null\"))",
           "(allow file-read* (literal \"/dev/zero\") (literal \"/dev/random\") (literal \"/dev/urandom\"))"
         ],

@@ -18,9 +18,20 @@ defmodule Glebe.Sandbox do
   directories, and a temporary directory of its own, named by `TMPDIR`,
   which is removed when the run ends. It gets only `TMPDIR` and the
   reference's environment variables, and inherits none from the host.
-  It has no network: no connection out, none to loopback, no DNS, and
-  on macOS no Unix socket. On Linux a seccomp filter refuses Unix
-  sockets, which a network namespace doesn't cover.
+  It has no network: no connection out, none to loopback, no listener on
+  any TCP or UDP address, and no DNS.
+
+  On macOS a run may bind and connect to Unix sockets whose real path
+  lies in its writable directories, `TMPDIR` included, so the programs
+  of one run can talk to each other. It reaches no other Unix socket.
+  Seatbelt can't confine a TCP listener to loopback, which is why a run
+  can't listen on TCP at all. On Linux a seccomp filter refuses every
+  Unix socket, since a network namespace doesn't cover them and a
+  read-only mount doesn't stop a connection to a socket inside it.
+
+  A Unix socket's path holds at most 104 bytes on macOS and 108 on
+  Linux, so a program should name a short one, such as a relative path
+  from its working directory.
 
   Each run has limits: CPU seconds for each process, the resident
   memory of all its processes together, wall-clock seconds, and the

@@ -10,8 +10,15 @@
 // the run starts and removed when it ends. Its environment holds only
 // TMPDIR and the variables the reference passes, with the values the
 // host gave them; nothing else is inherited. It has no
-// network: every connection fails, to loopback and to Unix sockets
-// too, and no name resolves. Its stdin is empty.
+// network: every TCP and UDP connection fails, to loopback too, no
+// program may listen on TCP, and no name resolves. Its stdin is empty.
+//
+// On macOS the programs of a run may talk over Unix sockets whose
+// real path lies in its writable directories or TMPDIR: one binds and
+// listens, and another connects. Every other Unix socket fails. On
+// Linux every Unix socket fails. A socket's path holds at most 104
+// bytes on macOS (108 on Linux), so name a short one, such as a path
+// relative to the run's directory.
 //
 // A run has four limits. "cpu" is the most CPU seconds of each process:
 // one that passes it gets SIGXCPU, and SIGKILL a second later. "memory"
