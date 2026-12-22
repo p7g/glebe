@@ -128,19 +128,34 @@ defmodule Glebe.Net do
   Runs a TLS 1.2 or 1.3 handshake over `socket`, a connected `:gen_tcp`
   socket, for the server named `host`, and returns `{:ok, tls}`, an
   `:ssl` socket, or a failure. On failure `socket` is closed. The server's
-  chain must lead to one of `opts.cacerts`, and its certificate must name
-  `host`, as HTTPS checks it. Besides those of every step, `opts` may hold
-  `:alpn`, a list of protocol names to offer, and `:ssl`, more `:ssl`
-  options, such as `active`.
+  chain must lead to one of the CA certificates, and its certificate must
+  name `host`, as HTTPS checks it. Besides those of every step, `opts`
+  may hold `:cacerts`, the certificates as `:ssl` takes them or a
+  zero-arity function that returns `{:ok, cacerts}` or `{:error,
+  message}`; `:alpn`, a list of protocol names to offer; and `:ssl`, more
+  `:ssl` options, such as `active`. Without `:cacerts` it calls
+  `Glebe.Net.CACerts.get/0`. Calls the function only here, once a
+  connection is open, and returns a `"tls"` failure when it fails.
   """
   @spec tls(:gen_tcp.socket(), String.t(), opts()) :: {:ok, :ssl.sslsocket()} | failure()
   def tls(socket, host, opts) do
+    case cacerts(Map.get(opts, :cacerts, &Glebe.Net.CACerts.get/0)) do
+      {:ok, cacerts} ->
+        tls(socket, host, cacerts, opts)
+
+      {:error, message} ->
+        :gen_tcp.close(socket)
+        {:error, "tls", message}
+    end
+  end
+
+  defp tls(socket, host, cacerts, opts) do
     name = host |> String.trim_trailing(".") |> String.to_charlist()
 
     ssl =
       [
         verify: :verify_peer,
-        cacerts: opts.cacerts,
+        cacerts: cacerts,
         versions: [:"tlsv1.3", :"tlsv1.2"],
         server_name_indication: name,
         customize_hostname_check: [match_fun: :public_key.pkix_verify_hostname_match_fun(:https)],
@@ -171,6 +186,9 @@ defmodule Glebe.Net do
         {:error, "tls", "the TLS handshake failed: #{tls_reason(reason)}"}
     end
   end
+
+  defp cacerts(cacerts) when is_list(cacerts), do: {:ok, cacerts}
+  defp cacerts(load) when is_function(load, 0), do: load.()
 
   defp alpn(nil), do: []
   defp alpn(protocols), do: [alpn_advertised_protocols: protocols]

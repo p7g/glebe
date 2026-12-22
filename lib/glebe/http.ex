@@ -116,8 +116,11 @@ defmodule Glebe.HTTP do
       seconds. 600 by default.
     * `:max_requests` - requests in flight at once; one more fails with
       reason `"busy"`. 16 by default.
-    * `:cacerts` - the CA certificates to trust, as `:ssl` takes them.
-      The system's, from `:public_key.cacerts_get/0`, by default.
+    * `:cacerts` - the CA certificates to trust, as `:ssl` takes them,
+      or a zero-arity function that returns `{:ok, cacerts}` or
+      `{:error, message}`, called only when a TLS connection opens. The
+      system's, from `Glebe.Net.CACerts.get/0`, by default, so a
+      reference that makes no TLS connection never loads them.
     * `:resolver` - a function that resolves names, as `Glebe.Net.resolve/3`
       takes it. For tests.
   """
@@ -141,7 +144,7 @@ defmodule Glebe.HTTP do
          stall: round(opts[:stall] * 1000),
          max_stall: round(opts[:max_stall] * 1000),
          max_requests: opts[:max_requests],
-         cacerts: Keyword.get_lazy(opts, :cacerts, &:public_key.cacerts_get/0),
+         cacerts: Keyword.get(opts, :cacerts, &Glebe.Net.CACerts.get/0),
          resolver: opts[:resolver],
          pending: %{}
        }}

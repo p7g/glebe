@@ -335,6 +335,47 @@ defmodule Glebe.HTTPTest do
     end
   end
 
+  describe "CA certificates" do
+    test "a plain-HTTP request never loads them", %{rt: rt} do
+      server = HTTPServer.start(ok("plain"))
+      me = self()
+
+      load = fn ->
+        send(me, :loaded)
+        {:error, "should not load"}
+      end
+
+      http = start(rt, addresses: @loopback, cacerts: load)
+
+      assert {:ok, {200, _, "plain"}} = request(rt, http, %{"url" => server.url, "limit" => 10})
+      refute_received :loaded
+    end
+
+    test "load when a TLS connection opens", %{rt: rt} do
+      tls = tls_config()
+      server = HTTPServer.start(ok("secure"), tls: tls.server, host: "localhost")
+      me = self()
+
+      load = fn ->
+        send(me, :loaded)
+        {:ok, tls.cacerts}
+      end
+
+      http = start(rt, addresses: @loopback, cacerts: load)
+
+      assert {:ok, {200, _, "secure"}} = request(rt, http, %{"url" => server.url, "limit" => 10})
+      assert_received :loaded
+    end
+
+    test "that fail to load refuse the request with reason tls", %{rt: rt} do
+      tls = tls_config()
+      server = HTTPServer.start(ok("secure"), tls: tls.server, host: "localhost")
+      http = start(rt, addresses: @loopback, cacerts: fn -> {:error, "no certificates"} end)
+
+      assert_refused(request(rt, http, %{"url" => server.url, "limit" => 10}), "not_sent", "tls")
+    end
+  end
+
   describe "headers" do
     test "framing headers are refused", %{rt: rt} do
       http = start(rt, addresses: @loopback)

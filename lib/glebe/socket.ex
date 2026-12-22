@@ -76,8 +76,11 @@ defmodule Glebe.Socket do
     * `:max_write` - the most bytes one write takes. 16 MiB by default.
     * `:send_timeout` - seconds a write may wait for the server to read
       before the connection fails with reason `"stall"`. 30 by default.
-    * `:cacerts` - the CA certificates to trust, as `:ssl` takes them.
-      The system's, from `:public_key.cacerts_get/0`, by default.
+    * `:cacerts` - the CA certificates to trust, as `:ssl` takes them,
+      or a zero-arity function that returns `{:ok, cacerts}` or
+      `{:error, message}`, called only when a TLS connection opens. The
+      system's, from `Glebe.Net.CACerts.get/0`, by default, so a
+      reference that makes no TLS connection never loads them.
     * `:resolver` - a function that resolves names, as `Glebe.Net.resolve/3`
       takes it. For tests.
   """
@@ -104,7 +107,7 @@ defmodule Glebe.Socket do
          runtime: opts[:runtime],
          max: opts[:max],
          policy: policy,
-         cacerts: Keyword.get_lazy(opts, :cacerts, &:public_key.cacerts_get/0),
+         cacerts: Keyword.get(opts, :cacerts, &Glebe.Net.CACerts.get/0),
          resolver: opts[:resolver],
          max_connections: opts[:max_connections],
          max_connect_timeout: opts[:max_connect_timeout],

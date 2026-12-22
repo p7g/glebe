@@ -302,6 +302,34 @@ defmodule Glebe.SocketTest do
     end
   end
 
+  describe "CA certificates" do
+    test "a connection without TLS never loads them", %{rt: rt} do
+      server = SocketServer.start()
+      me = self()
+
+      load = fn ->
+        send(me, :loaded)
+        {:error, "should not load"}
+      end
+
+      net = start(rt, addresses: @loopback, cacerts: load)
+      client = client(rt)
+
+      open!(rt, client, net, "127.0.0.1", server.port)
+      SocketServer.accepted()
+      refute_received :loaded
+    end
+
+    test "that fail to load fail the connection with reason tls", %{rt: rt} do
+      server = SocketServer.start(tls: tls_config().server)
+      net = start(rt, addresses: @loopback, cacerts: fn -> {:error, "no certificates"} end)
+      client = client(rt)
+
+      assert {:ok, {"socket", "tls"}} ==
+               try_open(rt, client, net, "127.0.0.1", server.port, %{"tls" => true})
+    end
+  end
+
   describe "reading" do
     test "each chunk holds at most read_size bytes, and only after next", %{rt: rt} do
       server = SocketServer.start()
