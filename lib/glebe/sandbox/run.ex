@@ -5,9 +5,9 @@ defmodule Glebe.Sandbox.Run do
   #
   # The command starts as `/bin/sh`, which sends stderr to a FIFO, sets
   # the CPU limit and then execs `env -i`, which execs `sandbox-exec` or
-  # `bwrap`, which execs the program. Each exec keeps the process, so
-  # the port's OS process is the program itself, the leader of its own
-  # process group. A `cat` port reads the FIFO, so stdout and stderr
+  # `bwrap` (or, unconfined, `/bin/sh`), which execs the program. Each
+  # exec keeps the process, so the port's OS process is the program
+  # itself, the leader of its own process group. A `cat` port reads the FIFO, so stdout and stderr
   # arrive apart.
   #
   # A poll every `poll` milliseconds lists the processes, sums the
@@ -131,6 +131,13 @@ defmodule Glebe.Sandbox.Run do
     """
 
     case ctx.platform do
+      # Run the program with no sandbox. Exec it through `/bin/sh`
+      # under the run's environment, so `env` can't take a program
+      # whose name holds `=` for a variable, and `PATH` is the run's.
+      _ when not ctx.confined ->
+        {["-c", script, "sandbox", fifo, "#{cpu + 1}", "#{cpu}", ""],
+         [ctx.env_path, "-i" | env] ++ ["/bin/sh", "-c", "exec \"$@\"", "sh", program | args]}
+
       :macos ->
         sandbox = Policy.seatbelt(scope, ctx.system, program, args)
 

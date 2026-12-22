@@ -44,6 +44,27 @@ defmodule Glebe.Sandbox do
 
   The actor handles each run in a process of its own, so a slow program
   delays only its own caller.
+
+  ## Unconfined mode
+
+  The start option `dangerously_unconfined: true` runs each program
+  directly, with no Seatbelt or bubblewrap. A run keeps its working
+  directory, its environment, its own `TMPDIR`, its limits and the kill
+  of its process group, and a reference still checks every directory
+  against what it allows. But the operating system confines nothing: a
+  program reads and writes whatever the host's user can, and reaches
+  the network.
+
+  It exists for tests that already run inside a sandbox, such as a test
+  suite run as a project, since macOS refuses to apply a sandbox inside
+  a sandbox. There the outer sandbox confines the whole run. Never use
+  it to run untrusted code.
+
+  Only this start option turns it on. No guest message, scope or
+  library function can, and every reference to a sandbox started
+  without it stays confined. `allowed()` returns `"confined": false`
+  for every reference to an unconfined sandbox, and the sandbox logs a
+  warning when it starts.
   """
 
   use Glebe.Native,
@@ -62,6 +83,8 @@ defmodule Glebe.Sandbox do
       {"allowed()", "Returns what the reference allows; see `Sandbox.allowed`."}
     ]
 
+  require Logger
+
   alias Glebe.Native
   alias Glebe.Sandbox.{Policy, Run}
 
@@ -76,7 +99,8 @@ defmodule Glebe.Sandbox do
     wall: 120,
     output: 1024 * 1024,
     max_runs: 4,
-    poll: 100
+    poll: 100,
+    dangerously_unconfined: false
   ]
 
   @doc """
@@ -109,6 +133,10 @@ defmodule Glebe.Sandbox do
       default.
     * `:bwrap` - the path of `bwrap` on Linux. Found on `PATH` by
       default.
+    * `:dangerously_unconfined` - when `true`, runs each program with
+      no operating system sandbox at all; see "Unconfined mode". Only
+      for tests that already run inside a sandbox, never for untrusted
+      code. `false` by default.
 
   Each directory is resolved to its real path, and must exist.
   """
@@ -117,9 +145,13 @@ defmodule Glebe.Sandbox do
   @impl Native
   def init(opts) do
     opts = Keyword.merge(@defaults, opts)
+    confined = opts[:dangerously_unconfined] != true
 
-    with {:ok, platform} <- platform(),
-         {:ok, tools} <- tools(platform, opts),
+    with true <-
+           is_boolean(opts[:dangerously_unconfined]) ||
+             {:error, type("dangerously_unconfined is a boolean")},
+         {:ok, platform} <- platform(),
+         {:ok, tools} <- tools(platform, confined, opts),
          {:ok, read} <- directories(opts[:read], "read"),
          {:ok, write} <- directories(opts[:write], "write"),
          {:ok, env} <- env(opts[:env]),
@@ -129,6 +161,13 @@ defmodule Glebe.Sandbox do
       File.mkdir_p!(tmp)
       File.chmod!(tmp, 0o700)
 
+      if not confined do
+        Logger.warning(
+          "Glebe.Sandbox started unconfined: its programs run with no operating system " <>
+            "sandbox. Use this only in tests that already run inside a sandbox."
+        )
+      end
+
       {:ok,
        %{
          ctx:
@@ -137,7 +176,8 @@ defmodule Glebe.Sandbox do
              system: system,
              tmp: tmp,
              poll: opts[:poll],
-             owner: self()
+             owner: self(),
+             confined: confined
            }),
          env: env,
          root: %{
@@ -164,9 +204,12 @@ defmodule Glebe.Sandbox do
   end
 
   # Returns the paths of the programs a run uses outside the sandbox.
-  defp tools(platform, opts) do
+  # An unconfined sandbox needs neither the sandbox program nor the
+  # seccomp filter.
+  defp tools(platform, confined, opts) do
     tool =
       case platform do
+        _ when not confined -> nil
         :macos -> "/usr/bin/sandbox-exec"
         :linux -> Keyword.get_lazy(opts, :bwrap, fn -> System.find_executable("bwrap") end)
       end
@@ -178,17 +221,17 @@ defmodule Glebe.Sandbox do
       )
 
     cond do
-      tool == nil or not File.exists?(tool) ->
+      confined and (tool == nil or not File.exists?(tool)) ->
         {:error, sandbox("unavailable", "the sandbox program #{inspect(tool)} wasn't found")}
 
-      platform == :linux and Policy.arch() == nil ->
+      confined and platform == :linux and Policy.arch() == nil ->
         {:error, sandbox("unavailable", "no seccomp filter for this machine")}
 
       Enum.any?(found, fn {_, path} -> path == nil end) ->
         {:error, sandbox("unavailable", "env, ps, kill, cat or mkfifo wasn't found")}
 
       true ->
-        seccomp = if platform == :linux, do: Policy.seccomp(Policy.arch())
+        seccomp = if confined and platform == :linux, do: Policy.seccomp(Policy.arch())
         {:ok, Map.merge(found, %{tool: tool, seccomp: seccomp})}
     end
   end
@@ -279,7 +322,8 @@ defmodule Glebe.Sandbox do
        "cpu" => scope.cpu,
        "memory" => scope.memory,
        "wall" => scope.wall,
-       "output" => scope.output
+       "output" => scope.output,
+       "confined" => state.ctx.confined
      }, state}
   end
 

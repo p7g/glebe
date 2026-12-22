@@ -96,7 +96,10 @@ fn within(sandbox, scope) {
 /// Returns a map of what `sandbox` allows: "read", the directories it
 /// reads, writable ones included; "write"; "system", the host's system
 /// directories every run reads; "env", the names of the variables it
-/// passes, sorted; and the limits "cpu", "memory", "wall" and "output".
+/// passes, sorted; the limits "cpu", "memory", "wall" and "output";
+/// and "confined", false when the host started the sandbox with no
+/// operating system sandbox, so nothing but these checks confines a
+/// run.
 fn allowed(sandbox) {
   return call(sandbox, (:allowed,))
 }

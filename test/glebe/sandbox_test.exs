@@ -533,8 +533,14 @@ defmodule Glebe.SandboxTest do
 
     {:ok, allowed} = call(c, narrow, {:allowed})
 
-    assert %{"read" => [^sub], "write" => [^sub], "env" => ["A"], "cpu" => 5, "wall" => 3} =
-             allowed
+    assert %{
+             "read" => [^sub],
+             "write" => [^sub],
+             "env" => ["A"],
+             "cpu" => 5,
+             "wall" => 3,
+             "confined" => true
+           } = allowed
 
     assert {:error, %{"kind" => "sandbox", "reason" => "outside"}} =
              call(c, narrow, {:run, "pwd", [], c.write})
@@ -558,6 +564,12 @@ defmodule Glebe.SandboxTest do
     assert {:error, %{"kind" => "limits"}} = call(c, {:within, %{"memory" => 1.0e12}})
     assert {:error, %{"kind" => "type"}} = call(c, {:within, %{"cpu" => 0}})
     assert {:error, %{"kind" => "type"}} = call(c, {:within, %{"network" => true}})
+
+    # No scope turns the operating system sandbox off.
+    for key <- ["confined", "dangerously_unconfined"], value <- [false, true] do
+      assert {:error, %{"kind" => "type"}} = call(c, {:within, %{key => value}})
+    end
+
     assert {:error, %{"kind" => "type"}} = call(c, {:within, %{"read" => [c.read]}})
 
     # A read-only reference to the writable directory.
@@ -651,7 +663,15 @@ defmodule Glebe.SandboxTest do
              Runtime.call(c.rt, agent, {:build, c.sandbox, dir}, timeout: 30_000)
 
     assert status != 0
-    assert %{"read" => [^dir], "write" => [^dir], "env" => ["PATH"], "wall" => 20} = allowed
+
+    assert %{
+             "read" => [^dir],
+             "write" => [^dir],
+             "env" => ["PATH"],
+             "wall" => 20,
+             "confined" => true
+           } = allowed
+
     refute File.exists?(Path.join(c.base, "escaped"))
 
     assert {:ok, {"sandbox", "outside"}} = Runtime.call(c.rt, agent, {:refused, c.sandbox, dir})
@@ -724,5 +744,123 @@ defmodule Glebe.SandboxLinuxTest do
 
     assert s != 0
     assert err =~ "refused"
+  end
+end
+
+defmodule Glebe.SandboxUnconfinedTest do
+  # An unconfined sandbox needs no sandbox program, so these tests run
+  # inside a sandbox too.
+  use ExUnit.Case, async: true
+
+  import ExUnit.CaptureLog
+
+  alias Glebe.{Code, Runtime, Sandbox}
+  alias Glebe.Sandbox.Policy
+
+  @agent """
+  import "glebe/sandbox"
+
+  actor Agent {
+    on narrow(sandbox, dir) {
+      let narrow = Sandbox.within(sandbox, {"read": [dir], "write": [dir]})
+      return Sandbox.allowed(narrow)
+    }
+
+    on unconfine(sandbox) {
+      try {
+        Sandbox.within(sandbox, {"confined": true})
+      } catch err {
+        return err["kind"]
+      }
+    }
+  }
+  """
+
+  setup do
+    base = Path.join(System.tmp_dir!(), "glebe-unconfined-#{System.unique_integer([:positive])}")
+    for d <- ["write", "other"], do: File.mkdir_p!(Path.join(base, d))
+    on_exit(fn -> File.rm_rf!(base) end)
+    {:ok, base} = Policy.real_path(base)
+    {:ok, rt} = Runtime.start_link()
+
+    {result, log} =
+      with_log(fn ->
+        Sandbox.start(rt,
+          write: [Path.join(base, "write")],
+          env: %{"PATH" => "/usr/bin:/bin", "A" => "1"},
+          wall: 2,
+          dangerously_unconfined: true
+        )
+      end)
+
+    {:ok, sandbox} = result
+
+    %{
+      rt: rt,
+      sandbox: sandbox,
+      log: log,
+      write: Path.join(base, "write"),
+      other: Path.join(base, "other")
+    }
+  end
+
+  defp call(c, ref \\ nil, msg), do: Runtime.call(c.rt, ref || c.sandbox, msg, timeout: 30_000)
+
+  test "logs a warning when it starts", c do
+    assert c.log =~ "[warning]"
+    assert c.log =~ "unconfined"
+  end
+
+  test "runs a program with the run's directory, environment and TMPDIR", c do
+    assert {:ok, %{"status" => 0, "stdout" => out}} =
+             call(c, {:run, "sh", ["-c", "pwd; env | sort"], c.write})
+
+    [pwd | env] = String.split(out, "\n", trim: true)
+    assert pwd == c.write
+
+    assert ["A=1", "PATH=/usr/bin:/bin", "TMPDIR=" <> tmp] =
+             Enum.reject(env, &(&1 =~ ~r/^(PWD|SHLVL|_)=/))
+
+    assert tmp =~ "glebe-sandbox/run-"
+    refute File.exists?(tmp)
+  end
+
+  test "the operating system confines nothing", c do
+    # Only an outer sandbox could stop this write.
+    assert {:ok, %{"status" => 0}} =
+             call(c, {:run, "sh", ["-c", "echo x > #{c.other}/x"], c.write})
+
+    assert File.read!(Path.join(c.other, "x")) == "x\n"
+  end
+
+  test "keeps the limits", c do
+    assert {:ok, %{"killed" => "wall"}} = call(c, {:run, "sleep", ["30"], c.write})
+  end
+
+  test "references still check directories and narrow", c do
+    assert {:error, %{"kind" => "sandbox", "reason" => "outside"}} =
+             call(c, {:run, "pwd", [], c.other})
+
+    assert {:error, %{"kind" => "sandbox", "reason" => "outside"}} =
+             call(c, {:within, %{"write" => [c.other]}})
+
+    assert {:ok, %{"confined" => false}} = call(c, {:allowed})
+    {:ok, narrow} = call(c, {:within, %{"write" => []}})
+    assert {:ok, %{"confined" => false, "write" => []}} = call(c, narrow, {:allowed})
+  end
+
+  test "guest code sees it in allowed and can't change it", c do
+    {:ok, _} = Code.load(c.rt, %{"agent" => @agent})
+    {:ok, agent, _} = Runtime.spawn_root(c.rt, "agent.Agent")
+    dir = c.write
+
+    assert {:ok, %{"confined" => false, "read" => [^dir]}} =
+             Runtime.call(c.rt, agent, {:narrow, c.sandbox, dir})
+
+    assert {:ok, "type"} = Runtime.call(c.rt, agent, {:unconfine, c.sandbox})
+  end
+
+  test "only a boolean turns it on", c do
+    assert {:error, %{"kind" => "type"}} = Sandbox.start(c.rt, dangerously_unconfined: "yes")
   end
 end
