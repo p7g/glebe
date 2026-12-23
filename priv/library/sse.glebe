@@ -1,0 +1,119 @@
+// Parses server-sent events, the format of a `text/event-stream`
+// response, from the text parts that `Http.stream` delivers:
+//
+//   let status, headers, stream = Http.stream(http, req, this)
+//   this.events = Sse.new(status, headers)
+//   ...
+//   on http_data(stream, text) {
+//     for event in Sse.feed(this.events, text) { ... }
+//     Http.next(stream)
+//   }
+//
+// It follows the WHATWG HTML standard, except that it leaves out "retry"
+// fields, since nothing here reconnects. The stream's end shows only that
+// the server finished sending: check that the last event is the one the
+// server ends with.
+
+/// Returns a new parser, a map to keep in a field and pass to `feed`, for
+/// the response with `status` and `headers`. Raises `sse` unless the
+/// status is 200 and the content type is text/event-stream, so an error
+/// page is never read as a stream without events.
+fn new(status, headers) {
+  if status != 200 {
+    raise {"kind": "sse", "message": "the response has status " + string(status) + ", not 200"}
+  }
+  let type = ""
+  for pair in headers {
+    if pair[0] == "content-type" {
+      type = pair[1]
+      break
+    }
+  }
+  if String.lower(String.trim(String.split(type, ";")[0])) != "text/event-stream" {
+    raise {"kind": "sse", "message": "the response's content type isn't text/event-stream"}
+  }
+  // "parts" holds the pieces of a line that hasn't ended, and "cr" whether
+  // the last part ended with a CR, whose LF may come next.
+  return {"started": false, "cr": false, "parts": [], "event": "", "data": [], "id": ""}
+}
+
+/// Returns the events that `text`, the next part of the response,
+/// completes, a list that may be empty, and updates `parser`. An event is
+/// a map with "event", its type, "message" when the server named none;
+/// "data", its data lines joined with line feeds; and "id", the last id
+/// the server sent, or "". Comments, and events without data, are left
+/// out. An event the server hasn't finished waits for the next part.
+fn feed(parser, text) {
+  if text == "" {
+    return []
+  }
+  if !parser["started"] {
+    parser["started"] = true
+    // Drop a byte order mark, U+FEFF.
+    if String.starts_with(text, String.from_codes([65279])) {
+      text = String.slice(text, 1, String.len(text))
+    }
+  }
+  if parser["cr"] && String.starts_with(text, "\n") {
+    text = String.slice(text, 1, String.len(text))
+  }
+  parser["cr"] = String.ends_with(text, "\r")
+  if String.contains(text, "\r") {
+    text = String.replace(String.replace(text, "\r\n", "\n"), "\r", "\n")
+  }
+
+  let lines = String.split(text, "\n")
+  let last = List.len(lines) - 1
+  let events = []
+  for i in 0..last {
+    let line = lines[i]
+    if parser["parts"] {
+      List.push(parser["parts"], line)
+      line = List.join(parser["parts"], "")
+      parser["parts"] = []
+    }
+    read_line(parser, line, events)
+  }
+  // Keep the pieces apart until the line ends, so a long line that comes
+  // in many parts is joined once.
+  if lines[last] != "" {
+    List.push(parser["parts"], lines[last])
+  }
+  return events
+}
+
+// Applies one whole line, and pushes the event it completes to `events`.
+fn read_line(parser, line, events) {
+  if line == "" {
+    if parser["data"] {
+      List.push(events, {"event": parser["event"] || "message", "data": List.join(parser["data"], "\n"), "id": parser["id"]})
+    }
+    parser["event"] = ""
+    parser["data"] = []
+    return nil
+  }
+  // Look for the names we read, since splitting at each colon would cut up
+  // the JSON that most data lines hold. Any other line is a comment or a
+  // field to ignore.
+  for name in ["data", "event", "id"] {
+    let value = nil
+    if String.starts_with(line, name + ": ") {
+      value = String.slice(line, String.len(name) + 2, String.len(line))
+    } else if String.starts_with(line, name + ":") {
+      value = String.slice(line, String.len(name) + 1, String.len(line))
+    } else if line == name {
+      value = ""
+    }
+    if value != nil {
+      if name == "data" {
+        List.push(parser["data"], value)
+      } else if name == "event" {
+        parser["event"] = value
+      } else if !String.contains(value, String.from_codes([0])) {
+        parser["id"] = value
+      }
+      return nil
+    }
+  }
+  return nil
+}
