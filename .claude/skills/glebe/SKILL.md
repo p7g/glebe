@@ -38,3 +38,13 @@ The rules below are where Glebe differs from what the code suggests.
 27. **A secret can be passed but never read.** Nothing joins it to a string, so a header that needs a prefix takes a list, `{"authorization": ["Bearer ", token]}`, which the HTTP client joins and sends only to the origins the secret is bound to. `glebe/secrets` documents the rest.
 28. **A sandbox runs programs with what its reference allows, and no network.** `Sandbox.run(sandbox, "git", ["status"], dir)` returns a map with "status", "stdout", "stderr", "truncated" and "killed"; a program that fails is a result, not an error. The program reads the system directories and the reference's readable directories, writes only its writable ones, and gets only the environment variables it passes. Hand a part of the code `Sandbox.within(sandbox, {"read": [dir], "write": [dir], "wall": 60})`, which can only allow less. A run waits only as long as the running turn's deadline allows (rule 8), so keep "wall" shorter than it.
 29. **A streamed response arrives one part per ask.** After `let status, headers, stream = Http.stream(http, req, this)`, each `Http.next(stream)` brings one `(:http_data, stream, data)`, then `(:http_end, stream)` or `(:http_failed, stream, error)`, so the actor needs all three handlers. Make `Http.next(stream)` the last thing `http_data` does: if the handler fails, the stream closes and `http_failed` brings the handler's own error. Read an error response's body with `Http.rest(stream, limit)`, and cancel with `Http.close(stream)`. `glebe/sse` parses server-sent events: keep `Sse.new(status, headers)` in a field and pass each part to `Sse.feed`, which returns the events it completes. Check for the event the server ends with, since a clean end shows only that the server stopped sending.
+30. **Write code and other exact text in triple quotes.** `"""` starts a string and the next `"""` ends it. Everything between is kept as written: quotes, backslashes, line breaks (one right after the opening quotes too) and indentation. There are no escapes, so `\n` in it is a backslash and an `n`. Don't use stand-in characters for quotes or line breaks. An edit to code:
+
+    ```
+    let old = """  let path = "a\\b"
+      return path"""
+    let new = """  return "a\\b" // one line"""
+    call(task, (:replace, "paths.glebe", old, new, 1))
+    ```
+
+    The text can't end with a quote or contain `"""`. Join those on: `"""say "hi""" + "\""`.

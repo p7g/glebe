@@ -24,6 +24,11 @@ defmodule Glebe.VersionTest do
     assert hashes(%{"a" => @source}) == hashes(%{"a" => reformatted})
   end
 
+  test "the same string in triple quotes keeps the hash" do
+    assert hashes(%{"a" => ~S|let S = "say \"hi\"\n"|}) ==
+             hashes(%{"a" => ~s|let S = """say "hi"\n"""|})
+  end
+
   test "any change to code changes the hash" do
     refute hashes(%{"a" => @source})["a"] ==
              hashes(%{"a" => String.replace(@source, "1", "2")})["a"]

@@ -302,6 +302,18 @@ defmodule Glebe.CostTest do
                  Cost.price("eval literal", literal)
     end
 
+    test "a triple-quoted literal costs the copy rate, line breaks included" do
+      text = String.duplicate(~s(say "hi" // there\n), 1000)
+      source = ~s|let s = """#{text}"""\nreturn s|
+
+      assert source_fuel(source) ==
+               Cost.price("eval", byte_size(source) - byte_size(text)) +
+                 Cost.price("eval literal", byte_size(text))
+
+      open = ~s|let s = """never closed "a"\nlet b = "c"|
+      assert source_fuel(open) == Cost.price("eval", byte_size(open))
+    end
+
     test "quotes in comments and unterminated strings start no literal" do
       comment = ~s|// say "hello there"\nlet a = 1|
       assert source_fuel(comment) == Cost.price("eval", byte_size(comment))

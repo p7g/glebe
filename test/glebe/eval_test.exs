@@ -127,4 +127,36 @@ defmodule Glebe.EvalTest do
     assert {:ok, 4, fuel} = TestRun.fuel(source, "main")
     assert {:ok, 4, ^fuel} = TestRun.fuel(source, "main")
   end
+
+  test "eval runs an edit whose text is written as it is" do
+    source = ~S'''
+    let old = """  let s = "a~b^c\n"
+      return s // done"""
+    let new = """  return "a~b^c\n""" + "\""
+    String.replace(text, old, new)
+    '''
+
+    text = ~S'''
+    fn f() {
+      let s = "a~b^c\n"
+      return s // done
+    }
+    '''
+
+    assert {:ok, edited, _fuel} =
+             TestRun.fuel(
+               "fn main(source, text) { return eval(source, {\"text\": text}) }",
+               "main",
+               [
+                 source,
+                 text
+               ]
+             )
+
+    assert edited == ~S'''
+           fn f() {
+             return "a~b^c\n"
+           }
+           '''
+  end
 end

@@ -267,6 +267,82 @@ defmodule Glebe.SyntaxTest do
     end
   end
 
+  describe "triple-quoted strings" do
+    test "hold everything between the quotes as written" do
+      assert expr!(~S("""say "hi"\n""")) == {:lit, 1, ~S(say "hi"\n)}
+      assert expr!(~S("""\""")) == {:lit, 1, "\\"}
+      assert expr!(~S("""""")) == {:lit, 1, ""}
+      assert expr!(~S("""a""b""")) == {:lit, 1, ~S(a""b)}
+      assert expr!(~S("""~^ café""")) == {:lit, 1, "~^ café"}
+    end
+
+    test "span lines, keeping every line break and indentation" do
+      assert expr!(~s("""\n  a\r\n\n\tb\n""")) == {:lit, 1, "\n  a\r\n\n\tb\n"}
+    end
+
+    test "end at the first closing quotes, so two on one line are two strings" do
+      assert expr!(~S("""a""" + """b""")) ==
+               {:binop, 1, :+, {:lit, 1, "a"}, {:lit, 1, "b"}}
+
+      assert expr!(~S("""a""" + "\"\"\"" + """b""")) |> elem(0) == :binop
+    end
+
+    test "may start with quotes but not end with one" do
+      assert expr!(~S(""""a" b""")) == {:lit, 1, ~S("a" b)}
+      assert expr!(~S("""""a" b""")) == {:lit, 1, ~S(""a" b)}
+
+      message =
+        ~S(this quote follows the """ that ends the string; to end the text with a quote, add it: """text""" + "\"")
+
+      assert {:error, %{line: 1, column: 21, message: ^message}} =
+               Syntax.parse(~S(let s = """say "é"""" + x))
+
+      assert {:error, %{line: 2, column: 9, message: ^message}} =
+               Syntax.parse(~s(let s = """a\n\té "b"""" + "c"))
+    end
+
+    test "hold comments and definitions as text" do
+      source = ~s|let s = """\n/// Not a doc.\nfn f() {} // text\n"""\n/// A doc.\nfn g() {}|
+
+      assert {:ok, [{:let, _, ["s"], {:lit, _, text}}, {:fn_def, {6, 1}, "g", [], []}],
+              %{{:fn, "g"} => "A doc."}} = Syntax.parse_documented(source)
+
+      assert text == "\n/// Not a doc.\nfn f() {} // text\n"
+    end
+
+    test "are allowed wherever a string is" do
+      assert expr!(~S({"""a""": 1})) == expr!(~S({"a": 1}))
+      assert expr!(~S({"""k""":v})) == expr!(~S({"k":v}))
+      assert parse!(~S(import """glebe/http""" as H)) == [{:import, 1, "glebe/http", "H"}]
+      assert expr!(~S(m["""k"""])) == expr!(~S(m["k"]))
+    end
+
+    test "a statement ends after one, and positions after it are right" do
+      assert {:ok, [{:let, {1, 1}, _, _}, {:let, {3, 1}, _, _}]} =
+               Syntax.parse(~s(let a = """x\ny"""\nlet b = 1))
+
+      assert {:error, %{line: 3, column: 9, message: "unexpected character @"}} =
+               Syntax.parse(~s(let a = """x\n\té\n\té""" + @))
+
+      assert {:ok, [{:binop, _, :+, _, {:var, {2, 8}, "y"}}]} =
+               Syntax.parse(~s("""x\né""" + y))
+    end
+
+    test "one never closed is an error where it starts" do
+      message = ~S(this string starts with """ and is never closed)
+
+      for text <- [~s(a\nlet y = "b"\n), ~S(a""), ~S(a"), "", ~S(")] do
+        assert {:error, %{line: 2, column: 9, message: ^message}} =
+                 Syntax.parse(~s(let x = 1\nlet s = """) <> text)
+      end
+    end
+
+    test "didn't parse before: an empty string never comes just before a string" do
+      assert {1, "syntax error before: " <> _} = error(~S("" "a"))
+      assert expr!(~S("" + "a")) == {:binop, 1, :+, {:lit, 1, ""}, {:lit, 1, "a"}}
+    end
+  end
+
   describe "errors" do
     test "a syntax error names its position and the token" do
       assert {:error, %{line: 2, column: 5, message: "syntax error before: '='"}} =
@@ -340,6 +416,28 @@ defmodule Glebe.SyntaxTest do
              """
     end
 
+    test "keeps triple-quoted strings whole, and finds the comments after them" do
+      source = ~S'''
+      let a = """keep // this "
+        and   // this
+        /// and this""" // drop
+      let b = """x""" + "// y" // drop """
+      /// Doc with """ in it
+      fn f() {} // drop "
+      // drop """
+      let c = 1 // drop
+      '''
+
+      stripped = Syntax.strip_comments(source)
+      refute stripped =~ "drop"
+      assert stripped =~ ~s(keep // this "\n  and   // this\n  /// and this"""\n)
+
+      assert stripped =~
+               ~s|let b = """x""" + "// y"\n/// Doc with """ in it\nfn f() {}\n\nlet c = 1\n|
+
+      assert Syntax.parse_documented(stripped) == Syntax.parse_documented(source)
+    end
+
     test "keeps what every library module parses to" do
       for path <- Path.wildcard(Application.app_dir(:glebe, "priv/library/*.glebe")) do
         source = File.read!(path)
@@ -347,6 +445,40 @@ defmodule Glebe.SyntaxTest do
         assert Syntax.parse_documented(Syntax.strip_comments(source)) ==
                  Syntax.parse_documented(source),
                path
+      end
+    end
+  end
+
+  describe "Segments.split/1" do
+    alias Glebe.Syntax.Segments
+
+    # The lexer and Segments each find the strings of a source. Compare
+    # them on random mixes of what starts, ends and escapes a string.
+    test "finds the strings the lexer finds" do
+      pieces = [~S("), ~S("""), "//", "///", "\\", "\n", " ", "x", "é"]
+      :rand.seed(:exsss, {1, 2, 3})
+
+      for _ <- 1..20_000 do
+        source = Enum.map_join(1..:rand.uniform(14), fn _ -> Enum.random(pieces) end)
+        segments = Segments.split(source)
+        assert Enum.map_join(segments, &elem(&1, 1)) == source
+
+        {:ok, tokens, _} = source |> String.to_charlist() |> :glebe_lexer.string()
+
+        # A string with an escape Glebe doesn't use is an `illegal` token
+        # of two characters. After an extra quote the two may differ,
+        # which is harmless since the source doesn't parse.
+        unless List.keymember?(tokens, :extra_quote, 0) do
+          strings =
+            Enum.count(tokens, fn token ->
+              match?({:string, _, _}, token) or
+                match?({:illegal, _, <<"\\", _, _::binary>>}, token)
+            end)
+
+          assert strings == Enum.count(segments, &(elem(&1, 0) == :string)), inspect(source)
+          docs = for {:doc, _, text} <- tokens, do: text
+          assert docs == for({:doc, text} <- segments, do: text), inspect(source)
+        end
       end
     end
   end

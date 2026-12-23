@@ -14,6 +14,7 @@ defmodule Glebe.Cost do
   of small programs, so a change to a price shows up there.
   """
 
+  alias Glebe.Syntax.Segments
   alias Glebe.Turn
 
   @version 11
@@ -216,42 +217,17 @@ defmodule Glebe.Cost do
   @doc """
   Charges the running turn for compiling `source`: the price `"eval"` per
   byte, except the price `"eval literal"` per byte between the quotes of
-  each string literal. A string that never closes on its line isn't a
+  each string literal, `"` or `\"""`. A string that is never closed isn't a
   literal and costs the full price.
   """
   def charge_source(source) when is_binary(source) do
-    literal = literal_bytes(source, 0)
+    literal =
+      for {:string, text, quote_bytes} <- Segments.split(source), reduce: 0 do
+        sum -> sum + byte_size(text) - 2 * quote_bytes
+      end
+
     Turn.charge(price("eval", byte_size(source) - literal) + price("eval literal", literal))
   end
-
-  # Returns how many bytes of the source lie between the quotes of string
-  # literals. Skip `//` comments to the end of the line, since a quote in
-  # one starts nothing. A literal ends at its closing quote, where `\\`
-  # makes the next byte part of it, and can't span a line.
-  defp literal_bytes(<<"//", rest::binary>>, acc), do: literal_bytes(skip_line(rest), acc)
-
-  defp literal_bytes(<<"\"", rest::binary>>, acc) do
-    case literal_length(rest, 0) do
-      {:ok, length} ->
-        <<_::binary-size(^length), _quote, after_literal::binary>> = rest
-        literal_bytes(after_literal, acc + length)
-
-      :error ->
-        literal_bytes(rest, acc)
-    end
-  end
-
-  defp literal_bytes(<<_, rest::binary>>, acc), do: literal_bytes(rest, acc)
-  defp literal_bytes(<<>>, acc), do: acc
-
-  defp skip_line(<<"\n", _::binary>> = rest), do: rest
-  defp skip_line(<<_, rest::binary>>), do: skip_line(rest)
-  defp skip_line(<<>>), do: <<>>
-
-  defp literal_length(<<"\"", _::binary>>, n), do: {:ok, n}
-  defp literal_length(<<"\\", c, rest::binary>>, n) when c != ?\n, do: literal_length(rest, n + 2)
-  defp literal_length(<<c, rest::binary>>, n) when c not in [?\n, ?\\], do: literal_length(rest, n + 1)
-  defp literal_length(_, _n), do: :error
 
   @doc """
   Charges the running turn for comparing `units` pairs. Pass it as the

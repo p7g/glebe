@@ -58,7 +58,7 @@ defmodule Glebe.Syntax do
   anywhere else.
   """
 
-  alias Glebe.Syntax.Layout
+  alias Glebe.Syntax.{Layout, Segments}
 
   @doc """
   Parses `source`.
@@ -94,47 +94,45 @@ defmodule Glebe.Syntax do
   inside strings is kept, so `source` parses to the same statements.
   """
   def strip_comments(source) when is_binary(source) do
-    source |> String.split("\n") |> Enum.map_join("\n", &strip_line/1)
+    source |> Segments.split() |> strip([]) |> Enum.reverse() |> IO.iodata_to_binary()
   end
 
-  defp strip_line(line) do
-    case comment_start(line, 0, false) do
-      nil -> line
-      at -> line |> binary_part(0, at) |> String.trim_trailing()
-    end
+  # Remove the spaces before a comment from the code segment before it. A
+  # string there ends in a quote, so it has none to remove.
+  defp strip([{:code, code}, {:comment, _} | rest], acc),
+    do: strip(rest, [trim_line_end(code, byte_size(code)) | acc])
+
+  defp strip([{:comment, _} | rest], acc), do: strip(rest, acc)
+  defp strip([segment | rest], acc), do: strip(rest, [elem(segment, 1) | acc])
+  defp strip([], acc), do: acc
+
+  defp trim_line_end(code, n) when n > 0 do
+    if :binary.at(code, n - 1) in ~c" \t\r",
+      do: trim_line_end(code, n - 1),
+      else: binary_part(code, 0, n)
   end
 
-  # Returns the byte offset where a plain comment starts in `line`, or
-  # nil. A string never spans lines, so one line holds all a scan needs.
-  # A doc comment runs to the end of the line, so a line with one keeps
-  # the rest.
-  defp comment_start(<<"\\", _, rest::binary>>, at, true), do: comment_start(rest, at + 2, true)
-
-  defp comment_start(<<"\"", rest::binary>>, at, in_string?),
-    do: comment_start(rest, at + 1, not in_string?)
-
-  defp comment_start(<<"//", rest::binary>>, at, false) do
-    case rest do
-      "/" -> nil
-      <<"/", next, _::binary>> when next != ?/ -> nil
-      _ -> at
-    end
-  end
-
-  defp comment_start(<<_, rest::binary>>, at, in_string?),
-    do: comment_start(rest, at + 1, in_string?)
-
-  defp comment_start(<<>>, _at, _in_string?), do: nil
+  defp trim_line_end(_code, 0), do: ""
 
   defp parse_valid(source) do
     {:ok, tokens, end_pos} = source |> String.to_charlist() |> :glebe_lexer.string()
-    columns = character_columns(source)
+    lines = MapSet.new([{:"$end", end_pos} | tokens], &elem(elem(&1, 1), 0))
+    columns = character_columns(source, lines)
     tokens = Enum.map(tokens, &put_elem(&1, 1, columns.(elem(&1, 1))))
     end_pos = columns.(end_pos)
 
-    case Enum.find(tokens, &match?({:illegal, _, _}, &1)) do
+    case Enum.find(tokens, &(elem(&1, 0) in [:illegal, :unclosed, :extra_quote])) do
       {:illegal, pos, text} ->
         error(pos, "unexpected character #{text}")
+
+      {:unclosed, pos} ->
+        error(pos, ~S(this string starts with """ and is never closed))
+
+      {:extra_quote, pos, text} ->
+        error(
+          triple_end(pos, text),
+          ~S(this quote follows the """ that ends the string; to end the text with a quote, add it: """text""" + "\"")
+        )
 
       nil ->
         {tokens, docs} = take_docs(tokens)
@@ -145,6 +143,18 @@ defmodule Glebe.Syntax do
           {:ok, body} -> {:ok, body, name_docs(body, docs)}
           {:error, {pos, :glebe_parser, message}} -> error(pos, readable(message))
         end
+    end
+  end
+
+  # Returns the position just after a triple-quoted string that starts at
+  # `pos` and holds `text`. Positions count code points, as tokens' do.
+  defp triple_end({line, column}, text) do
+    lines = String.split(text, "\n")
+    last = lines |> List.last() |> String.codepoints() |> length()
+
+    case length(lines) do
+      1 -> {line, column + 3 + last + 3}
+      n -> {line + n - 1, 1 + last + 3}
     end
   end
 
@@ -230,12 +240,14 @@ defmodule Glebe.Syntax do
 
   # Leex counts a column per UTF-8 byte, and moves a tab to the next tab
   # stop, which with a tab size of 1 is two columns on. Returns a function
-  # that converts a leex position to one that counts characters. Only lines
-  # with a tab or a non-ASCII character need converting, so we build a table
-  # for those alone.
-  defp character_columns(source) do
+  # that converts a leex position on one of `lines` to one that counts
+  # characters. Only lines with a tab or a non-ASCII character need
+  # converting, so we build a table for those alone. Lines inside a string
+  # hold no positions, and skipping them keeps a long string cheap.
+  defp character_columns(source, lines) do
     tables =
       for {text, line} <- Enum.with_index(String.split(source, "\n"), 1),
+          line in lines,
           not ascii_without_tabs?(text),
           into: %{},
           do: {line, column_table(text)}
