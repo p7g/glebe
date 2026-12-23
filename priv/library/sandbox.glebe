@@ -13,6 +13,17 @@
 // network: every TCP and UDP connection fails, to loopback too, no
 // program may listen on TCP, and no name resolves. Its stdin is empty.
 //
+// The exception is a run's own ports. When `allowed` returns "ports"
+// above 0, the variable SANDBOX_PORTS holds that many TCP ports,
+// separated by spaces, which no other run has at the same time. The
+// run's programs may listen on them at 127.0.0.1 and ::1, and connect
+// to them there. Every other port stays refused, so give a server one of
+// these and not port 0. Listen at 127.0.0.1, not at 0.0.0.0 or every
+// address, which fails with "address already in use" on macOS. So does a
+// program that listens without the socket option SO_REUSEADDR. Most
+// servers set it; in Erlang and Elixir pass `reuseaddr: true`. Other
+// programs on the machine can connect to a run's servers.
+//
 // On macOS the programs of a run may talk over Unix sockets whose
 // real path lies in its writable directories or TMPDIR: one binds and
 // listens, and another connects. Every other Unix socket fails. On
@@ -36,7 +47,8 @@
 // A malformed argument raises `type`. A directory outside what the
 // reference allows, or a variable it doesn't pass, raises `sandbox`
 // with `err["reason"]` "outside"; a directory that doesn't exist,
-// "not_found"; a run past the host's number of runs at once, "busy";
+// "not_found"; a run past the host's number of runs at once, or one that
+// too few ports are free for, "busy";
 // and a run that couldn't start, "failed".
 
 /// Runs `program` with the list of strings `args` in the directory
@@ -48,8 +60,9 @@
 ///   * "stdout" and "stderr" - what the program wrote, as strings. Bytes
 ///     that aren't UTF-8 become U+FFFD; `run_bytes` keeps them.
 ///   * "truncated" - true when either output passed the "output" limit.
-///   * "killed" - nil, or why the sandbox killed the run: "wall" or
-///     "memory". A process over its CPU time is ended by the system,
+///   * "killed" - nil, or why the sandbox killed the run: "wall",
+///     "memory", or "ports" when it listened on a port at an address
+///     other machines reach. A process over its CPU time is ended by the system,
 ///     and shows only in "status".
 ///
 /// `program` is a path, or a name looked up in the PATH the reference
@@ -82,9 +95,12 @@ fn run_bytes(sandbox, program, args, dir) {
 ///   * "env" - a list of the names of variables `sandbox` passes.
 ///   * "cpu", "memory", "wall" and "output" - limits, each a positive
 ///     number no larger than `sandbox`'s.
+///   * "ports" - how many loopback ports each run gets, no more than
+///     `sandbox` gives; 0 for none.
 ///
 /// A key left out keeps what `sandbox` allows. Nothing widens a
-/// reference. Raises `limits` for a limit above `sandbox`'s.
+/// reference. Raises `limits` for a limit or a number of ports above
+/// `sandbox`'s.
 ///
 ///     let task_sandbox = Sandbox.within(sandbox, {
 ///       "read": [task_dir], "write": [task_dir], "env": ["PATH", "HOME"], "wall": 60
@@ -97,6 +113,7 @@ fn within(sandbox, scope) {
 /// reads, writable ones included; "write"; "system", the host's system
 /// directories every run reads; "env", the names of the variables it
 /// passes, sorted; the limits "cpu", "memory", "wall" and "output";
+/// "ports", how many loopback ports each run gets;
 /// and "confined", false when the host started the sandbox with no
 /// operating system sandbox, so nothing but these checks confines a
 /// run.

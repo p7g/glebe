@@ -128,10 +128,11 @@ defmodule Glebe.Sandbox.Policy do
   # Returns the arguments of `sandbox-exec` that run `program` with
   # `args` under a profile that reads the system directories, reads
   # `read`, writes `write`, binds and connects to Unix sockets under
-  # `write`, and denies everything else, the rest of the network
-  # included. Paths go in as parameters, so no path is ever parsed as
+  # `write`, listens on and connects to the loopback ports `ports` over
+  # TCP, and denies everything else, the rest of the network included.
+  # `Glebe.Sandbox.Ports` keeps the listeners off other addresses. Paths go in as parameters, so no path is ever parsed as
   # profile text.
-  def seatbelt(scope, system, program, args) do
+  def seatbelt(scope, ports, system, program, args) do
     # A program reaches /etc through the link /etc, so it reads the
     # link's metadata as well as the directory it leads to.
     links = for {path, real} <- system, path != real, do: path
@@ -155,6 +156,8 @@ defmodule Glebe.Sandbox.Policy do
       Enum.map(filters, &"(#{side} unix-socket #{&1})")
     end
 
+    tcp = fn side -> Enum.map(ports, &"(#{side} tcp \"localhost:#{&1}\")") end
+
     profile =
       Enum.join(
         [
@@ -174,6 +177,10 @@ defmodule Glebe.Sandbox.Policy do
           # nor a link leads out of a writable directory.
           allow("network-bind", unix_sockets.("local", rule.("W", "subpath"))),
           allow("network-outbound", unix_sockets.("remote", rule.("W", "subpath"))),
+          # "localhost" matches the wildcard address and every address of
+          # this machine, and no narrower filter exists.
+          allow("network-bind network-inbound", tcp.("local")),
+          allow("network-outbound", tcp.("remote")),
           "(allow file-read* file-write-data file-ioctl (literal \"/dev/null\"))",
           "(allow file-read* (literal \"/dev/zero\") (literal \"/dev/random\") (literal \"/dev/urandom\"))"
         ],

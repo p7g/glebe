@@ -14,9 +14,11 @@ defmodule Glebe.Sandbox.Run do
   # resident memory of the program's process group and its descendants,
   # and kills them all once the sum passes the memory limit. It also
   # kills what is left of the group once the program itself has ended,
-  # so a background process can't hold the output open.
+  # so a background process can't hold the output open. A run with ports
+  # is also killed when it listens on one at an address the machine got
+  # since the last poll (see Glebe.Sandbox.Ports).
 
-  alias Glebe.Sandbox.Policy
+  alias Glebe.Sandbox.{Policy, Ports}
 
   # Milliseconds to wait for the output to close once the program has
   # ended or been killed.
@@ -52,15 +54,16 @@ defmodule Glebe.Sandbox.Run do
 
   @doc false
   # Runs `program` with `args` in `dir` under `scope`, with the settings
-  # in `ctx`, and returns `{:ok, result}` with the result map guest code
-  # sees, or `{:error, message}` when the command couldn't start.
-  def run(ctx, scope, program, args, dir, bytes?) do
+  # in `ctx` and the ports `held`, and returns `{:ok, result}` with the
+  # result map guest code sees, or `{:error, message}` when the command couldn't start.
+  def run(ctx, scope, held, program, args, dir, bytes?) do
     tmp = Path.join(ctx.tmp, "run-" <> Integer.to_string(System.unique_integer([:positive])))
     File.mkdir_p!(tmp)
     File.chmod!(tmp, 0o700)
 
     try do
-      start(ctx, private_tmp(scope, tmp), program, args, dir, bytes?, tmp)
+      scope = scope |> private_tmp(tmp) |> name_ports(held)
+      start(ctx, scope, held, program, args, dir, bytes?, tmp)
     after
       File.rm_rf(tmp)
     end
@@ -85,12 +88,17 @@ defmodule Glebe.Sandbox.Run do
     }
   end
 
-  defp start(ctx, scope, program, args, dir, bytes?, tmp) do
+  defp name_ports(scope, %{ports: []}), do: scope
+
+  defp name_ports(scope, %{ports: ports}),
+    do: put_in(scope.env["SANDBOX_PORTS"], Enum.join(ports, " "))
+
+  defp start(ctx, scope, held, program, args, dir, bytes?, tmp) do
     fifo = Path.join(tmp, "stderr")
 
     with {_, 0} <- System.cmd(ctx.mkfifo, ["-m", "600", fifo], stderr_to_stdout: true),
          {:ok, err} <- open(ctx.cat, [fifo], tmp),
-         {:ok, out} <- open_command(ctx, scope, program, args, dir, fifo, tmp, err) do
+         {:ok, out} <- open_command(ctx, scope, held, program, args, dir, fifo, tmp, err) do
       {:ok, os_pid} = os_pid(out)
       wall = Process.send_after(self(), :wall, round(scope.wall * 1000))
       send(self(), :poll)
@@ -99,6 +107,7 @@ defmodule Glebe.Sandbox.Run do
         ctx: ctx,
         owner: Process.monitor(ctx.owner),
         scope: scope,
+        held: held,
         out: out,
         err: err,
         pid: os_pid,
@@ -124,8 +133,8 @@ defmodule Glebe.Sandbox.Run do
 
   # Open the command's port. Close the `cat` port and kill its process
   # if the command can't start, since `cat` waits to open the FIFO.
-  defp open_command(ctx, scope, program, args, dir, fifo, tmp, err) do
-    {sh_args, extra} = command(ctx, scope, program, args, dir, fifo, tmp)
+  defp open_command(ctx, scope, held, program, args, dir, fifo, tmp, err) do
+    {sh_args, extra} = command(ctx, scope, held, program, args, dir, fifo, tmp)
 
     case open("/bin/sh", sh_args ++ extra, dir) do
       {:ok, out} ->
@@ -140,7 +149,7 @@ defmodule Glebe.Sandbox.Run do
 
   # Returns `{sh_args, command}`: the arguments of `/bin/sh` up to the
   # command, and the command it execs.
-  defp command(ctx, scope, program, args, dir, fifo, tmp) do
+  defp command(ctx, scope, held, program, args, dir, fifo, tmp) do
     env = Enum.map(scope.env, fn {name, value} -> "#{name}=#{value}" end)
     cpu = max(1, ceil(scope.cpu))
 
@@ -153,7 +162,7 @@ defmodule Glebe.Sandbox.Run do
          [ctx.env_path, "-i" | env] ++ ["/bin/sh", "-c", "exec \"$@\"", "sh", program | args]}
 
       :macos ->
-        sandbox = Policy.seatbelt(scope, ctx.system, program, args)
+        sandbox = Policy.seatbelt(scope, held.ports, ctx.system, program, args)
 
         {["-c", @script, "sandbox", fifo, "#{cpu + 1}", "#{cpu}", ""],
          [ctx.env_path, "-i" | env] ++ [ctx.tool | sandbox]}
@@ -219,7 +228,7 @@ defmodule Glebe.Sandbox.Run do
         collect(kill_all(s, "wall"))
 
       :poll ->
-        s |> poll() |> collect()
+        s |> poll_ports() |> poll() |> collect()
 
       :give_up ->
         give_up(s)
@@ -256,6 +265,17 @@ defmodule Glebe.Sandbox.Run do
     if byte_size(data) <= room,
       do: {[chunks, data], size + byte_size(data), dropped},
       else: {[chunks, binary_part(data, 0, room)], size + room, dropped + byte_size(data) - room}
+  end
+
+  # Holds the ports at any address the machine has got, and kills the run
+  # when one is taken there: no socket but the run's should have it.
+  defp poll_ports(%{status: status} = s) when status != nil, do: s
+
+  defp poll_ports(s) do
+    case Ports.refresh(s.held) do
+      {:ok, held} -> %{s | held: held}
+      {:taken, held} -> kill_all(%{s | held: held}, "ports")
+    end
   end
 
   # Lists the processes, finds the command's, and kills them all when

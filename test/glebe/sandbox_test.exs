@@ -74,7 +74,7 @@ defmodule Glebe.SandboxPolicyTest do
 
   test "the Seatbelt profile denies by default and names paths only as parameters" do
     args =
-      Policy.seatbelt(@scope, [{"/usr", "/usr"}, {"/etc", "/private/etc"}], "git", ["status"])
+      Policy.seatbelt(@scope, [], [{"/usr", "/usr"}, {"/etc", "/private/etc"}], "git", ["status"])
 
     ["-p", profile | rest] = args
 
@@ -92,6 +92,15 @@ defmodule Glebe.SandboxPolicyTest do
     refute profile =~ "/srv"
     refute profile =~ "/usr"
     assert profile =~ ~s{(allow file-read* file-write* (subpath (param "W0")))}
+
+    # Ports add TCP rules for exactly those ports.
+    ["-p", profile | _] = Policy.seatbelt(@scope, [21_000, 21_001], [], "git", [])
+    tcp = for line <- String.split(profile, "\n"), line =~ "localhost", do: line
+
+    assert tcp == [
+             ~s{(allow network-bind network-inbound (local tcp "localhost:21000") (local tcp "localhost:21001"))},
+             ~s{(allow network-outbound (remote tcp "localhost:21000") (remote tcp "localhost:21001"))}
+           ]
 
     {defines, ["--", "git", "status"]} = Enum.split_while(rest, &(&1 != "--"))
 
@@ -716,6 +725,317 @@ defmodule Glebe.SandboxTest do
       end)
 
     assert dead, "process #{pid} is still running"
+  end
+end
+
+defmodule Glebe.SandboxPortsTest do
+  # Not async: the tests of refused ports would see each other's.
+  use ExUnit.Case, async: false
+
+  @moduletag :sandbox
+
+  alias Glebe.{Runtime, Sandbox}
+  alias Glebe.Sandbox.{Policy, Ports}
+
+  # On Linux each run has a loopback of its own, so its ports need no
+  # holding and other ports aren't refused.
+  @macos match?({:unix, :darwin}, :os.type())
+
+  setup do
+    base = Path.join(System.tmp_dir!(), "glebe-ports-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(base)
+    on_exit(fn -> File.rm_rf!(base) end)
+    {:ok, dir} = Policy.real_path(base)
+    {:ok, rt} = Runtime.start_link()
+    %{rt: rt, dir: dir, sandbox: start!(rt, dir)}
+  end
+
+  @env %{"PATH" => "/usr/bin:/bin"}
+
+  defp start!(rt, dir, opts \\ []) do
+    # A part of the range of its own for each test run, so that two at
+    # once on a machine rarely meet.
+    first = 20_000 + 200 * rem(String.to_integer(System.pid()), 50)
+    defaults = [write: [dir], env: @env, wall: 20, ports: 2, port_range: first..(first + 199)]
+    {:ok, sandbox} = Sandbox.start(rt, Keyword.merge(defaults, opts))
+    sandbox
+  end
+
+  defp call(c, ref \\ nil, msg), do: Runtime.call(c.rt, ref || c.sandbox, msg, timeout: 30_000)
+
+  defp perl(c, code, args \\ [], ref \\ nil) do
+    {:ok, result} =
+      call(c, ref, {:run, "perl", ["-e", code | Enum.map(args, &to_string/1)], c.dir})
+
+    result
+  end
+
+  # Starts `code` in a run that prints its ports to the file `name`, and
+  # returns `{task, ports}` once it has.
+  defp background(c, name, code, ref \\ nil) do
+    code = ~s|open my $f, ">", "#{name}.new"; print $f $ENV{SANDBOX_PORTS}; close $f; #{code}|
+    code = code <> ~s|rename "#{name}.new", "#{name}"; sleep 30;|
+    task = Task.async(fn -> perl(c, code, [], ref) end)
+    {task, c.dir |> Path.join(name) |> await_file() |> ports()}
+  end
+
+  defp await_file(path, tries \\ 200) do
+    case File.read(path) do
+      {:ok, text} ->
+        text
+
+      _ when tries > 0 ->
+        Process.sleep(25)
+        await_file(path, tries - 1)
+    end
+  end
+
+  defp ports(text), do: text |> String.split(" ") |> Enum.map(&String.to_integer/1)
+
+  @listen ~S|use Socket; socket(my $s, PF_INET, SOCK_STREAM, 0); setsockopt($s, SOL_SOCKET, SO_REUSEADDR, 1);
+    bind($s, sockaddr_in((split / /, $ENV{SANDBOX_PORTS} // 20000)[0], INADDR_LOOPBACK)) && listen($s, 5) or die "refused: $!\n";|
+
+  defp connect(ip, port), do: :gen_tcp.connect(ip, port, [active: false], 1000)
+
+  test "a run gets no ports unless the host gives them", c do
+    {:ok, sandbox} = Sandbox.start(c.rt, write: [c.dir], env: @env)
+    assert {:ok, %{"ports" => 0}} = call(c, sandbox, {:allowed})
+    assert %{"stdout" => ""} = perl(c, ~S|print $ENV{SANDBOX_PORTS} // ""|, [], sandbox)
+    assert {:error, %{"kind" => "limits"}} = call(c, sandbox, {:within, %{"ports" => 1}})
+  end
+
+  test "a run listens on its ports and connects to them", c do
+    for {ip, family} <- [{"127.0.0.1", "INET"}, {"::1", "INET6"}] do
+      code = ~s|
+        use Socket qw(:all); my @p = split / /, $ENV{SANDBOX_PORTS}; @p == 2 or die "ports";
+        for my \$p (@p) {
+          my \$a = "#{family}" eq "INET" ? sockaddr_in(\$p, inet_aton("#{ip}")) : pack_sockaddr_in6(\$p, inet_pton(AF_INET6, "#{ip}"));
+          socket(my \$l, PF_#{family}, SOCK_STREAM, 0); setsockopt(\$l, SOL_SOCKET, SO_REUSEADDR, 1);
+          bind(\$l, \$a) && listen(\$l, 5) or die "listen: $!";
+          socket(my \$c, PF_#{family}, SOCK_STREAM, 0); connect(\$c, \$a) or die "connect: $!";
+          accept(my \$s, \$l) or die "accept: $!"; syswrite(\$c, "hello "); sysread(\$s, my \$got, 6); print \$got;
+        }|
+
+      assert %{"status" => 0, "stdout" => "hello hello "} = perl(c, code)
+    end
+  end
+
+  # Tries every bind the sockets API offers at each of the addresses given
+  # as "family,address,scope", and prints those that work.
+  @attack ~S"""
+  use Socket qw(:all);
+  my ($port, @addresses) = @ARGV;
+  $port = (split / /, $ENV{SANDBOX_PORTS})[0] if $port eq "own";
+  # SO_REUSEADDR, SO_REUSEPORT and the private SO_REUSESHAREUID.
+  for my $options ([], [4], [0x200], [4, 0x200], [4, 0x200, 0x1025]) {
+    for (@addresses) {
+      my ($family, $ip, $scope) = split /,/;
+      my $v6 = $family eq "inet6";
+      for my $only ($v6 ? (0, 1) : (0)) {
+        for my $interface (0, $scope || ()) {
+          socket(my $s, $v6 ? AF_INET6 : AF_INET, SOCK_STREAM, 0) or die;
+          setsockopt($s, SOL_SOCKET, $_, 1) for @$options;
+          setsockopt($s, 41, 27, $only) if $v6;
+          setsockopt($s, 41, 125, $interface) if $v6 && $interface;
+          my $a = $v6 ? pack_sockaddr_in6($port, inet_pton(AF_INET6, $ip), $scope) : sockaddr_in($port, inet_aton($ip));
+          print "$ip%$scope port $port options @$options only $only\n" if bind($s, $a) && listen($s, 1);
+        }
+      }
+    }
+  }
+  print "done";
+  """
+
+  @tag skip: !@macos && "Linux isolates listeners in a network namespace"
+  test "a run can't listen at any address that other machines reach", c do
+    {:ok, interfaces} = :net.getifaddrs()
+
+    addresses =
+      for %{addr: %{family: family, addr: ip} = address} when family in [:inet, :inet6] <-
+            interfaces,
+          ip != {0, 0, 0, 0, 0, 0, 0, 1} and elem(ip, 0) != 127,
+          do: {family, :inet.ntoa(ip), Map.get(address, :scope_id, 0)}
+
+    wildcards = [{:inet, ~c"0.0.0.0", 0}, {:inet6, ~c"::", 0}, {:inet6, ~c"::ffff:0.0.0.0", 0}]
+    mapped = for {:inet, ip, _} <- addresses, do: {:inet6, ~c"::ffff:" ++ ip, 0}
+    all = for {f, ip, scope} <- wildcards ++ mapped ++ addresses, do: "#{f},#{ip},#{scope}"
+
+    assert %{"status" => 0, "stdout" => "done"} = perl(c, @attack, ["own" | all])
+
+    # The same binds work outside the sandbox, where nothing holds them.
+    {out, 0} = System.cmd("perl", ["-e", @attack, "20001" | all])
+    for {_, ip, _} <- addresses, do: assert(out =~ "#{ip}%")
+    assert out =~ "0.0.0.0%0"
+    assert out =~ ":::%0" or out =~ "::%0"
+  end
+
+  @tag skip: !@macos && "Linux isolates listeners in a network namespace"
+  test "every other port, UDP and an unnamed port are refused", c do
+    {:ok, listener} = :gen_tcp.listen(0, ip: {127, 0, 0, 1})
+    {:ok, open} = :inet.port(listener)
+
+    code = ~S"""
+    use Socket qw(:all);
+    my ($open) = @ARGV; my ($own) = split / /, $ENV{SANDBOX_PORTS};
+    my $lo = INADDR_LOOPBACK;
+    sub tcp { socket(my $s, PF_INET, SOCK_STREAM, 0); setsockopt($s, SOL_SOCKET, SO_REUSEADDR, 1); $s }
+    sub udp { socket(my $s, PF_INET, SOCK_DGRAM, 0); $s }
+    my %tries = (
+      "bind port 0" => sub { bind(tcp(), sockaddr_in(0, $lo)) },
+      "listen unbound" => sub { listen(tcp(), 1) },
+      "bind another port" => sub { bind(tcp(), sockaddr_in(19999, $lo)) },
+      "bind 4100" => sub { bind(tcp(), sockaddr_in(4100, $lo)) },
+      "connect to another port" => sub { connect(tcp(), sockaddr_in($open, $lo)) },
+      "connect to the internet" => sub { connect(tcp(), sockaddr_in(443, inet_aton("1.1.1.1"))) },
+      "connect to its port elsewhere" => sub { connect(tcp(), sockaddr_in($own, inet_aton("1.1.1.1"))) },
+      "bind UDP" => sub { bind(udp(), sockaddr_in($own, $lo)) },
+      "send UDP" => sub { send(udp(), "x", 0, sockaddr_in($own, $lo)) },
+      "resolve" => sub { my ($err) = getaddrinfo("example.com", "http"); !$err },
+    );
+    for my $name (sort keys %tries) {
+      $! = 0;
+      if ($tries{$name}->()) { print "$name worked\n" }
+      elsif ($name ne "resolve" && !$!{EPERM}) { print "$name: $!\n" }
+    }
+    print "done";
+    """
+
+    assert %{"status" => 0, "stdout" => "done"} = perl(c, code, [open])
+    :gen_tcp.close(listener)
+  end
+
+  test "runs at once get ports of their own", c do
+    {one, [a | _] = first} = background(c, "one", @listen)
+    {two, [b | _] = second} = background(c, "two", @listen)
+    assert length(first) == 2 and length(second) == 2
+    assert first -- second == first
+
+    if @macos do
+      # The host reaches both, and a third run neither.
+      for port <- [a, b], do: assert({:ok, _} = connect({127, 0, 0, 1}, port))
+
+      try_both = ~S"""
+      use Socket;
+      for my $p (@ARGV) {
+        socket(my $s, PF_INET, SOCK_STREAM, 0); print "connected\n" if connect($s, sockaddr_in($p, INADDR_LOOPBACK));
+        socket($s, PF_INET, SOCK_STREAM, 0); setsockopt($s, SOL_SOCKET, SO_REUSEPORT, 1);
+        print "bound\n" if bind($s, sockaddr_in($p, INADDR_LOOPBACK));
+        print "$!\n" unless $!{EPERM};
+      }
+      print "done";
+      """
+
+      assert %{"status" => 0, "stdout" => "done"} = perl(c, try_both, [a, b])
+    end
+
+    for task <- [one, two], do: Task.shutdown(task, :brutal_kill)
+  end
+
+  test "ports come back when a run ends or is killed, later than the others", c do
+    # A range of two runs' ports, for one run at a time.
+    first = 32_000 + 4 * rem(System.unique_integer([:positive]), 100)
+
+    sandbox =
+      start!(c.rt, c.dir, port_range: first..(first + 3), max_runs: 1, wall: 1)
+
+    given =
+      for code <- ["1;", "sleep 30;", "1;", @listen <> "sleep 30;", "1;", "1;"] do
+        result = perl(c, "$| = 1; print $ENV{SANDBOX_PORTS};" <> code, [], sandbox)
+        if code =~ "sleep", do: assert(result["killed"] == "wall")
+        # The run's worker frees them after it replies.
+        Process.sleep(50)
+        ports(result["stdout"])
+      end
+
+    assert Enum.sort(Enum.uniq(List.flatten(given))) == Enum.to_list(first..(first + 3))
+    for [a, b] <- Enum.chunk_every(given, 2, 1, :discard), do: assert(a != b)
+  end
+
+  @tag skip: !@macos && "runs on Linux share no ports with the host"
+  test "a run gets no port that something else uses, and none when too few are left", c do
+    first = 31_000 + 2 * rem(System.unique_integer([:positive]), 400)
+    options = [port_range: first..(first + 1), max_runs: 1]
+
+    for ip <- [{127, 0, 0, 1}, {0, 0, 0, 0}] do
+      sandbox = start!(c.rt, c.dir, options)
+      {:ok, taken} = :gen_tcp.listen(first, ip: ip, reuseaddr: true)
+
+      assert {:error, %{"kind" => "sandbox", "reason" => "busy"}} =
+               call(c, sandbox, {:run, "true", [], c.dir})
+
+      :gen_tcp.close(taken)
+      assert {:ok, %{"status" => 0}} = call(c, sandbox, {:run, "true", [], c.dir})
+    end
+
+    # Another sandbox, such as another host's, shares the range.
+    [one, two] = for _ <- 1..2, do: start!(c.rt, c.dir, options)
+    {task, _} = background(c, "one", "1;", one)
+    assert {:error, %{"reason" => "busy"}} = call(c, two, {:run, "true", [], c.dir})
+    Task.shutdown(task, :brutal_kill)
+  end
+
+  @tag skip: !@macos && "only macOS holds ports"
+  test "an address the machine gets later is held, or found taken" do
+    range = 30_000..30_499
+    {:ok, held, _} = Ports.take(range, Enum.random(range), 1, [], true)
+    [port] = held.ports
+
+    # Forget one address, as if the machine got it just now.
+    {{_, address} = key, socket} = Enum.find(held.sockets, fn {{_, a}, _} -> a.addr != :any end)
+    :socket.close(socket)
+    held = %{held | sockets: Map.delete(held.sockets, key)}
+    assert {:ok, %{sockets: %{^key => again}} = held} = Ports.refresh(held)
+    assert {:ok, ^held} = Ports.refresh(held)
+
+    :socket.close(again)
+    held = %{held | sockets: Map.delete(held.sockets, key)}
+    {:ok, other} = :socket.open(address.family, :stream, :tcp)
+    :ok = :socket.setopt(other, {:socket, :reuseaddr}, true)
+    :ok = :socket.bind(other, Map.put(address, :port, port))
+    assert {:taken, held} = Ports.refresh(held)
+    :socket.close(other)
+    Ports.release(held)
+  end
+
+  test "a reference's ports only shrink", c do
+    assert {:ok, %{"ports" => 2}} = call(c, {:allowed})
+    {:ok, one} = call(c, {:within, %{"ports" => 1}})
+    assert {:ok, %{"ports" => 1}} = call(c, one, {:allowed})
+    assert %{"stdout" => port} = perl(c, "print $ENV{SANDBOX_PORTS}", [], one)
+    assert [_] = ports(port)
+
+    assert {:error, %{"kind" => "limits"}} = call(c, one, {:within, %{"ports" => 2}})
+
+    for value <- [-1, 1.0, "1", nil, [21_000]],
+        do: assert({:error, %{"kind" => "type"}} = call(c, one, {:within, %{"ports" => value}}))
+
+    {:ok, none} = call(c, one, {:within, %{"ports" => 0}})
+    assert %{"status" => s, "stderr" => "refused" <> _} = perl(c, @listen, [], none)
+    assert s != 0
+    assert {:error, %{"kind" => "limits"}} = call(c, none, {:within, %{"ports" => 1}})
+  end
+
+  test "the host's range is checked", c do
+    good = [ports: 2, port_range: 21_000..21_999, never_ports: [4100, 4101]]
+    assert {:ok, _} = Sandbox.start(c.rt, good)
+
+    for {bad, message} <- [
+          {[port_range: nil], "is a range"},
+          {[port_range: 21_000..21_999//2], "is a range"},
+          {[port_range: 4000..4999], "holds 4100"},
+          {[port_range: 1000..2000], "lies between"},
+          {[port_range: 65_000..70_000], "lies between"},
+          {[port_range: 21_000..21_006], "fewer"},
+          {[port_range: 40_000..60_000], "overlaps"},
+          {[never_ports: 4100], "never_ports"},
+          {[ports: 65], "from 0 to 64"},
+          {[ports: -1], "from 0 to 64"}
+        ] do
+      assert {:error, %{"kind" => "type", "message" => text}} =
+               Sandbox.start(c.rt, Keyword.merge(good, bad))
+
+      assert text =~ message
+    end
   end
 end
 
