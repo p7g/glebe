@@ -52,6 +52,9 @@ defmodule Glebe.HTTPTest do
 
   defp ok(body \\ "ok"), do: fn _req, conn -> HTTPServer.respond(conn, 200, [], body) end
 
+  # Returns a handler that writes `response` as it is.
+  defp raw(response), do: fn _req, conn -> HTTPServer.write(conn, response) end
+
   defp assert_refused(result, sent, reason) do
     assert {:error, %{"kind" => "http", "sent" => ^sent, "reason" => ^reason}} = result
   end
@@ -226,7 +229,7 @@ defmodule Glebe.HTTPTest do
 
     test "out of scope, to http from https, or with user information are refused", %{rt: rt} do
       outside = HTTPServer.start(ok("outside"))
-      tls = tls_config()
+      tls = HTTPServer.tls_config()
 
       redirect = fn location ->
         fn _req, conn -> HTTPServer.respond(conn, 307, [{"location", location}], "") end
@@ -316,7 +319,7 @@ defmodule Glebe.HTTPTest do
 
   describe "TLS" do
     test "verifies the server's name", %{rt: rt} do
-      tls = tls_config()
+      tls = HTTPServer.tls_config()
       server = HTTPServer.start(ok("secure"), tls: tls.server, host: "localhost")
       http = start(rt, addresses: @loopback, cacerts: tls.cacerts)
 
@@ -325,7 +328,7 @@ defmodule Glebe.HTTPTest do
       wrong_name = "https://127.0.0.1:#{server.port}/"
       assert_refused(request(rt, http, %{"url" => wrong_name, "limit" => 10}), "not_sent", "tls")
 
-      untrusted = start(rt, addresses: @loopback, cacerts: tls_config().cacerts)
+      untrusted = start(rt, addresses: @loopback, cacerts: HTTPServer.tls_config().cacerts)
 
       assert_refused(
         request(rt, untrusted, %{"url" => server.url, "limit" => 10}),
@@ -352,7 +355,7 @@ defmodule Glebe.HTTPTest do
     end
 
     test "load when a TLS connection opens", %{rt: rt} do
-      tls = tls_config()
+      tls = HTTPServer.tls_config()
       server = HTTPServer.start(ok("secure"), tls: tls.server, host: "localhost")
       me = self()
 
@@ -368,7 +371,7 @@ defmodule Glebe.HTTPTest do
     end
 
     test "that fail to load refuse the request with reason tls", %{rt: rt} do
-      tls = tls_config()
+      tls = HTTPServer.tls_config()
       server = HTTPServer.start(ok("secure"), tls: tls.server, host: "localhost")
       http = start(rt, addresses: @loopback, cacerts: fn -> {:error, "no certificates"} end)
 
@@ -469,12 +472,18 @@ defmodule Glebe.HTTPTest do
 
       for server <- [length, chunked, to_close] do
         assert_refused(
-          request(rt, http, %{"url" => server.url, "limit" => 100}),
+          request(rt, http, %{"url" => server.url, "limit" => 100, "allow_unmarked_end" => true}),
           "bad_response",
           "too_large"
         )
 
-        assert {:ok, {200, _, body}} = request(rt, http, %{"url" => server.url, "limit" => 200})
+        assert {:ok, {200, _, body}} =
+                 request(rt, http, %{
+                   "url" => server.url,
+                   "limit" => 200,
+                   "allow_unmarked_end" => true
+                 })
+
         assert byte_size(body) in [101, 120, 150]
       end
     end
@@ -552,6 +561,66 @@ defmodule Glebe.HTTPTest do
       assert message =~ "stall"
     end
 
+    test "a body whose end nothing marks is refused unless the request allows it", %{rt: rt} do
+      server = HTTPServer.start(raw("HTTP/1.1 200 OK\r\n\r\nmaybe cut"))
+      none = HTTPServer.start(raw("HTTP/1.1 204 No Content\r\n\r\n"))
+      http = start(rt, addresses: @loopback)
+      req = %{"url" => server.url, "limit" => 100}
+
+      assert_refused(request(rt, http, req), "bad_response", "unmarked_end")
+
+      assert {:ok, {200, [], "maybe cut"}} =
+               request(rt, http, Map.put(req, "allow_unmarked_end", true))
+
+      assert {:error, %{"kind" => "type"}} =
+               request(rt, http, Map.put(req, "allow_unmarked_end", 1))
+
+      # A response without a body needs no mark.
+      assert {:ok, {204, [], ""}} = request(rt, http, %{req | "url" => none.url})
+      assert {:ok, {200, [], ""}} = request(rt, http, Map.put(req, "method", "HEAD"))
+    end
+
+    test "a marked body that is cut short is refused even then", %{rt: rt} do
+      http = start(rt, addresses: @loopback)
+
+      for response <- [
+            "content-length: 5\r\n\r\nhi",
+            "transfer-encoding: chunked\r\n\r\n2\r\nhi\r\n"
+          ] do
+        server = HTTPServer.start(raw("HTTP/1.1 200 OK\r\n" <> response))
+        req = %{"url" => server.url, "limit" => 100, "allow_unmarked_end" => true}
+        assert_refused(request(rt, http, req), "bad_response", "truncated")
+      end
+    end
+
+    test "chunked bodies are read strictly", %{rt: rt} do
+      http = start(rt, addresses: @loopback)
+
+      results =
+        for body <- [
+              "2;a=b;c=\"d;\\\"e\" ; f\r\nhi\r\n0\r\nx-sum: 1\r\n\r\n",
+              "2;\r\nhi\r\n0\r\n\r\n",
+              "2 x\r\nhi\r\n0\r\n\r\n",
+              "0x2\r\nhi\r\n0\r\n\r\n",
+              "2\nhi\r\n0\r\n\r\n",
+              "2\r\nhi!\r\n0\r\n\r\n",
+              "2\r\nhi\r\n0\r\nbroken\r\n\r\n",
+              "2\r\nhi\r\n0\r\nContent-Length: 9\r\n\r\n",
+              "2;" <> String.duplicate("a", 1100) <> "\r\nhi\r\n0\r\n\r\n",
+              "2\r\nhi\r\n0\r\nx: " <> String.duplicate("a", 5000) <> "\r\n\r\n"
+            ] do
+          server =
+            HTTPServer.start(raw("HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n" <> body))
+
+          case request(rt, http, %{"url" => server.url, "limit" => 100}) do
+            {:ok, {200, _, body}} -> body
+            {:error, error} -> error["reason"]
+          end
+        end
+
+      assert results == ["hi" | List.duplicate("malformed", 9)]
+    end
+
     test "malformed framing is refused", %{rt: rt} do
       both =
         HTTPServer.start(fn _req, conn ->
@@ -577,9 +646,14 @@ defmodule Glebe.HTTPTest do
           )
         end)
 
+      repeated =
+        HTTPServer.start(
+          raw("HTTP/1.1 200 OK\r\ncontent-length: 2\r\ncontent-length: 2\r\n\r\nhi")
+        )
+
       http = start(rt, addresses: @loopback)
 
-      for server <- [both, lengths, folded] do
+      for server <- [both, lengths, folded, repeated] do
         assert_refused(
           request(rt, http, %{"url" => server.url, "limit" => 10}),
           "bad_response",
@@ -752,28 +826,5 @@ defmodule Glebe.HTTPTest do
       assert {:ok, {"http", "not_sent", "forbidden"}} =
                Runtime.call(rt, agent, {:failed, start(rt), %{"url" => server.url, "limit" => 1}})
     end
-  end
-
-  # Returns a server's TLS options for "localhost" and the CA
-  # certificates a client needs to trust it.
-  defp tls_config do
-    san = {:Extension, {2, 5, 29, 17}, false, [{:dNSName, ~c"localhost"}]}
-    key = {:namedCurve, :secp256r1}
-
-    data =
-      :public_key.pkix_test_data(%{
-        server_chain: %{
-          root: [key: key, digest: :sha256],
-          intermediates: [],
-          peer: [key: key, digest: :sha256, extensions: [san]]
-        },
-        client_chain: %{
-          root: [key: key, digest: :sha256],
-          intermediates: [],
-          peer: [key: key, digest: :sha256]
-        }
-      })
-
-    %{server: data.server_config, cacerts: data.client_config[:cacerts]}
   end
 end

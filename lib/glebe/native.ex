@@ -91,6 +91,10 @@ defmodule Glebe.Native do
   Handles any other Elixir message the process receives, such as a
   timer's. Returns `{:noreply, state}`, or `{:stop, state}` to end the
   actor as `stop/1` does. Without it, such messages are dropped.
+
+  When a message the actor sent with `Glebe.Actor.send_message/3`, with
+  `from: self()` and an `:on_error`, fails in its receiver, this gets
+  `{:glebe_failed, on_error, error}`.
   """
   @callback handle_info(message :: term(), state :: term()) ::
               {:noreply, term()} | {:stop, term()}
@@ -458,13 +462,19 @@ defmodule Glebe.Native do
       {:DOWN, _ref, :process, pid, _reason} when pid == s.runtime ->
         finish(s)
 
-      # Deadlock probes stop here, and nothing a native actor sends asks
-      # for an error back.
+      # Deadlock probes stop here.
       {:glebe_probe, _, _, _, _} ->
         loop(s)
 
-      {:glebe_failed, _on_error, _error} ->
-        loop(s)
+      # A message the actor sent with itself as `:from` failed. Only an
+      # actor that asked for the error back gets this.
+      {:glebe_failed, on_error, error} ->
+        failed = {:glebe_failed, Value.packed_to_elixir(on_error), Value.packed_to_elixir(error)}
+
+        case info(s, failed) do
+          {:stop, s} -> finish(s)
+          s -> loop(s)
+        end
 
       {:glebe_host_info, reply_to, _key} ->
         send(reply_to, {:glebe_reply, reply_to, nil})

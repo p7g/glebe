@@ -14,6 +14,14 @@
 // The client adds them to that origin's requests, so guest code never
 // writes them. A secret from glebe/secrets is sent only to the origins
 // the host bound it to.
+//
+// `request` returns a whole response. `stream` hands the body to an
+// actor as it arrives, under the same rules.
+//
+// A server marks where a body ends with its length or with chunks. One
+// that does neither ends the body by closing the connection, which looks
+// the same as a connection that was cut, so such a response is refused
+// unless the request sets "allow_unmarked_end".
 
 /// Sends the request map `req` and returns `(status, headers, body)`:
 /// the status as an integer, the headers as a list of `(name, value)`
@@ -54,6 +62,10 @@
 ///   * "bytes" - true to get the body as bytes, whatever they hold.
 ///     False by default, and then a body that isn't UTF-8 fails the
 ///     request with reason "not_text".
+///   * "allow_unmarked_end" - true to accept a body that ends when the
+///     connection closes. It may then have been cut short with nothing
+///     to show it, so check that it is whole. False by default, and then
+///     such a response fails with reason "unmarked_end".
 ///
 /// Raises `type` for a key outside these or a value of the wrong form.
 ///
@@ -63,8 +75,9 @@
 /// connection failed after some of the request was written; and
 /// "bad_response" when the server answered and the response was
 /// refused. "reason" is one of "forbidden", "resolve", "connect", "tls",
-/// "timeout", "stall", "closed", "truncated", "malformed", "too_large",
-/// "not_text", "redirect", "busy" and "internal". A request to an origin
+/// "timeout", "stall", "closed", "truncated", "malformed",
+/// "unmarked_end", "too_large", "not_text", "redirect", "busy" and
+/// "internal". A request to an origin
 /// that one of its secrets isn't bound to fails with "forbidden" before
 /// anything is sent. Retry only a "not_sent" failure or an idempotent
 /// request. A response head is at most 64 KiB and 100 fields.
@@ -86,6 +99,79 @@ fn get(http, url, limit) {
 /// Raises as `request` does.
 fn post(http, url, headers, body, limit) {
   return call(http, (:request, {"url": url, "headers": headers, "body": body, "limit": limit}))
+}
+
+/// Sends the request map `req`, as `request` takes it, and returns
+/// `(status, headers, stream)` once the head of the response has
+/// arrived. The body goes to the actor `target` reaches, its owner, one
+/// chunk each time the stream is asked with `next`:
+///
+///   * `(:http_data, stream, data)` - the next part of the body: text
+///     that never cuts a character in two, or bytes when `req` sets
+///     "bytes" to true. At most 64 KiB, and never empty.
+///   * `(:http_end, stream)` - the whole body has been delivered.
+///   * `(:http_failed, stream, error)` - the stream failed. `error` is an
+///     `http` error as `request` raises it, or what the owner's own
+///     `http_data` handler raised. The parts already delivered stay so.
+///
+/// Nothing follows `http_end` or `http_failed`. When a handler for
+/// `http_data` fails, even by running out of fuel, the stream closes and
+/// the owner gets `http_failed` without asking. The part isn't sent
+/// again. Make `next` the last thing that handler does, so that no later
+/// part is on its way when it fails.
+///
+/// "limit" covers the whole body. "deadline" covers the whole exchange,
+/// until the last part is delivered, however slowly the owner asks.
+/// "stall" runs only while the client waits for the server. A stream
+/// that nobody first asks, with `next` or `rest`, within "stall" seconds
+/// fails with reason "stall". A stream that fails while nobody waits for
+/// it closes its connection, and reports the failure to the next ask
+/// within a minute.
+///
+/// The stream closes when its owner ends. Its reference reaches only
+/// this response. Until it ends it counts toward the requests the host
+/// allows in flight, so `close` one you don't read.
+///
+/// Raises as `request` does when no response arrives, and `type` when
+/// `target` isn't a reference that reaches all three handlers.
+fn stream(http, req, target) {
+  return call(http, (:stream, req, target))
+}
+
+/// Asks for the next part of the body of `stream`, and returns nil at
+/// once. The part, or the end, arrives at the stream's owner. Asking
+/// again before it arrives changes nothing. The client reads about one
+/// part ahead and then lets the server wait. Charges the calling turn
+/// fuel for each byte delivered since the last ask. Raises `stopped`
+/// once the stream has ended.
+fn next(stream) {
+  return call(stream, (:next,))
+}
+
+/// Waits for the rest of the body of `stream` and returns it whole, text
+/// or bytes as the request chose, which suits the short body of an error
+/// response. Raises `http` with reason "too_large" when it is over
+/// `limit` bytes, and as `request` does when the body fails. The stream
+/// then ends, and nothing more goes to its owner. Raises `type` when a
+/// part that `next` asked for hasn't arrived, `http` with reason "taken"
+/// when `rest` is already waiting, and `stopped` once the stream has
+/// ended.
+fn rest(stream, limit) {
+  return call(stream, (:rest, limit))
+}
+
+/// Closes the connection of `stream`, and returns nil. Does nothing when
+/// the stream has ended. A part already on its way to the owner may still
+/// arrive.
+fn close(stream) {
+  try {
+    call(stream, (:close,))
+  } catch err {
+    if err["kind"] != "stopped" {
+      raise err
+    }
+  }
+  return nil
 }
 
 /// Returns a reference to the same client that reaches only `origin`,

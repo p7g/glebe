@@ -147,4 +147,28 @@ defmodule Glebe.Test.HTTPServer do
       nil -> nil
     end
   end
+
+  @doc false
+  # Returns a server's TLS options for "localhost" and the CA
+  # certificates a client needs to trust it.
+  def tls_config do
+    san = {:Extension, {2, 5, 29, 17}, false, [{:dNSName, ~c"localhost"}]}
+    key = {:namedCurve, :secp256r1}
+
+    data =
+      :public_key.pkix_test_data(%{
+        server_chain: %{
+          root: [key: key, digest: :sha256],
+          intermediates: [],
+          peer: [key: key, digest: :sha256, extensions: [san]]
+        },
+        client_chain: %{
+          root: [key: key, digest: :sha256],
+          intermediates: [],
+          peer: [key: key, digest: :sha256]
+        }
+      })
+
+    %{server: data.server_config, cacerts: data.client_config[:cacerts]}
+  end
 end

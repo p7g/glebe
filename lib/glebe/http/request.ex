@@ -6,7 +6,18 @@ defmodule Glebe.HTTP.Request do
   # A field whose value holds a secret keeps the secret unopened until
   # `open/2` opens it for the origin of one hop.
 
-  defstruct [:method, :url, :headers, :body, :limit, :deadline, :stall, :redirects, bytes: false]
+  defstruct [
+    :method,
+    :url,
+    :headers,
+    :body,
+    :limit,
+    :deadline,
+    :stall,
+    :redirects,
+    bytes: false,
+    allow_unmarked_end: false
+  ]
 
   @methods ~w(GET HEAD POST PUT PATCH DELETE OPTIONS)
   @bodyless ~w(GET HEAD)
@@ -19,10 +30,15 @@ defmodule Glebe.HTTP.Request do
   # Fields a redirect to another origin drops (RFC 9110 §15.4).
   @origin_bound ~w(authorization cookie proxy-authorization)
 
-  @fields ~w(method url headers body limit deadline stall redirects bytes)
+  @fields ~w(method url headers body limit deadline stall redirects bytes allow_unmarked_end)
 
   @doc false
   def origin_bound, do: @origin_bound
+
+  @doc false
+  # Returns true when `name`, lowercase, is a field that frames a message
+  # or belongs to one hop.
+  def reserved?(name), do: name in @reserved
 
   # Returns `{:ok, request}` for the guest's request map `map`, checked
   # against `config` (`max_body`, `max_deadline`, `stall`, `max_stall`),
@@ -37,7 +53,8 @@ defmodule Glebe.HTTP.Request do
          {:ok, deadline} <- deadline(Map.get(map, "deadline", 30), config.max_deadline),
          {:ok, stall} <- stall(Map.get(map, "stall"), config.stall, config.max_stall),
          {:ok, redirects} <- redirects(Map.get(map, "redirects", 0)),
-         {:ok, bytes} <- bytes(Map.get(map, "bytes", false)) do
+         {:ok, bytes} <- flag(map, "bytes"),
+         {:ok, allow_unmarked_end} <- flag(map, "allow_unmarked_end") do
       {:ok,
        %__MODULE__{
          method: method,
@@ -48,7 +65,8 @@ defmodule Glebe.HTTP.Request do
          deadline: deadline,
          stall: stall,
          redirects: redirects,
-         bytes: bytes
+         bytes: bytes,
+         allow_unmarked_end: allow_unmarked_end
        }}
     end
   end
@@ -85,8 +103,13 @@ defmodule Glebe.HTTP.Request do
 
   defp body(_, _), do: {:error, "a request's body is a string, bytes or nil"}
 
-  defp bytes(flag) when is_boolean(flag), do: {:ok, flag}
-  defp bytes(_), do: {:error, "a request's bytes is true or false"}
+  # Returns `{:ok, flag}` for an optional field that is true or false.
+  defp flag(map, name) do
+    case Map.get(map, name, false) do
+      flag when is_boolean(flag) -> {:ok, flag}
+      _ -> {:error, "a request's #{name} is true or false"}
+    end
+  end
 
   defp limit(n, max) when is_integer(n) and n >= 0 and n <= max, do: {:ok, n}
 

@@ -55,6 +55,13 @@ defmodule Glebe.HTTP do
   The actor handles each request in a process of its own, so a slow
   server delays only its own caller. A `call` that waits for a request
   should have a deadline longer than the request's.
+
+  ## Streams
+
+  `(:stream, req, target)` makes the same checks as `(:request, req)`, on
+  every hop, and starts a native actor for the response's body,
+  `Glebe.HTTP.Stream`, which owns the connection. It counts as a request
+  in flight until it ends.
   """
 
   use Glebe.Native,
@@ -66,11 +73,13 @@ defmodule Glebe.HTTP do
     """,
     handlers: [
       {"request(req)", "Sends a request; see `Http.request`."},
+      {"stream(req, target)",
+       "Sends a request and hands its body to `target` in chunks; see `Http.stream`."},
       {"scope(origin)", "Returns a reference with a narrower scope; see `Http.scope`."}
     ]
 
-  alias Glebe.HTTP.{Address, Client, Request}
-  alias Glebe.Native
+  alias Glebe.HTTP.{Address, Client, Request, Stream}
+  alias Glebe.{Native, Ref, Runtime}
 
   defmodule Credentials do
     @moduledoc false
@@ -114,8 +123,8 @@ defmodule Glebe.HTTP do
       for a request that names no `"stall"` of its own. 30 by default.
     * `:max_stall` - the longest `"stall"` a request may name, in
       seconds. 600 by default.
-    * `:max_requests` - requests in flight at once; one more fails with
-      reason `"busy"`. 16 by default.
+    * `:max_requests` - requests in flight at once, open streams
+      included; one more fails with reason `"busy"`. 16 by default.
     * `:cacerts` - the CA certificates to trust, as `:ssl` takes them,
       or a zero-arity function that returns `{:ok, cacerts}` or
       `{:error, message}`, called only when a TLS connection opens. The
@@ -124,7 +133,10 @@ defmodule Glebe.HTTP do
     * `:resolver` - a function that resolves names, as `Glebe.Net.resolve/3`
       takes it. For tests.
   """
-  def start(rt, opts \\ []), do: Native.start(rt, __MODULE__, opts)
+  def start(rt, opts \\ []) do
+    max = Runtime.limits(rt).message
+    Native.start(rt, __MODULE__, [runtime: rt, max: max] ++ opts)
+  end
 
   @impl Native
   def init(opts) do
@@ -136,6 +148,8 @@ defmodule Glebe.HTTP do
          :ok <- positive(opts, [:max_body, :max_deadline, :stall, :max_stall, :max_requests]) do
       {:ok,
        %{
+         runtime: opts[:runtime],
+         max: opts[:max],
          policy: policy,
          credentials: %Credentials{by_origin: credentials},
          unix_sockets: unix_sockets,
@@ -146,7 +160,10 @@ defmodule Glebe.HTTP do
          max_requests: opts[:max_requests],
          cacerts: Keyword.get(opts, :cacerts, &Glebe.Net.CACerts.get/0),
          resolver: opts[:resolver],
-         pending: %{}
+         # Workers that wait for a response, each with its caller's `from`.
+         pending: %{},
+         # Streams whose body hasn't ended, by monitor.
+         streams: %{}
        }}
     end
   end
@@ -215,6 +232,95 @@ defmodule Glebe.HTTP do
 
   @impl Native
   def handle_message({:request, req}, from, state) do
+    with {:ok, request, ctx} <- check(req, from, state) do
+      work(state, from, fn -> Client.run(request, ctx) end)
+    else
+      {:error, error} -> {:error, error, state}
+    end
+  end
+
+  def handle_message({:stream, req, target}, from, state) do
+    with :ok <- called(from),
+         :ok <- target(target),
+         {:ok, request, ctx} <- check(req, from, state) do
+      client = self()
+      opts = [request: request, ctx: ctx, target: target, max: state.max]
+
+      # The stream's actor sends the request itself, so it owns the
+      # connection from the start.
+      work(state, from, fn ->
+        with {:ok, %Ref{pid: pid} = ref} <- Native.start(state.runtime, Stream, opts) do
+          send(client, {:glebe_http_stream, pid})
+          {status, headers} = Stream.head(pid)
+          {:ok, {status, headers, ref}}
+        end
+      end)
+    else
+      {:error, error} -> {:error, error, state}
+    end
+  end
+
+  def handle_message({:scope, origin}, from, state) do
+    origins = facet(Native.facet(from))
+
+    with {:ok, origin} <- Request.origin(origin) do
+      case origins do
+        nil ->
+          {:reply, facet_ref(MapSet.new([origin])), state}
+
+        origins ->
+          if MapSet.member?(origins, origin),
+            do: {:reply, facet_ref(MapSet.new([origin])), state},
+            else:
+              {:error,
+               error(
+                 "not_sent",
+                 "forbidden",
+                 "#{Request.origin_text(origin)} is outside this reference's scope"
+               ), state}
+      end
+    else
+      {:error, message} -> {:error, type(message), state}
+    end
+  end
+
+  def handle_message(_message, _from, state) do
+    {:error,
+     %{
+       "kind" => "no_handler",
+       "message" =>
+         "an HTTP client takes (:request, req), (:stream, req, target) and (:scope, origin)"
+     }, state}
+  end
+
+  @impl Native
+  def handle_info({:glebe_http_stream, pid}, state) do
+    {:noreply, put_in(state.streams[Process.monitor(pid)], pid)}
+  end
+
+  def handle_info({:DOWN, monitor, :process, _pid, reason}, state) do
+    case Map.pop(state.pending, monitor) do
+      {nil, _} ->
+        {:noreply, %{state | streams: Map.delete(state.streams, monitor)}}
+
+      {from, pending} ->
+        # A worker that ended without replying failed before it could.
+        if reason != :normal,
+          do:
+            Native.reply_error(
+              from,
+              error("maybe_sent", "internal", "the request's worker ended")
+            )
+
+        {:noreply, %{state | pending: pending}}
+    end
+  end
+
+  def handle_info(_message, state), do: {:noreply, state}
+
+  # Returns `{:ok, request, ctx}` for the guest's request map `req`, which
+  # came through the reference of `from`, or `{:error, error}`.
+  defp check(req, from, state) do
     origins = facet(Native.facet(from))
 
     # Check the first URL's scope and the secrets' origins here, before
@@ -235,70 +341,42 @@ defmodule Glebe.HTTP do
       # `Glebe.Net.resolve/3` uses the system's resolver unless the
       # options name one.
       ctx = if state.resolver, do: Map.put(ctx, :resolver, state.resolver), else: ctx
-
-      {_pid, monitor} = spawn_monitor(fn -> work(request, ctx, from) end)
-      {:noreply, put_in(state.pending[monitor], from)}
+      {:ok, request, ctx}
     else
-      {:error, %{} = error} -> {:error, error, state}
-      {:error, message} -> {:error, type(message), state}
+      {:error, %{} = error} -> {:error, error}
+      {:error, message} -> {:error, type(message)}
     end
   end
 
-  def handle_message({:scope, origin}, from, state) do
-    origins = facet(Native.facet(from))
+  defp called(from) do
+    if Native.call?(from),
+      do: :ok,
+      else: {:error, type("stream must be called, not sent, since its reply holds the stream")}
+  end
 
-    with {:ok, origin} <- Request.origin(origin) do
-      case origins do
-        nil ->
-          {:reply, facet_ref(MapSet.new([origin])), state}
+  # Refuse a target that a stream's messages can't all reach, so that the
+  # owner of a narrowed reference learns of it before anything is sent.
+  defp target(%Ref{gates: {:revoker, _}}), do: {:error, type("a revoker can't be a target")}
 
-        origins ->
-          if MapSet.member?(origins, origin),
-            do: {:reply, facet_ref(MapSet.new([origin])), state},
-            else:
-              {:error,
-               http(
-                 "not_sent",
-                 "forbidden",
-                 "#{Request.origin_text(origin)} is outside this reference's scope"
-               ), state}
-      end
-    else
-      {:error, message} -> {:error, type(message), state}
+  defp target(%Ref{gates: gates}) do
+    case Enum.find_value(Stream.messages(), &Ref.unreached(gates, &1)) do
+      nil ->
+        :ok
+
+      message ->
+        {:error,
+         type("a stream's target takes #{Enum.join(Stream.messages(), ", ")}: " <> message)}
     end
   end
 
-  def handle_message(_message, _from, state) do
-    {:error,
-     %{
-       "kind" => "no_handler",
-       "message" => "an HTTP client takes (:request, req) and (:scope, origin)"
-     }, state}
-  end
-
-  @impl Native
-  def handle_info({:DOWN, monitor, :process, _pid, reason}, state) do
-    case Map.pop(state.pending, monitor) do
-      {nil, _} ->
-        {:noreply, state}
-
-      {from, pending} ->
-        # A worker that ended without replying failed before it could.
-        if reason != :normal,
-          do:
-            Native.reply_error(from, http("maybe_sent", "internal", "the request's worker ended"))
-
-        {:noreply, %{state | pending: pending}}
-    end
-  end
-
-  def handle_info(_message, state), do: {:noreply, state}
+  defp target(other), do: {:error, type("a target is a reference, not #{inspect(other)}")}
 
   defp room(state) do
-    if map_size(state.pending) < state.max_requests,
+    if map_size(state.pending) + map_size(state.streams) < state.max_requests,
       do: :ok,
       else:
-        {:error, http("not_sent", "busy", "#{state.max_requests} requests are already in flight")}
+        {:error,
+         error("not_sent", "busy", "#{state.max_requests} requests are already in flight")}
   end
 
   defp in_scope(_request, nil), do: :ok
@@ -308,7 +386,7 @@ defmodule Glebe.HTTP do
       do: :ok,
       else:
         {:error,
-         http(
+         error(
            "not_sent",
            "forbidden",
            "#{Request.origin_text(request.url.origin)} is outside this reference's scope"
@@ -320,7 +398,7 @@ defmodule Glebe.HTTP do
   defp bound(request) do
     case Request.bound(request.headers, request.url.origin) do
       :ok -> :ok
-      {:error, message} -> {:error, http("not_sent", "forbidden", message)}
+      {:error, message} -> {:error, error("not_sent", "forbidden", message)}
     end
   end
 
@@ -331,27 +409,36 @@ defmodule Glebe.HTTP do
 
   defp facet_ref(origins), do: Native.facet_ref({:origins, origins})
 
-  # Runs in a process of its own. Catch everything, so that no crash
-  # report can print the request's bound fields, and answer the caller.
-  defp work(request, ctx, from) do
-    result =
-      try do
-        Client.run(request, ctx)
-      rescue
-        exception ->
-          {:error,
-           http("maybe_sent", "internal", "the client failed: #{inspect(exception.__struct__)}")}
-      catch
-        _kind, _reason -> {:error, http("maybe_sent", "internal", "the client failed")}
-      end
+  # Answers `from` with what `fun` returns, `{:ok, value}` or
+  # `{:error, error}`, from a process of its own.
+  defp work(state, from, fun) do
+    {_pid, monitor} =
+      spawn_monitor(fn ->
+        case guarded(fun) do
+          {:ok, response} -> Native.reply(from, response)
+          {:error, error} -> Native.reply_error(from, error)
+        end
+      end)
 
-    case result do
-      {:ok, response} -> Native.reply(from, response)
-      {:error, error} -> Native.reply_error(from, error)
-    end
+    {:noreply, put_in(state.pending[monitor], from)}
   end
 
-  defp http(sent, reason, message),
+  @doc false
+  # Returns what `fun` returns. Catches everything, so that no crash
+  # report can print the request's bound fields.
+  def guarded(fun) do
+    fun.()
+  rescue
+    exception ->
+      {:error,
+       error("maybe_sent", "internal", "the client failed: #{inspect(exception.__struct__)}")}
+  catch
+    _kind, _reason -> {:error, error("maybe_sent", "internal", "the client failed")}
+  end
+
+  @doc false
+  # Returns an http error map.
+  def error(sent, reason, message),
     do: %{"kind" => "http", "message" => message, "sent" => sent, "reason" => reason}
 
   defp type(message), do: %{"kind" => "type", "message" => message}

@@ -10,7 +10,10 @@ defmodule Glebe.Library do
       `scope`, over a `Glebe.Store`.
     * `glebe/random` - `int`, `float` and `bytes`, over a `Glebe.Random`.
     * `glebe/http` - `request`, `get`, `post`, `scope` and `header`, over
-      a `Glebe.HTTP`.
+      a `Glebe.HTTP`, and `stream`, `next`, `rest` and `close`, for a
+      body as it arrives.
+    * `glebe/sse` - a parser for server-sent events written in Glebe:
+      `new` and `feed`.
     * `glebe/files` - `append`, `read`, `size`, `write`, `delete` and
       `append_only`, over a `Glebe.Files`.
     * `glebe/socket` - `connect`, `scope`, `write`, `next` and `close`,
