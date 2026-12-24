@@ -24,12 +24,18 @@ defmodule Experiments.Style.Runner do
     [
       "You write programs in Glebe, an object-capability actor language. You have no tools: write the code from what is here.",
       @brief,
-      Glebe.Guide.rules(),
+      rules(),
       "# Built-in functions\n\n" <> builtins(),
       Tasks.guidance(Map.fetch!(@versions, version))
     ]
     |> Enum.reject(&(&1 == ""))
     |> Enum.join("\n\n")
+  end
+
+  # Returns Glebe's rules as they were before the trials. The advice that
+  # version C tests has since become their last section, so leave it out.
+  defp rules do
+    Glebe.Guide.rules() |> String.split("\n\n## How to lay out a program\n") |> hd()
   end
 
   # Returns the signatures of the built-ins, which a model with tools
