@@ -1,0 +1,29 @@
+/// Keeps the notices to send to customers, oldest first.
+actor Outbox {
+  notices = []
+
+  /// Adds a notice of `text` to `customer`.
+  on add(customer, text) {
+    List.push(this.notices, customer + ": " + text)
+  }
+
+  /// Returns every notice.
+  on all() {
+    return this.notices
+  }
+}
+
+/// Starts an outbox with no notices and returns a reference to it.
+fn start() {
+  return spawn(Outbox)[0]
+}
+
+/// Adds a notice of `text` to `customer`.
+fn add(outbox, customer, text) {
+  call(outbox, (:add, customer, text))
+}
+
+/// Returns every notice, oldest first.
+fn all(outbox) {
+  return call(outbox, (:all,))
+}

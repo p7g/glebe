@@ -1,0 +1,58 @@
+// A ticket is a map with every key that `new` sets.
+
+/// Returns a new open ticket.
+fn new(id, customer, subject) {
+  return {"id": id, "customer": customer, "subject": subject, "state": "open", "replies": 0, "agent": nil, "resolution": nil}
+}
+
+/// Returns whether `ticket` is open.
+fn is_open(ticket) {
+  return ticket["state"] == "open"
+}
+
+/// Gives `ticket` to `agent`, a name. Raises `wrong_state` when it is closed.
+fn assign(ticket, agent) {
+  require_open(ticket)
+  ticket["agent"] = agent
+}
+
+/// Counts a reply to `ticket`. Raises `wrong_state` when it is closed.
+fn reply(ticket) {
+  require_open(ticket)
+  ticket["replies"] += 1
+}
+
+/// Closes `ticket`. Raises `wrong_state` when it is closed already.
+fn close(ticket, resolution) {
+  require_open(ticket)
+  ticket["state"] = "closed"
+  ticket["resolution"] = resolution
+}
+
+/// Opens `ticket` again. Raises `wrong_state` unless it is closed.
+fn reopen(ticket) {
+  if is_open(ticket) {
+    raise {"kind": "wrong_state", "message": "ticket " + string(ticket["id"]) + " is not closed"}
+  }
+  ticket["state"] = "open"
+  ticket["resolution"] = nil
+}
+
+/// Returns a line about `ticket`.
+fn show(ticket) {
+  let line = "#" + string(ticket["id"]) + " " + ticket["customer"] + ": " + ticket["subject"] + " (" + ticket["state"]
+  if ticket["agent"] {
+    line += ", with " + ticket["agent"]
+  }
+  line += ", " + string(ticket["replies"]) + " replies"
+  if ticket["resolution"] {
+    line += ", " + ticket["resolution"]
+  }
+  return line + ")"
+}
+
+fn require_open(ticket) {
+  if !is_open(ticket) {
+    raise {"kind": "wrong_state", "message": "ticket " + string(ticket["id"]) + " is closed"}
+  }
+}

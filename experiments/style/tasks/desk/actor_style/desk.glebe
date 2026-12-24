@@ -1,0 +1,98 @@
+import "outbox"
+
+/// Keeps the support desk's tickets.
+actor Desk {
+  outbox = nil
+  // The tickets by number.
+  tickets = {}
+  last = 0
+
+  /// Starts the outbox.
+  on initialize() {
+    this.outbox = spawn(Outbox.Outbox)[0]
+  }
+
+  /// Opens a ticket and returns its number.
+  on open(customer, subject) {
+    this.last += 1
+    this.tickets[this.last] = {"id": this.last, "customer": customer, "subject": subject, "state": "open", "replies": 0}
+    call(this.outbox, (:add, customer, "we got \"" + subject + "\""))
+    return this.last
+  }
+
+  /// Gives an open ticket to `agent`, a name.
+  on assign(id, agent) {
+    let ticket = open_ticket(id)
+    ticket["agent"] = agent
+    call(this.outbox, (:add, ticket["customer"], agent + " is looking at \"" + ticket["subject"] + "\""))
+  }
+
+  /// Records a reply to an open ticket.
+  on reply(id, text) {
+    let ticket = open_ticket(id)
+    ticket["replies"] += 1
+    call(this.outbox, (:add, ticket["customer"], text))
+  }
+
+  /// Closes an open ticket, with `resolution` as the outcome.
+  on close(id, resolution) {
+    let ticket = open_ticket(id)
+    ticket["state"] = "closed"
+    ticket["resolution"] = resolution
+    call(this.outbox, (:add, ticket["customer"], "closed: " + resolution))
+  }
+
+  /// Opens a closed ticket again.
+  on reopen(id) {
+    let ticket = find(id)
+    if ticket["state"] != "closed" {
+      raise {"kind": "wrong_state", "message": "ticket " + string(id) + " is not closed"}
+    }
+    ticket["state"] = "open"
+    ticket["resolution"] = nil
+  }
+
+  /// Returns a line about a ticket.
+  on show(id) {
+    return describe_ticket(find(id))
+  }
+
+  /// Returns how many tickets are open and how many are closed.
+  on counts() {
+    let open = List.count(Map.values(this.tickets), fn(t) => t["state"] == "open")
+    return (open, Map.len(this.tickets) - open)
+  }
+
+  /// Returns every notice sent to customers.
+  on notices() {
+    return call(this.outbox, (:all,))
+  }
+
+  fn find(id) {
+    let ticket = Map.get(this.tickets, id)
+    if ticket == nil {
+      raise {"kind": "not_found", "message": "no ticket " + string(id)}
+    }
+    return ticket
+  }
+
+  fn open_ticket(id) {
+    let ticket = find(id)
+    if ticket["state"] != "open" {
+      raise {"kind": "wrong_state", "message": "ticket " + string(id) + " is closed"}
+    }
+    return ticket
+  }
+
+  fn describe_ticket(ticket) {
+    let line = "#" + string(ticket["id"]) + " " + ticket["customer"] + ": " + ticket["subject"] + " (" + ticket["state"]
+    if Map.get(ticket, "agent") {
+      line += ", with " + ticket["agent"]
+    }
+    line += ", " + string(ticket["replies"]) + " replies"
+    if Map.get(ticket, "resolution") {
+      line += ", " + ticket["resolution"]
+    }
+    return line + ")"
+  }
+}

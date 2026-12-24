@@ -6,13 +6,13 @@ defmodule Experiments.Harness.Answer do
   # A line that names a file: a markdown heading, a bold line or a bare
   # line, holding only the file name, optionally in backticks. A heading
   # or bold line may leave out the extension.
-  @name_line ~r/^\s*(?:\#{1,6}\s*|\*\*)?`?([A-Za-z0-9_\/]+)\.src`?(?:\*\*)?:?\s*$/
+  @name_line ~r/^\s*(?:\#{1,6}\s*|\*\*)?`?([A-Za-z0-9_\/]+)\.(?:src|glebe)`?(?:\*\*)?:?\s*$/
   @bare_name_line ~r/^\s*(?:\#{1,6}\s*`?([a-z0-9_]+)`?|\*\*`?([a-z0-9_]+)`?\*\*)\s*$/
 
   @doc """
   Returns the files in `text`.
 
-  A file is a line naming `name.src` (or a heading naming `name`) followed
+  A file is a line naming `name.src` or `name.glebe` (or a heading naming `name`) followed
   by a fenced code block. The
   result is a map with:
 

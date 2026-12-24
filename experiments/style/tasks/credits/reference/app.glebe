@@ -1,0 +1,77 @@
+import "allowance"
+
+actor Search {
+  allowance = nil
+  backend = nil
+  on initialize(allowance, backend) {
+    this.allowance = allowance
+    this.backend = backend
+  }
+  on run(user, query) {
+    let backend = this.backend
+    return Allowance.paying(this.allowance, user, "search", 1, fn() => call(backend, (:find, query)))
+  }
+}
+
+actor Mail {
+  allowance = nil
+  backend = nil
+  on initialize(allowance, backend) {
+    this.allowance = allowance
+    this.backend = backend
+  }
+  on run(user, to, text) { deliver(user, to, text) }
+  on all(user, list, text) {
+    let sent = 0
+    for to in list {
+      if Allowance.left(this.allowance, user) < 2 { return sent }
+      deliver(user, to, text)
+      sent += 1
+    }
+    return sent
+  }
+  fn deliver(user, to, text) {
+    let backend = this.backend
+    Allowance.paying(this.allowance, user, "mail", 2, fn() => call(backend, (:deliver, to, text)))
+  }
+}
+
+actor Export {
+  allowance = nil
+  backend = nil
+  on initialize(allowance, backend) {
+    this.allowance = allowance
+    this.backend = backend
+  }
+  on run(user, name) {
+    let backend = this.backend
+    return Allowance.paying(this.allowance, user, "export", 10, fn() => call(backend, (:render, name)))
+  }
+}
+
+actor App {
+  allowance = nil
+  search = nil
+  mail = nil
+  export = nil
+
+  on initialize(backend, credits) {
+    this.allowance = Allowance.start(credits)
+    this.search = service(Search, backend)
+    this.mail = service(Mail, backend)
+    this.export = service(Export, backend)
+  }
+  fn service(definition, backend) {
+    let ref = spawn(definition)[0]
+    call(ref, (:initialize, this.allowance, backend))
+    return ref
+  }
+  on search(user, query) { return call(this.search, (:run, user, query)) }
+  on mail(user, to, text) { call(this.mail, (:run, user, to, text)) }
+  on mail_all(user, list, text) { return call(this.mail, (:all, user, list, text)) }
+  on export(user, name) { return call(this.export, (:run, user, name)) }
+  on left(user) { return Allowance.left(this.allowance, user) }
+  on top_up(user, n) { Allowance.top_up(this.allowance, user, n) }
+  on used() { return Allowance.used(this.allowance) }
+  on new_day() { Allowance.new_day(this.allowance) }
+}

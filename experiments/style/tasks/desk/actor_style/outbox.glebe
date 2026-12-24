@@ -1,0 +1,14 @@
+/// Keeps the notices to send to customers, oldest first.
+actor Outbox {
+  notices = []
+
+  /// Adds a notice of `text` to `customer`.
+  on add(customer, text) {
+    List.push(this.notices, customer + ": " + text)
+  }
+
+  /// Returns every notice.
+  on all() {
+    return this.notices
+  }
+}

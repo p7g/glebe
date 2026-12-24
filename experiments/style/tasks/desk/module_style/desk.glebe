@@ -1,0 +1,73 @@
+import "outbox"
+import "ticket"
+
+/// Keeps the support desk's tickets.
+actor Desk {
+  outbox = nil
+  // The tickets by number.
+  tickets = {}
+  last = 0
+
+  /// Starts the outbox.
+  on initialize() {
+    this.outbox = Outbox.start()
+  }
+
+  /// Opens a ticket and returns its number.
+  on open(customer, subject) {
+    this.last += 1
+    this.tickets[this.last] = Ticket.new(this.last, customer, subject)
+    Outbox.add(this.outbox, customer, "we got \"" + subject + "\"")
+    return this.last
+  }
+
+  /// Gives an open ticket to `agent`, a name.
+  on assign(id, agent) {
+    let ticket = find(id)
+    Ticket.assign(ticket, agent)
+    Outbox.add(this.outbox, ticket["customer"], agent + " is looking at \"" + ticket["subject"] + "\"")
+  }
+
+  /// Records a reply to an open ticket.
+  on reply(id, text) {
+    let ticket = find(id)
+    Ticket.reply(ticket)
+    Outbox.add(this.outbox, ticket["customer"], text)
+  }
+
+  /// Closes an open ticket, with `resolution` as the outcome.
+  on close(id, resolution) {
+    let ticket = find(id)
+    Ticket.close(ticket, resolution)
+    Outbox.add(this.outbox, ticket["customer"], "closed: " + resolution)
+  }
+
+  /// Opens a closed ticket again.
+  on reopen(id) {
+    Ticket.reopen(find(id))
+  }
+
+  /// Returns a line about a ticket.
+  on show(id) {
+    return Ticket.show(find(id))
+  }
+
+  /// Returns how many tickets are open and how many are closed.
+  on counts() {
+    let open = List.count(Map.values(this.tickets), Ticket.is_open)
+    return (open, Map.len(this.tickets) - open)
+  }
+
+  /// Returns every notice sent to customers.
+  on notices() {
+    return Outbox.all(this.outbox)
+  }
+
+  fn find(id) {
+    let ticket = Map.get(this.tickets, id)
+    if ticket == nil {
+      raise {"kind": "not_found", "message": "no ticket " + string(id)}
+    }
+    return ticket
+  }
+}

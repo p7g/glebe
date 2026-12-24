@@ -1,0 +1,28 @@
+let GENERAL = "general"
+
+fn new(name, limit) {
+  return {"name": name, "limit": limit, "members": [], "paused": nil}
+}
+
+fn general() { return new(GENERAL, 100) }
+
+fn add_member(team, agent) {
+  if !List.contains(team["members"], agent) { List.push(team["members"], agent) }
+}
+
+fn require_taking(team) {
+  if team["paused"] != nil { raise {"kind": "paused", "message": team["name"] + " is paused: " + team["paused"]} }
+}
+
+fn require_room(team, agent, open) {
+  if team["name"] != GENERAL && !List.contains(team["members"], agent) {
+    raise {"kind": "not_member", "message": agent + " is not in " + team["name"]}
+  }
+  if open >= team["limit"] { raise {"kind": "busy", "message": agent + " has " + string(open) + " tickets"} }
+}
+
+fn show(team, open) {
+  let line = team["name"] + ": " + string(open) + " open, " + string(List.len(team["members"])) + " members, limit " + string(team["limit"])
+  if team["paused"] != nil { line += ", paused: " + team["paused"] }
+  return line
+}
