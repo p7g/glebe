@@ -162,7 +162,7 @@ defmodule Glebe.Sandbox.Run do
          [ctx.env_path, "-i" | env] ++ ["/bin/sh", "-c", "exec \"$@\"", "sh", program | args]}
 
       :macos ->
-        sandbox = Policy.seatbelt(scope, held.ports, ctx.system, program, args)
+        sandbox = Policy.seatbelt(scope, held.ports, ctx.browser, ctx.system, program, args)
 
         {["-c", @script, "sandbox", fifo, "#{cpu + 1}", "#{cpu}", ""],
          [ctx.env_path, "-i" | env] ++ [ctx.tool | sandbox]}

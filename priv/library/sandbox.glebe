@@ -24,6 +24,13 @@
 // servers set it; in Erlang and Elixir pass `reuseaddr: true`. Other
 // programs on the machine can connect to a run's servers.
 //
+// Chrome doesn't start in a run unless the host allows it, and no scope
+// can. When `allowed` returns "browser" "chrome", a program can start it
+// with --headless=new, --no-sandbox, --use-mock-keychain and a
+// --user-data-dir in TMPDIR, and drive it with --remote-debugging-pipe.
+// Without that pipe, as with --dump-dom, it crashes. No program of a run
+// can open a window or see the screen.
+//
 // On macOS the programs of a run may talk over Unix sockets whose
 // real path lies in its writable directories or TMPDIR: one binds and
 // listens, and another connects. Every other Unix socket fails. On
@@ -113,7 +120,8 @@ fn within(sandbox, scope) {
 /// reads, writable ones included; "write"; "system", the host's system
 /// directories every run reads; "env", the names of the variables it
 /// passes, sorted; the limits "cpu", "memory", "wall" and "output";
-/// "ports", how many loopback ports each run gets;
+/// "ports", how many loopback ports each run gets; "browser", "chrome"
+/// when the host lets headless Chrome run, or nil;
 /// and "confined", false when the host started the sandbox with no
 /// operating system sandbox, so nothing but these checks confines a
 /// run.

@@ -46,6 +46,30 @@ defmodule Glebe.Sandbox.Policy do
     {:name, "vm.loadavg"}
   ]
 
+  # What each browser needs on macOS beyond the ordinary profile, as fixed
+  # profile lines. The comment on "Browsers" in Glebe.Sandbox lists what
+  # they expose, so keep the two in step.
+  @browsers %{
+    chrome: [
+      # Chrome registers as an application when it starts, and aborts when
+      # it can't.
+      "(allow mach-lookup (global-name \"com.apple.coreservices.launchservicesd\"))",
+      # Its processes find each other under a name that ends in the first
+      # one's process id.
+      ~S{(allow mach-lookup (global-name-regex #"^com\.google\.Chrome\.MachPortRendezvousServer\.[0-9]+$"))},
+      ~S{(allow mach-register (global-name-regex #"^com\.google\.Chrome\.MachPortRendezvousServer\.[0-9]+$"))},
+      # It aborts when it can't tell whether it runs in a virtual machine.
+      "(allow sysctl-read (sysctl-name \"kern.hv_vmm_present\"))"
+      # Leave out com.apple.windowserver.active. Headless Chrome driven over
+      # --remote-debugging-pipe doesn't need it, and with it any program of
+      # the run could draw on the desktop.
+    ]
+  }
+
+  @doc false
+  # Returns the browsers a sandbox can allow.
+  def browsers, do: Map.keys(@browsers)
+
   @doc false
   # Returns the default system directories for `platform`.
   def system_defaults(platform), do: Map.fetch!(@system, platform)
@@ -130,9 +154,10 @@ defmodule Glebe.Sandbox.Policy do
   # `read`, writes `write`, binds and connects to Unix sockets under
   # `write`, listens on and connects to the loopback ports `ports` over
   # TCP, and denies everything else, the rest of the network included.
-  # `Glebe.Sandbox.Ports` keeps the listeners off other addresses. Paths go in as parameters, so no path is ever parsed as
-  # profile text.
-  def seatbelt(scope, ports, system, program, args) do
+  # `browser`, nil or one of `browsers/0`, adds what that browser needs.
+  # `Glebe.Sandbox.Ports` keeps the listeners off other addresses. Paths
+  # go in as parameters, so no path is ever parsed as profile text.
+  def seatbelt(scope, ports, browser, system, program, args) do
     # A program reaches /etc through the link /etc, so it reads the
     # link's metadata as well as the directory it leads to.
     links = for {path, real} <- system, path != real, do: path
@@ -183,6 +208,7 @@ defmodule Glebe.Sandbox.Policy do
           allow("network-outbound", tcp.("remote")),
           "(allow file-read* file-write-data file-ioctl (literal \"/dev/null\"))",
           "(allow file-read* (literal \"/dev/zero\") (literal \"/dev/random\") (literal \"/dev/urandom\"))"
+          | if(browser, do: Map.fetch!(@browsers, browser), else: [])
         ],
         "\n"
       )

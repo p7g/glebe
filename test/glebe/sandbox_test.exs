@@ -74,7 +74,9 @@ defmodule Glebe.SandboxPolicyTest do
 
   test "the Seatbelt profile denies by default and names paths only as parameters" do
     args =
-      Policy.seatbelt(@scope, [], [{"/usr", "/usr"}, {"/etc", "/private/etc"}], "git", ["status"])
+      Policy.seatbelt(@scope, [], nil, [{"/usr", "/usr"}, {"/etc", "/private/etc"}], "git", [
+        "status"
+      ])
 
     ["-p", profile | rest] = args
 
@@ -94,7 +96,7 @@ defmodule Glebe.SandboxPolicyTest do
     assert profile =~ ~s{(allow file-read* file-write* (subpath (param "W0")))}
 
     # Ports add TCP rules for exactly those ports.
-    ["-p", profile | _] = Policy.seatbelt(@scope, [21_000, 21_001], [], "git", [])
+    ["-p", profile | _] = Policy.seatbelt(@scope, [21_000, 21_001], nil, [], "git", [])
     tcp = for line <- String.split(profile, "\n"), line =~ "localhost", do: line
 
     assert tcp == [
@@ -117,6 +119,24 @@ defmodule Glebe.SandboxPolicyTest do
     assert params["W0"] == "/srv/task"
     assert "/srv" in Map.values(params)
     assert "/private" in Map.values(params)
+  end
+
+  test "Chrome adds four rules to the Seatbelt profile, and no window server" do
+    lines = fn browser ->
+      ["-p", profile | _] = Policy.seatbelt(@scope, [], browser, [], "git", [])
+      String.split(profile, "\n")
+    end
+
+    assert Policy.browsers() == [:chrome]
+    chrome = lines.(:chrome)
+    assert lines.(nil) -- chrome == []
+
+    assert chrome -- lines.(nil) == [
+             ~S{(allow mach-lookup (global-name "com.apple.coreservices.launchservicesd"))},
+             ~S{(allow mach-lookup (global-name-regex #"^com\.google\.Chrome\.MachPortRendezvousServer\.[0-9]+$"))},
+             ~S{(allow mach-register (global-name-regex #"^com\.google\.Chrome\.MachPortRendezvousServer\.[0-9]+$"))},
+             ~S{(allow sysctl-read (sysctl-name "kern.hv_vmm_present"))}
+           ]
   end
 
   test "bubblewrap binds read-only directories, then the writable ones inside them" do
@@ -598,6 +618,13 @@ defmodule Glebe.SandboxTest do
     assert {:error, %{"kind" => "type"}} = call(c, {:within, %{"cpu" => 0}})
     assert {:error, %{"kind" => "type"}} = call(c, {:within, %{"network" => true}})
 
+    # No scope lets a browser run.
+    assert %{"browser" => nil} = allowed
+
+    for value <- ["chrome", nil, true] do
+      assert {:error, %{"kind" => "type"}} = call(c, {:within, %{"browser" => value}})
+    end
+
     # No scope turns the operating system sandbox off.
     for key <- ["confined", "dangerously_unconfined"], value <- [false, true] do
       assert {:error, %{"kind" => "type"}} = call(c, {:within, %{key => value}})
@@ -653,6 +680,47 @@ defmodule Glebe.SandboxTest do
     assert {:error, %{"kind" => "type"}} = Sandbox.start(c.rt, write: [Path.join(c.base, "none")])
     assert {:error, %{"kind" => "type"}} = Sandbox.start(c.rt, env: %{"A=B" => "x"})
     assert {:error, %{"kind" => "type"}} = Sandbox.start(c.rt, cpu: 0)
+
+    for browser <- ["chrome", :firefox, true, "(allow default)"] do
+      assert {:error, %{"kind" => "type"}} = Sandbox.start(c.rt, browser: browser)
+    end
+  end
+
+  @tag skip: @macos && "macOS takes the option"
+  test "a sandbox for a browser is refused on Linux", c do
+    assert {:error, %{"kind" => "sandbox", "reason" => "unavailable"}} =
+             Sandbox.start(c.rt, browser: :chrome)
+  end
+
+  # Counts the applications running, and the screens that a program can
+  # put windows on. Both are 0 when macOS refuses the service.
+  @desktop """
+  ObjC.import("AppKit");
+  $.NSWorkspace.sharedWorkspace.runningApplications.count + " " + $.NSScreen.screens.count
+  """
+
+  @tag skip: !@macos && "a browser can run on macOS only"
+  test "a sandbox for Chrome reaches launch services, and no window server", c do
+    {:ok, chrome} = Sandbox.start(c.rt, write: [c.write], browser: :chrome)
+    narrow = within!(c, %{"read" => [c.write], "write" => [c.write]})
+    {:ok, chrome_narrow} = call(c, chrome, {:within, %{"wall" => 20}})
+
+    assert {:ok, %{"browser" => "chrome", "confined" => true}} =
+             call(c, chrome_narrow, {:allowed})
+
+    desktop = fn ref ->
+      args = ["-l", "JavaScript", "-e", @desktop]
+      run!(c, ref, "/usr/bin/osascript", args, c.write)["stdout"] |> String.split()
+    end
+
+    assert desktop.(narrow) == ["0", "0"]
+    assert [applications, "0"] = desktop.(chrome_narrow)
+    assert String.to_integer(applications) > 0
+
+    # The rest of the sandbox stays as it is.
+    assert run!(c, chrome, "sh", ["-c", "echo x > ../other/x"], c.write)["status"] != 0
+    assert run!(c, chrome, "/usr/bin/pbpaste", [], c.write)["status"] != 0
+    refute File.exists?(Path.join(c.other, "x"))
   end
 
   @git Enum.find(

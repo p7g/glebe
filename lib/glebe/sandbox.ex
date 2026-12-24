@@ -83,6 +83,41 @@ defmodule Glebe.Sandbox do
   program shares. It may listen on any port there and gets
   `SANDBOX_PORTS` all the same. We haven't tested this on Linux.
 
+  ## Browsers
+
+  With the start option `browser: :chrome`, headless Chrome starts in a
+  run on macOS. The option adds a fixed set of four Seatbelt rules, which
+  we found by removing rules until Chrome 159 stopped working. The host
+  can't pass rules of its own. Add Chrome's own directory,
+  `/Applications/Google Chrome.app`, to `:read`, and give runs `:ports`
+  if a page should load anything over HTTP.
+
+  Every program of a run gets what the rules allow, not Chrome alone, so
+  start a separate sandbox for browser tests and leave the option off
+  elsewhere. A run can then also:
+
+    * list the applications that are running, with their names, paths and
+      process ids, and see which one is in front, through macOS's launch
+      services. We found no way to start, change or end one.
+    * look up and claim the names under which Chrome's processes find each
+      other. A run that claims many of them could keep the user's own
+      Chrome from starting while it lasts.
+    * learn whether this is a virtual machine.
+
+  It can't open a window, take a picture of the screen or list the open
+  windows, since we leave out macOS's window server. So Chrome works
+  only when a program drives it with `--remote-debugging-pipe`; with
+  `--dump-dom` it crashes. It also needs `--headless=new`,
+  `--no-sandbox`, because macOS refuses a sandbox inside a sandbox,
+  `--use-mock-keychain`, and a `--user-data-dir` that the run may write,
+  such as one in `TMPDIR`. Without Chrome's own sandbox, a page that
+  breaks out of a renderer reaches what the run reaches.
+
+  A sandbox on Linux refuses the option, since nobody has tried Chrome
+  there. `allowed()` returns the browser's name under `"browser"`, or nil.
+  Only the start option sets it: no guest message, scope or library
+  function can.
+
   ## Unconfined mode
 
   The start option `dangerously_unconfined: true` runs each program
@@ -140,6 +175,7 @@ defmodule Glebe.Sandbox do
     ports: 0,
     port_range: nil,
     never_ports: [],
+    browser: nil,
     poll: 100,
     dangerously_unconfined: false
   ]
@@ -180,6 +216,8 @@ defmodule Glebe.Sandbox do
       `:ports` times `:max_runs` ports.
     * `:never_ports` - a list of ports that `:port_range` must not hold.
       Name every port that a run must never reach or listen on.
+    * `:browser` - `:chrome` to let headless Chrome run, on macOS only;
+      see "Browsers" for what that exposes. nil by default.
     * `:poll` - milliseconds between checks of a run's memory and of the
       machine's addresses. 100 by default.
     * `:bwrap` - the path of `bwrap` on Linux. Found on `PATH` by
@@ -202,6 +240,7 @@ defmodule Glebe.Sandbox do
            is_boolean(opts[:dangerously_unconfined]) ||
              {:error, type("dangerously_unconfined is a boolean")},
          {:ok, platform} <- platform(),
+         :ok <- browser(opts[:browser], platform),
          {:ok, tools} <- tools(platform, confined, opts),
          {:ok, read} <- directories(opts[:read], "read"),
          {:ok, write} <- directories(opts[:write], "write"),
@@ -228,6 +267,7 @@ defmodule Glebe.Sandbox do
              system: system,
              tmp: tmp,
              poll: opts[:poll],
+             browser: opts[:browser],
              owner: self(),
              confined: confined
            }),
@@ -257,6 +297,21 @@ defmodule Glebe.Sandbox do
       {:unix, :darwin} -> {:ok, :macos}
       {:unix, :linux} -> {:ok, :linux}
       other -> {:error, sandbox("unavailable", "no sandbox for #{inspect(other)}")}
+    end
+  end
+
+  defp browser(nil, _platform), do: :ok
+
+  defp browser(browser, platform) do
+    cond do
+      browser not in Policy.browsers() ->
+        {:error, type("browser is nil or one of #{inspect(Policy.browsers())}")}
+
+      platform != :macos ->
+        {:error, sandbox("unavailable", "a browser can run in a sandbox on macOS only")}
+
+      true ->
+        :ok
     end
   end
 
@@ -415,6 +470,7 @@ defmodule Glebe.Sandbox do
        "wall" => scope.wall,
        "output" => scope.output,
        "ports" => scope.ports,
+       "browser" => state.ctx.browser && Atom.to_string(state.ctx.browser),
        "confined" => state.ctx.confined
      }, state}
   end
