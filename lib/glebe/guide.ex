@@ -20,7 +20,7 @@ defmodule Glebe.Guide do
 
   @doc """
   Returns the rules as Markdown: a heading, a sentence on what they
-  cover, and a numbered list.
+  cover, a numbered list, and advice on how to lay out a program.
   """
   def rules, do: @rules
 end
