@@ -1,0 +1,32 @@
+import "room"
+
+actor App {
+  rooms = {}
+
+  on initialize() { }
+  on open(room, topic) {
+    if Map.has(this.rooms, room) { raise {"kind": "exists", "message": room} }
+    this.rooms[room] = Room.start(room, topic)
+  }
+  on join(room, user, client) { Room.join(find(room), user, client) }
+  on leave(room, user) { Room.leave(find(room), user) }
+  on post(room, user, text) { return Room.post(find(room), user, text) }
+  on history(room, n) { return Room.history(find(room), n) }
+  on members(room) { return Room.members(find(room)) }
+  on mute(room, user) { Room.mute(find(room), user) }
+  on unmute(room, user) { Room.unmute(find(room), user) }
+  on topic(room, text) { Room.topic(find(room), text) }
+  on show(room) { return Room.show(find(room)) }
+  on rooms() { return List.sort(Map.keys(this.rooms)) }
+  on disconnect(user) { return List.count(Map.values(this.rooms), fn(r) => Room.drop(r, user)) }
+  on close(room) {
+    Room.close(find(room))
+    Map.delete(this.rooms, room)
+  }
+
+  fn find(room) {
+    let found = Map.get(this.rooms, room)
+    if found == nil { raise {"kind": "not_found", "message": "no room " + room} }
+    return found
+  }
+}

@@ -1,0 +1,45 @@
+actor Allowance {
+  daily = 0
+  left = {}
+  used = {"search": 0, "mail": 0, "export": 0}
+
+  on initialize(daily) { this.daily = daily }
+  on spend(user, service, cost) {
+    let have = left_of(user)
+    if have < cost { raise {"kind": "no_credits", "message": user + " has " + string(have) + " credits left"} }
+    this.left[user] = have - cost
+    this.used[service] += cost
+  }
+  on give_back(user, service, cost) {
+    this.left[user] = left_of(user) + cost
+    this.used[service] -= cost
+  }
+  on top_up(user, n) { this.left[user] = left_of(user) + n }
+  on left(user) { return left_of(user) }
+  on used() { return this.used }
+  on new_day() {
+    this.left = {}
+    this.used = {"search": 0, "mail": 0, "export": 0}
+  }
+  fn left_of(user) { return Map.get(this.left, user, this.daily) }
+}
+
+fn start(daily) {
+  let allowance = spawn(Allowance)[0]
+  call(allowance, (:initialize, daily))
+  return allowance
+}
+
+fn paying(allowance, user, service, cost, work) {
+  call(allowance, (:spend, user, service, cost))
+  try {
+    return work()
+  } catch err {
+    call(allowance, (:give_back, user, service, cost))
+    raise err
+  }
+}
+fn top_up(allowance, user, n) { call(allowance, (:top_up, user, n)) }
+fn left(allowance, user) { return call(allowance, (:left, user)) }
+fn used(allowance) { return call(allowance, (:used,)) }
+fn new_day(allowance) { call(allowance, (:new_day,)) }

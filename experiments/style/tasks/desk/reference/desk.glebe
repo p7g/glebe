@@ -1,0 +1,113 @@
+import "outbox"
+import "ticket"
+import "team"
+
+/// Keeps the support desk's tickets.
+actor Desk {
+  version 2
+
+  outbox = nil
+  teams = {}
+
+  migrate(1, old, params) {
+    for ticket in Map.values(old["tickets"]) {
+      ticket["team"] = "general"
+      ticket["agent"] = Map.get(ticket, "agent")
+      ticket["resolution"] = Map.get(ticket, "resolution")
+    }
+    old["teams"] = {"general": Team.general()}
+    return old
+  }
+  // The tickets by number.
+  tickets = {}
+  last = 0
+
+  /// Starts the outbox.
+  on initialize() {
+    this.outbox = Outbox.start()
+    this.teams["general"] = Team.general()
+  }
+
+  /// Opens a ticket and returns its number.
+  on open(customer, subject) { return open_in("general", customer, subject) }
+  on open_in(team, customer, subject) { return open_in(team, customer, subject) }
+  on create_team(team, limit) {
+    if Map.has(this.teams, team) { raise {"kind": "exists", "message": team} }
+    this.teams[team] = Team.new(team, limit)
+  }
+  on add_member(team, agent) { Team.add_member(team_of(team), agent) }
+  on pause(team, reason) { team_of(team)["paused"] = reason }
+  on resume(team) { team_of(team)["paused"] = nil }
+  on move(id, team) {
+    let ticket = find(id)
+    Team.require_taking(team_of(team))
+    Ticket.move(ticket, team)
+  }
+  on team(team) { return Team.show(team_of(team), List.count(Map.values(this.tickets), fn(t) => t["team"] == team && Ticket.is_open(t))) }
+
+  fn team_of(name) {
+    if !Map.has(this.teams, name) { raise {"kind": "not_found", "message": "no team " + name} }
+    return this.teams[name]
+  }
+
+  fn open_in(team, customer, subject) {
+    Team.require_taking(team_of(team))
+    this.last += 1
+    this.tickets[this.last] = Ticket.new(this.last, customer, subject, team)
+    Outbox.add(this.outbox, customer, "we got \"" + subject + "\"")
+    return this.last
+  }
+
+  /// Gives an open ticket to `agent`, a name.
+  on assign(id, agent) {
+    let ticket = find(id)
+    if ticket["agent"] == agent { return nil }
+    let open = List.count(Map.values(this.tickets), fn(t) => t["team"] == ticket["team"] && t["agent"] == agent && Ticket.is_open(t))
+    Team.require_room(team_of(ticket["team"]), agent, open)
+    Ticket.assign(ticket, agent)
+    Outbox.add(this.outbox, ticket["customer"], agent + " is looking at \"" + ticket["subject"] + "\"")
+  }
+
+  /// Records a reply to an open ticket.
+  on reply(id, text) {
+    let ticket = find(id)
+    Ticket.reply(ticket)
+    Outbox.add(this.outbox, ticket["customer"], text)
+  }
+
+  /// Closes an open ticket, with `resolution` as the outcome.
+  on close(id, resolution) {
+    let ticket = find(id)
+    Ticket.close(ticket, resolution)
+    Outbox.add(this.outbox, ticket["customer"], "closed: " + resolution)
+  }
+
+  /// Opens a closed ticket again.
+  on reopen(id) {
+    Ticket.reopen(find(id))
+  }
+
+  /// Returns a line about a ticket.
+  on show(id) {
+    return Ticket.show(find(id))
+  }
+
+  /// Returns how many tickets are open and how many are closed.
+  on counts() {
+    let open = List.count(Map.values(this.tickets), Ticket.is_open)
+    return (open, Map.len(this.tickets) - open)
+  }
+
+  /// Returns every notice sent to customers.
+  on notices() {
+    return Outbox.all(this.outbox)
+  }
+
+  fn find(id) {
+    let ticket = Map.get(this.tickets, id)
+    if ticket == nil {
+      raise {"kind": "not_found", "message": "no ticket " + string(id)}
+    }
+    return ticket
+  }
+}

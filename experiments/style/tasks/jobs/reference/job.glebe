@@ -1,0 +1,47 @@
+fn new(number, title) {
+  return {"number": number, "title": title, "state": "waiting", "worker": nil, "since": nil, "took": nil, "result": nil, "failures": 0, "reason": nil}
+}
+
+fn claim(job, worker, now) {
+  job["state"] = "running"
+  job["worker"] = worker
+  job["since"] = now
+}
+
+fn finish(job, result, now) {
+  need(job, ["running"])
+  job["state"] = "done"
+  job["result"] = result
+  job["took"] = now - job["since"]
+}
+
+fn fail(job, reason) {
+  need(job, ["running"])
+  job["failures"] += 1
+  job["reason"] = reason
+  if job["failures"] == 3 { job["state"] = "failed" } else { job["state"] = "waiting" }
+}
+
+fn cancel(job, reason) {
+  need(job, ["waiting", "running"])
+  job["state"] = "cancelled"
+  job["reason"] = reason
+}
+
+fn need(job, states) {
+  if !List.contains(states, job["state"]) {
+    raise {"kind": "wrong_state", "message": "the job is " + job["state"]}
+  }
+}
+
+fn show(job) {
+  let failed = "failed " + string(job["failures"]) + " times, last: " + string(job["reason"])
+  let start = "#" + string(job["number"]) + " " + job["title"] + ": "
+  let state = job["state"]
+  if state == "running" { return start + "running on " + job["worker"] + " since " + string(job["since"]) }
+  if state == "done" { return start + "done by " + job["worker"] + " in " + string(job["took"]) + "s: " + job["result"] }
+  if state == "failed" { return start + failed }
+  if state == "cancelled" { return start + "cancelled: " + job["reason"] }
+  if job["failures"] > 0 { return start + "waiting, " + failed }
+  return start + "waiting"
+}

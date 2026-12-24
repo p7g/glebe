@@ -1,0 +1,37 @@
+import "job"
+
+actor App {
+  jobs = []
+
+  on initialize() { }
+  on submit(title, now) {
+    List.push(this.jobs, Job.new(List.len(this.jobs) + 1, title))
+    return List.len(this.jobs)
+  }
+  on claim(worker, now) {
+    let job = List.find(this.jobs, fn(j) => j["state"] == "waiting")
+    if job == nil { return nil }
+    Job.claim(job, worker, now)
+    return (job["number"], job["title"])
+  }
+  on finish(number, result, now) { Job.finish(job(number), result, now) }
+  on fail(number, reason, now) { Job.fail(job(number), reason) }
+  on cancel(number, reason) { Job.cancel(job(number), reason) }
+  on expire(now) {
+    let late = List.filter(this.jobs, fn(j) => j["state"] == "running" && now - j["since"] >= 60)
+    for j in late { Job.fail(j, "timed out") }
+    return List.len(late)
+  }
+  on show(number) { return Job.show(job(number)) }
+  on summary() {
+    return (count("waiting"), count("running"), count("done"), count("failed"), count("cancelled"))
+  }
+
+  fn count(state) { return List.count(this.jobs, fn(j) => j["state"] == state) }
+  fn job(number) {
+    if number < 1 || number > List.len(this.jobs) {
+      raise {"kind": "not_found", "message": "no job " + string(number)}
+    }
+    return this.jobs[number - 1]
+  }
+}

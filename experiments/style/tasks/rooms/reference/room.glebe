@@ -1,0 +1,87 @@
+actor Room {
+  name = ""
+  topic = ""
+  members = {}
+  muted = {}
+  history = []
+  posted = 0
+
+  on initialize(name, topic) {
+    this.name = name
+    this.topic = topic
+  }
+  on join(user, client) {
+    if Map.has(this.members, user) { raise {"kind": "already_member", "message": user} }
+    this.members[user] = client
+  }
+  on leave(user) {
+    need(user)
+    Map.delete(this.members, user)
+    Map.delete(this.muted, user)
+  }
+  on drop(user) {
+    if !Map.has(this.members, user) { return false }
+    Map.delete(this.members, user)
+    return true
+  }
+  on post(user, text) {
+    need(user)
+    if Map.has(this.muted, user) { raise {"kind": "muted", "message": user} }
+    this.posted += 1
+    List.push(this.history, string(this.posted) + " " + user + ": " + text)
+    this.history = List.slice(this.history, -50, List.len(this.history))
+    for name, client in Map.items(this.members) {
+      if name != user { send(client, (:message, this.name, this.posted, user, text), nil) }
+    }
+    return this.posted
+  }
+  on history(n) {
+    let len = List.len(this.history)
+    if n > len { return this.history }
+    return List.slice(this.history, len - n, len)
+  }
+  on members() { return Map.keys(this.members) }
+  on mute(user) {
+    need(user)
+    this.muted[user] = true
+  }
+  on unmute(user) {
+    need(user)
+    Map.delete(this.muted, user)
+  }
+  on topic(text) {
+    this.topic = text
+    tell((:topic, this.name, text))
+  }
+  on show() {
+    return this.name + ": " + this.topic + ", " + string(Map.len(this.members)) + " members, " + string(this.posted) + " messages"
+  }
+  on close() {
+    tell((:closed, this.name))
+    exit()
+  }
+
+  fn tell(msg) {
+    for client in Map.values(this.members) { send(client, msg, nil) }
+  }
+  fn need(user) {
+    if !Map.has(this.members, user) { raise {"kind": "not_member", "message": user} }
+  }
+}
+
+fn start(name, topic) {
+  let room = spawn(Room)[0]
+  call(room, (:initialize, name, topic))
+  return room
+}
+fn join(room, user, client) { call(room, (:join, user, client)) }
+fn leave(room, user) { call(room, (:leave, user)) }
+fn drop(room, user) { return call(room, (:drop, user)) }
+fn post(room, user, text) { return call(room, (:post, user, text)) }
+fn history(room, n) { return call(room, (:history, n)) }
+fn members(room) { return call(room, (:members,)) }
+fn mute(room, user) { call(room, (:mute, user)) }
+fn unmute(room, user) { call(room, (:unmute, user)) }
+fn topic(room, text) { call(room, (:topic, text)) }
+fn show(room) { return call(room, (:show,)) }
+fn close(room) { call(room, (:close,)) }
