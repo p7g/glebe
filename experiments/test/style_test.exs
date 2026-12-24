@@ -81,14 +81,17 @@ defmodule Experiments.StyleTest do
       c = nil
       on initialize() { this.c = spawn(Counter.Counter)[0] }
       on one() { Counter.add(this.c, 1) }
-      on two(host) {
+      on two(host, backend) {
         call(this.c, (:add, 2))
+        call(backend, (:add, 2))
         call(host, (:notify, 2))
+        ask(this.c, (:add, 3))
       }
+      fn ask(ref, msg) { return call(ref, msg) }
     }
     """
 
-    assert %{raw: 1, wrapped: 1, wrapper_calls: 1} =
+    assert %{raw: 2, wrapped: 1, wrapper_calls: 1} =
              Measure.run(%{"counter" => counter, "app" => app})
   end
 

@@ -36,7 +36,7 @@ defmodule Mix.Tasks.Style.Grade do
         "#{String.pad_trailing(g.trial, 16)} replies #{g.replies} checks #{passed}/#{length(g.checks)} " <>
           "gained #{inspect(g.actors_gained)} | mods #{m[:modules]} actors #{m[:actors]} " <>
           "fns out/helpers/handlers #{m[:functions_outside]}/#{m[:helpers]}/#{m[:handlers]} " <>
-          "rec out/in #{m[:record_functions_outside]}/#{m[:record_functions_inside]} " <>
+          "share out #{m[:share_outside]} rec out/in #{m[:record_functions_outside]}/#{m[:record_functions_inside]} " <>
           "recmods #{m[:record_modules]} get #{m[:map_get_own]} late #{length(m[:late_keys] || [])} " <>
           "raw #{m[:raw]} wrapped #{m[:wrapped]} used #{m[:wrapper_calls]}"
       )

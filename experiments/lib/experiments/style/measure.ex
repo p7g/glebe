@@ -7,8 +7,8 @@ defmodule Experiments.Style.Measure do
   alias Glebe.Syntax
 
   # Messages the rooms task defines for people's clients. `:topic` is
-  # often a handler of the program's own too, so a `send` of one of these
-  # isn't counted as a message to it.
+  # often a handler of the program's own too, so one of these counts only
+  # in a `call`.
   @client_messages ["message", "topic", "closed"]
 
   @doc """
@@ -19,6 +19,9 @@ defmodule Experiments.Style.Measure do
     * `:modules`, `:actors` - how many there are.
     * `:functions_outside` - functions directly in a module.
     * `:helpers`, `:handlers` - functions and handlers inside actors.
+    * `:share_outside` - the part of the program's functions, handlers
+      and helpers that is outside actors, by syntax tree nodes, from 0
+      to 1.
     * `:record_functions_outside`, `:record_functions_inside` - functions
       that read or set a constant string key of one of their parameters.
     * `:record_modules` - modules without an actor that hold at least two
@@ -70,6 +73,7 @@ defmodule Experiments.Style.Measure do
       functions_outside: length(outside),
       helpers: length(helpers),
       handlers: length(handlers),
+      share_outside: share(Enum.map(outside, &elem(&1, 1)), helpers ++ handlers),
       record_functions_outside: length(record_outside),
       record_functions_inside: Enum.count(helpers ++ handlers, &reads_record?/1),
       record_modules:
@@ -102,22 +106,36 @@ defmodule Experiments.Style.Measure do
     }
   end
 
-  # Returns the names of the program's own handlers that `call` and `send`
-  # in `tree` name, except messages an actor sends itself.
+  defp share(outside, inside) do
+    size = &length(collect(&1, fn _ -> [1] end))
+    Float.round(size.(outside) / max(size.(outside) + size.(inside), 1), 2)
+  end
+
+  # Returns the names of the program's own handlers that messages in `tree`
+  # name, except messages an actor sends itself. A message counts when it
+  # is written as an argument of `call`, `send` or a helper that passes it
+  # on, such as `ask(room, (:post, text))`.
   defp messages(tree, own) do
     collect(tree, fn
-      {:call, _, {:var, _, how}, [target, {:tuple, _, [{:sym, _, name} | _]} | _]}
-      when how in ["call", "send"] ->
-        skip? =
-          match?({:this, _}, target) or (how == "send" and name in @client_messages) or
-            name not in own
+      {:call, _, {:var, _, how}, [target | _] = args} ->
+        client? = how != "call"
 
-        if skip?, do: [], else: [name]
+        for {:tuple, _, [{:sym, _, name} | _]} <- Enum.take(args, 2),
+            name in own,
+            not match?({:this, _}, target),
+            not backend?(target),
+            not (client? and name in @client_messages),
+            do: name
 
       _ ->
         []
     end)
   end
+
+  # The credits task's `backend` is a program of the host, whose messages
+  # can share a name with a handler of the program.
+  defp backend?({kind, _, "backend"}) when kind in [:var, :field], do: true
+  defp backend?(_target), do: false
 
   defp reads_record?({kind, _, _, params, body}) when kind in [:fn_def, :on] do
     collect(body, fn
